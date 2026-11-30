@@ -30,7 +30,7 @@
   host.id = "beauticode-gallery";
   host.hidden = true;
   host.innerHTML =
-    '<div class="bcg-panel" role="dialog" aria-modal="true" aria-labelledby="bcg-title">' +
+    '<div class="bcg-panel" role="dialog" aria-labelledby="bcg-title">' +
     '<div class="bcg-head">' +
     '<h2 id="bcg-title">皮肤中心</h2>' +
     '<input class="bcg-q" placeholder="搜索" />' +
@@ -43,6 +43,7 @@
     "</div>";
   document.body.append(host);
 
+  const panel = host.querySelector(".bcg-panel");
   const grid = host.querySelector(".bcg-grid");
   const msg = host.querySelector(".bcg-msg");
   const foot = host.querySelector(".bcg-foot");
@@ -198,6 +199,7 @@
   async function open() {
     if (host.hidden) returnFocus = document.activeElement;
     host.hidden = false;
+    panel.setAttribute("aria-modal", "true");
     focusInside();
     openAbort?.abort();openAbort=new AbortController();const opening=openAbort;
     if(operationId){void watchOperation();return;}
@@ -221,6 +223,7 @@
 
   function close() {
     host.hidden = true;
+    panel.removeAttribute("aria-modal");
     loadGeneration += 1;
     queryAbort?.abort();openAbort?.abort();polling?.abort();
     if(operationId)void operation('cancel',{operationId}).catch(()=>{});

@@ -291,6 +291,10 @@ export function buildContractCss(options: ContractCssOptions): string {
 
   parts.push(`${BACKDROP_SELECTORS.join(",")}{background-color:transparent !important;}`);
 
+  // Default wallpaper also mounts directly in the stage. An empty stage returns the image to the skin.
+  // Keep enough specificity to beat the skin's :root .teams-container without resetting other background properties.
+  parts.push(`html:root:has(> :where(#${STAGE_ID}) > :where(.bc-media)) .teams-container{background-image:none !important;}`);
+
   // Pinned surfaces: one alpha layer, from our own base, no token involved.
   for (const rule of SURFACE_RULES) {
     parts.push(

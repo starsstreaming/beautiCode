@@ -50,3 +50,43 @@ for (const host of ['codex', 'dsh']) {
     assert.doesNotMatch(await page.locator('.bcg-grid').textContent(), /old-image/);
   });
 }
+
+browserTest('DSH gallery is discoverable as modal only while open', async t => {
+  const { chromium } = await import(runtime);
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('http://127.0.0.1:19339/', route => route.fulfill({
+    body: '<button id="opener">Open</button>',
+    contentType: 'text/html',
+  }));
+  await page.route('**/__beauticode/ui/gallery/config', route => route.fulfill({
+    json: { enabled: false, url: '' },
+  }));
+  await page.goto('http://127.0.0.1:19339/');
+  const source = new URL('../../../integrations/deepseek-harness/gallery.js', import.meta.url);
+  await page.addScriptTag({ content: await fs.readFile(source, 'utf8') });
+
+  const gallery = page.locator('#beauticode-gallery');
+  const modal = page.locator('dialog[open], [aria-modal="true"]');
+  assert.equal(await gallery.isHidden(), true);
+  assert.equal(await modal.count(), 0, 'a hidden gallery must not suppress reading focus');
+
+  for (const close of [
+    () => page.keyboard.press('Escape'),
+    () => gallery.getByRole('button', { name: '关闭' }).click(),
+    () => gallery.click({ position: { x: 5, y: 5 } }),
+    () => page.evaluate(() => window.BeauticodeGallery.close()),
+  ]) {
+    await page.locator('#opener').focus();
+    await page.evaluate(() => window.BeauticodeGallery.open());
+    assert.equal(await modal.count(), 1);
+    assert.equal(await modal.isVisible(), true);
+    assert.equal(await modal.getAttribute('role'), 'dialog');
+    assert.equal(await modal.getAttribute('aria-labelledby'), 'bcg-title');
+    await close();
+    assert.equal(await modal.count(), 0);
+    assert.equal(await gallery.isHidden(), true);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'opener');
+  }
+});
