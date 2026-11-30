@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { buildDesktopBackgroundInjection, buildDesktopBackgroundCleanup } from '../dist/index.js';
 import { CURSOR_CDP_SPEC } from '../../adapter-cursor/dist/spec.js';
-import { BACKDROP_SELECTORS } from '../../adapter-workbuddy/dist/contract.js';
+import { BACKDROP_SELECTORS, buildContractCss } from '../../adapter-workbuddy/dist/contract.js';
 import { buildMediaHealthProbe, mediaHealthState, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '../../core/dist/index.js';
 
 const browserTest=process.env.BEAUTICODE_PLAYWRIGHT_MODULE?test:test.skip;
@@ -93,6 +93,43 @@ browserTest('media health distinguishes empty, broken, hidden, and known occlude
   await page.locator('video.bc-media').evaluate(video =>
     Object.defineProperty(video, 'readyState', { value: HTMLMediaElement.HAVE_CURRENT_DATA }));
   assert.equal((await page.evaluate(probe)).media, true);
+});
+browserTest('WorkBuddy wallpaper temporarily takes precedence over a host skin image', async t => {
+  const { chromium } = await import(process.env.BEAUTICODE_PLAYWRIGHT_MODULE);
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<main class="teams-container"><div class="cr-tool-diff"></div></main>');
+  await page.addStyleTag({ content: buildContractCss({ theme: 'light' }) });
+  await page.addStyleTag({ content: `
+    :root .teams-container, body .teams-container {
+      background-image: url("skin.png") !important;
+      background-size: cover !important;
+    }
+    .cr-tool-diff { background-image: linear-gradient(red, blue) !important; }
+  ` });
+  await page.evaluate(() => {
+    const stage = document.createElement('div');
+    stage.id = 'beauticode-bg-stage';
+    document.documentElement.insertBefore(stage, document.body);
+  });
+
+  const shell = page.locator('.teams-container');
+  const skinImage = () => shell.evaluate(node => getComputedStyle(node).backgroundImage);
+  const stage = page.locator('#beauticode-bg-stage');
+  assert.match(await skinImage(), /skin\.png/);
+  for (const tag of ['img', 'video']) {
+    await stage.evaluate((node, tag) => {
+      const media = document.createElement(tag);
+      media.className = 'bc-media';
+      node.append(media);
+    }, tag);
+    assert.equal(await skinImage(), 'none', `${tag} wallpaper should survive a later host skin rule`);
+    assert.equal(await shell.evaluate(node => getComputedStyle(node).backgroundSize), 'cover');
+    assert.match(await shell.locator('.cr-tool-diff').evaluate(node => getComputedStyle(node).backgroundImage), /linear-gradient/);
+    await stage.evaluate(node => node.replaceChildren());
+    assert.match(await skinImage(), /skin\.png/);
+  }
 });
 browserTest('atmosphere respects reduced motion and resumes when preference changes',async t=>{
   const page=await fixture(t);
