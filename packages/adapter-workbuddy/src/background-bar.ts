@@ -25,7 +25,7 @@
  *   .conversation-list-tab-button；asar 里的 cb-sidebar-nav 当前视图不渲染，不可用作选择器。
  */
 
-import { ensureBackgroundStage } from './background-stage.js';
+import { ensureBackgroundStage, observeWallpaperReadiness } from './background-stage.js';
 import { LIGHT_THEME_ROOT } from './theme-selectors.js';
 
 /** 注入节点共用的 data-bc-injected 值。 */
@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.5';
+export const BACKGROUND_BAR_VERSION = 'v10.6';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -45,11 +45,12 @@ export const BACKGROUND_BAR_INJECTION: string = (function () {
 var BC = ${JSON.stringify(BACKGROUND_BAR_STYLE_ID)};
 var BUILD = ${JSON.stringify(BACKGROUND_BAR_VERSION)};
 ${ensureBackgroundStage.toString()}
+${observeWallpaperReadiness.toString()}
 
 var list = document.querySelector('.conversation-list');
 var tabs = list && list.querySelector('.conversation-list-tabs');
 if (!list || !tabs) return 'no-list-found';
-ensureBackgroundStage(document);
+stageEl();
 
 // ── 幂等守卫（版本感知）：「存在」不等于「健康」——旧代 payload 装的按钮，
 //    闭包里攥着已被新版重装删掉的节点引用（点它 = 对空气开关，实测踩过）。
@@ -516,7 +517,9 @@ document.documentElement.setAttribute('data-bc-active', 'true');
 // 舞台引用每次实时解析：WorkBuddy 重挂/整页刷新会让闭包捕获的旧节点脱离 DOM
 //（恢复写进幽灵节点 = 看起来"没生效"，实测踩过），绝不缓存元素引用
 function stageEl() {
-  return ensureBackgroundStage(document);
+  var stage = ensureBackgroundStage(document);
+  if (!stage.__bcWallpaperObserver) stage.__bcWallpaperObserver = observeWallpaperReadiness(stage);
+  return stage;
 }
 function media(tag) {
   var st = stageEl();
