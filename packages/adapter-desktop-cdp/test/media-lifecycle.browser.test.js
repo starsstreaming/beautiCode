@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { buildDesktopBackgroundInjection, buildDesktopBackgroundCleanup } from '../dist/index.js';
 import { CURSOR_CDP_SPEC } from '../../adapter-cursor/dist/spec.js';
 import { BACKDROP_SELECTORS, buildContractCss } from '../../adapter-workbuddy/dist/contract.js';
+import { BACKGROUND_BAR_INJECTION } from '../../adapter-workbuddy/dist/background-bar.js';
 import { buildMediaHealthProbe, mediaHealthState, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '../../core/dist/index.js';
 
 const browserTest=process.env.BEAUTICODE_PLAYWRIGHT_MODULE?test:test.skip;
@@ -94,12 +98,18 @@ browserTest('media health distinguishes empty, broken, hidden, and known occlude
     Object.defineProperty(video, 'readyState', { value: HTMLMediaElement.HAVE_CURRENT_DATA }));
   assert.equal((await page.evaluate(probe)).media, true);
 });
-browserTest('WorkBuddy wallpaper temporarily takes precedence over a host skin image', async t => {
+async function workBuddyFixture(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-workbuddy-wallpaper-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const html = path.join(dir, 'index.html');
+  await fs.writeFile(html, '<main class="teams-container"><div class="cr-tool-diff"></div><div class="conversation-list"><div class="conversation-list-tabs"></div></div></main>');
+  await fs.writeFile(path.join(dir, 'skin.png'), png);
+  await fs.writeFile(path.join(dir, 'wallpaper.png'), png);
   const { chromium } = await import(process.env.BEAUTICODE_PLAYWRIGHT_MODULE);
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent('<main class="teams-container"><div class="cr-tool-diff"></div></main>');
+  await page.goto(pathToFileURL(html).href);
   await page.addStyleTag({ content: buildContractCss({ theme: 'light' }) });
   await page.addStyleTag({ content: `
     :root .teams-container, body .teams-container {
@@ -108,15 +118,38 @@ browserTest('WorkBuddy wallpaper temporarily takes precedence over a host skin i
     }
     .cr-tool-diff { background-image: linear-gradient(red, blue) !important; }
   ` });
-  await page.evaluate(() => {
-    const stage = document.createElement('div');
-    stage.id = 'beauticode-bg-stage';
-    document.documentElement.insertBefore(stage, document.body);
-  });
-
+  const injection = BACKGROUND_BAR_INJECTION
+    .replaceAll('__BC_GALLERY_PORT__', '9337')
+    .replaceAll('__BC_GALLERY_TOKEN__', '""')
+    .replaceAll('__BC_CENTER_URL__', '""');
+  assert.equal(await page.evaluate(injection), 'ok');
   const shell = page.locator('.teams-container');
   const skinImage = () => shell.evaluate(node => getComputedStyle(node).backgroundImage);
   const stage = page.locator('#beauticode-bg-stage');
+  return { dir, page, shell, skinImage, stage };
+}
+
+browserTest('WorkBuddy restores the host skin when a saved wallpaper fails to load', async t => {
+  const { dir, page, skinImage, stage } = await workBuddyFixture(t);
+  for (const extension of ['png', 'webm']) {
+    const missing = path.join(dir, 'missing.' + extension);
+    await page.evaluate(wallpaper => window.__bcRestoreState({ wallpaper }), missing);
+    await page.waitForFunction(() => {
+      const media = document.querySelector('#beauticode-bg-stage .bc-media');
+      return media instanceof HTMLImageElement ? media.complete && !media.naturalWidth : !!media?.error;
+    });
+    assert.match(await skinImage(), /skin\.png/, 'failed ' + extension + ' must leave the host skin visible');
+  }
+  // The gallery preloads its replacement before adding it to the stage.
+  await page.evaluate(file => window.__bcApplyBackgroundPath(file, { themeName: 'Recovered' }), path.join(dir, 'wallpaper.png'));
+  assert.equal(await skinImage(), 'none');
+  await page.locator('[data-act="clear"]').evaluate(button => button.click());
+  assert.equal(await stage.locator('.bc-media').count(), 0);
+  assert.match(await skinImage(), /skin\.png/);
+});
+
+browserTest('WorkBuddy wallpaper temporarily takes precedence over a host skin image', async t => {
+  const { shell, skinImage, stage } = await workBuddyFixture(t);
   assert.match(await skinImage(), /skin\.png/);
   for (const tag of ['img', 'video']) {
     await stage.evaluate((node, tag) => {
@@ -124,9 +157,31 @@ browserTest('WorkBuddy wallpaper temporarily takes precedence over a host skin i
       media.className = 'bc-media';
       node.append(media);
     }, tag);
+    assert.match(await skinImage(), /skin\.png/, 'keep the host image while media is pending');
+    await stage.locator(tag).evaluate(async media => {
+      if (media instanceof HTMLImageElement) {
+        media.src = 'wallpaper.png';
+        await media.decode();
+      } else {
+        const canvas = document.createElement('canvas');
+        canvas.getContext('2d').fillRect(0, 0, 16, 16);
+        media.muted = true;
+        media.srcObject = canvas.captureStream();
+        await media.play();
+      }
+    });
     assert.equal(await skinImage(), 'none', `${tag} wallpaper should survive a later host skin rule`);
     assert.equal(await shell.evaluate(node => getComputedStyle(node).backgroundSize), 'cover');
     assert.match(await shell.locator('.cr-tool-diff').evaluate(node => getComputedStyle(node).backgroundImage), /linear-gradient/);
+    await stage.locator(tag).evaluate(media => new Promise(resolve => {
+      media.addEventListener('error', resolve, { once: true });
+      if (media.srcObject) {
+        for (const track of media.srcObject.getTracks()) track.stop();
+        media.srcObject = null;
+      }
+      media.src = 'missing.' + (media instanceof HTMLImageElement ? 'png' : 'webm');
+    }));
+    assert.match(await skinImage(), /skin\.png/, 'an error after a successful load restores the skin');
     await stage.evaluate(node => node.replaceChildren());
     assert.match(await skinImage(), /skin\.png/);
   }
