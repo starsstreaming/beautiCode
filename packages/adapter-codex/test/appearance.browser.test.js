@@ -12,10 +12,16 @@ async function fixture(t, stored = '0.46', tone = 'dark') {
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route('http://127.0.0.1:19335/**', route => route.fulfill({ body: `<!doctype html><html data-theme="${tone}"><head><style>
-    .bg-surface {background:rgb(24,24,24)} [data-composer-body]{background:#333}
+    .bg-surface, .renamed-surface {background:rgb(24,24,24)} [data-composer-body]{background:#333}
     .from-surface {background-image:linear-gradient(to top, #181818, transparent)}
     main{height:600px} .decoration{height:240px}
-  </style></head><body><div id="root"><main>
+  </style></head><body><div id="root">
+    <div id="app-shell-layout">
+      <div id="shell-plate" aria-hidden="true" data-app-shell-surface-backing="true" class="pointer-events-none absolute inset-y-0 end-0 rounded-s-xl-base bg-surface"></div>
+      <aside class="app-shell-left-panel"></aside>
+      <div id="shell-plate-filled" aria-hidden="true" data-app-shell-surface-backing="true" class="pointer-events-none absolute inset-y-0 end-0 bg-surface">keep</div>
+      <div id="shell-plate-unmarked" aria-hidden="true" class="pointer-events-none absolute inset-y-0 end-0 bg-surface"></div>
+    </div><main>
     <div class="thread-scroll-container"><div>
       <div class="pointer-events-none sticky bottom-0">
         <div id="thread-fade" class="pointer-events-none absolute inset-x-0 from-surface"></div>
@@ -26,11 +32,14 @@ async function fixture(t, stored = '0.46', tone = 'dark') {
     <div class="pointer-events-none sticky bottom-0">
       <div id="unrelated-fade" class="pointer-events-none absolute inset-x-0 from-surface"></div>
     </div>
+    <div id="loose-plate" class="pointer-events-none absolute inset-y-0 end-0 bg-surface"></div>
     <div class="pointer-events-none absolute inset-x-0 bottom-0">
       <div id="decoration" class="decoration pointer-events-none absolute inset-x-0 bottom-0 bg-surface"></div>
       <div data-composer-body><textarea aria-label="Draft"></textarea></div>
     </div><div role="dialog">Dialog</div><div class="bg-surface" id="unrelated">Other surface</div>
-  </main></div></body></html>`, contentType: 'text/html' }));
+  </main></div>
+  <div id="outside-root" aria-hidden="true" data-app-shell-surface-backing="true" class="bg-surface"></div>
+  </body></html>`, contentType: 'text/html' }));
   await page.goto('http://127.0.0.1:19335/');
   await page.evaluate(value => { if(value !== null) localStorage.setItem('beauticode-dim',value); }, stored);
   const source = await loadRendererSource();
@@ -81,6 +90,76 @@ browserTest('new composer decoration is transparent while composer and dialogs s
   assert.equal(await bg('#unrelated'), 'rgb(24, 24, 24)');
   await page.evaluate(() => window.__BEAUTICODE_BG__.dispose());
   assert.equal(await bg('#decoration'), 'rgb(24, 24, 24)');
+});
+
+browserTest('native shell backing stays transparent after sidebar and class changes', async t => {
+  const { page } = await fixture(t);
+  const bg = selector => page.locator(selector).evaluate(node => getComputedStyle(node).backgroundColor);
+  const opaque = 'rgb(24, 24, 24)';
+  const transparent = 'rgba(0, 0, 0, 0)';
+  assert.equal(await bg('#shell-plate'), transparent);
+
+  await page.evaluate(() => {
+    document.querySelector('.app-shell-left-panel').remove();
+    const backing = document.querySelector('#shell-plate');
+    backing.className = 'renamed-surface';
+    document.querySelector('main').append(backing);
+    document.documentElement.dataset.theme = 'light';
+  });
+  assert.equal(await bg('#shell-plate'), transparent);
+  for (const selector of ['#shell-plate-filled', '#shell-plate-unmarked', '#loose-plate', '#outside-root']) {
+    assert.equal(await bg(selector), opaque, selector);
+  }
+
+  await page.evaluate(() => window.__BEAUTICODE_BG__.dispose());
+  assert.equal(await bg('#shell-plate'), opaque);
+});
+
+browserTest('console follows the native Sites destination in the icon rail and expanded sidebar', async t => {
+  const { page, source } = await fixture(t);
+  await page.evaluate(() => {
+    document.querySelector('aside.app-shell-left-panel').innerHTML = `
+      <nav style="display:flex;flex-direction:column;width:50px">
+        <button id="explore">探索</button>
+        <div style="display:flex;flex-direction:column">
+          <button data-sidebar-destination="builtin:pull-requests">Pull requests</button>
+          <button id="sites" data-sidebar-destination="builtin:sites" aria-label="站点"><svg></svg></button>
+        </div>
+      </nav>`;
+    document.querySelector('main').insertAdjacentHTML('afterbegin',
+      '<button data-sidebar-destination="builtin:sites">Sites preview</button>');
+  });
+  await page.addScriptTag({ content: source.consoleSource });
+  const entry = page.locator('#beauticode-console');
+  const placement = () => entry.evaluate(node => ({
+    previous: node.previousElementSibling?.id,
+    rail: node.classList.contains('rail'),
+    below: node.getBoundingClientRect().top >= node.previousElementSibling?.getBoundingClientRect().bottom,
+  }));
+  assert.deepEqual(await placement(), { previous: 'sites', rail: true, below: true });
+
+  await page.evaluate(() => {
+    const sites = document.querySelector('#sites');
+    sites.closest('nav').style.width = '220px';
+    sites.textContent = 'Sites';
+    window.__beauticodeConsolePlace();
+  });
+  assert.deepEqual(await placement(), { previous: 'sites', rail: false, below: true });
+
+  await page.evaluate(() => {
+    document.querySelector('#sites').hidden = true;
+    document.querySelector('#explore').className = 'sidebar-item';
+    window.__beauticodeConsolePlace();
+  });
+  assert.equal((await placement()).previous, 'explore');
+
+  await page.evaluate(() => {
+    const replacement = document.querySelector('#sites').cloneNode(true);
+    replacement.hidden = false;
+    document.querySelector('#sites').replaceWith(replacement);
+  });
+  await page.waitForFunction(() => document.querySelector('#sites + #beauticode-console'));
+  assert.equal(await entry.count(), 1);
 });
 
 browserTest('empty sticky thread fade above the composer clears only while wallpaper is active', async t => {
