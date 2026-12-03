@@ -281,6 +281,13 @@ html[data-bc-active="true"] body > #root main
   background-image: none !important;
 }
 
+/* Codex paints the right column on a decorative shell backing. Its host
+   marker survives changes to utility classes and sidebar placement. */
+html[data-bc-active="true"] body > #root
+  [data-app-shell-surface-backing][aria-hidden="true"]:empty {
+  background: transparent !important;
+}
+
 /* Home hero card chrome — keep interactive, drop solid fill. */
 html[data-bc-active="true"] body > #root main
   [role="main"]:has([data-testid="home-icon"])

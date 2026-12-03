@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const CONSOLE_REV = 14;
+  const CONSOLE_REV = 15;
   if (window.__beauticodeConsoleRev === CONSOLE_REV && window.__beauticodeConsoleLoaded) {
     try {
       window.__beauticodeConsolePlace?.();
@@ -310,6 +310,16 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     setText(dimLabel, isLightTone() ? "亮度" : "阴影");
   }
 
+  function findSitesRow() {
+    const destinations = document.querySelectorAll(
+      'aside.app-shell-left-panel [data-sidebar-destination="builtin:sites"]',
+    );
+    return [...destinations].find((node) => {
+      const { width, height } = node.getBoundingClientRect();
+      return width > 0 && height > 0 && getComputedStyle(node).visibility !== "hidden";
+    });
+  }
+
   function findExploreRow() {
     const nodes = [...document.querySelectorAll('button, a, [role="button"]')];
     const candidates = nodes.filter((node) => {
@@ -362,21 +372,23 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     // A superseded instance must not keep moving the host it mounted.
     if (disposed) return;
     const now = Date.now();
-    const explore = findExploreRow();
-    if (!explore) {
+    const sites = findSitesRow();
+    const anchor = sites ?? findExploreRow();
+    if (!anchor) {
       if (host.parentElement) host.remove();
       return;
     }
-    let row = explore;
-    const wrapper = explore.parentElement;
+    let row = anchor;
+    const wrapper = anchor.parentElement;
     if (
+      !sites &&
       wrapper &&
       wrapper.children.length === 1 &&
       !isContents(wrapper)
     ) {
       row = wrapper;
     }
-    const list = layoutParent(row);
+    const list = sites ? row.parentElement : layoutParent(row);
     if (!list) {
       if (host.parentElement) host.remove();
       return;
@@ -395,7 +407,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     host.classList.toggle("rail", row.getBoundingClientRect().width <= 56);
     // The rail's muted icon tone belongs to the host theme, including light
     // mode. Sample the adjacent native item so its hover/theme state follows.
-    const nativeColor = getComputedStyle(explore).color;
+    const nativeColor = getComputedStyle(anchor).color;
     if (nativeColor && trigger.style.color !== nativeColor) trigger.style.color = nativeColor;
     if (!pop.hidden) placePop();
   }
