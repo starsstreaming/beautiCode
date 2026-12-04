@@ -180,11 +180,86 @@ function openWs(wsUrl, openTimeoutMs = 0) {
     });
   });
 }
-async function evaluate(c, expression, timeoutMs = 0) {
-  const r = await c.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeoutMs);
+async function evaluate(c, expression, timeoutMs = 0, contextId) {
+  const r = await c.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, contextId }, timeoutMs);
   if (r.exceptionDetails) throw new Error('page exception: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text || '').slice(0, 200));
   return r.result?.value;
 }
+
+const BACKGROUND_SWITCH_BINDING = '__bcRecordBackgroundSwitch';
+async function enableBackgroundSwitchReceipt(c) {
+  const binding = core.STAR_BROWSER_BINDING;
+  let grant;
+
+  async function openProject({ payload, executionContextId }) {
+    if (payload !== '' || !grant || grant.contextId !== executionContextId || grant.pending) return;
+    const offer = grant;
+    offer.pending = true;
+    try {
+      const active = await evaluate(c,
+        "window === window.top && !!document.getElementById('beauticode-star-invitation') && typeof window.__beauticodeStarBrowserResult === 'function'",
+        2000, executionContextId);
+      if (active !== true || grant !== offer) return;
+      let opened = false;
+      try {
+        await core.openStarProjectInDefaultBrowser();
+        opened = true;
+        grant = undefined;
+      } catch (error) {
+        log.debug('star-invitation-browser-error', safeErrorCode(error));
+      }
+      await evaluate(c, `window.__beauticodeStarBrowserResult?.(${opened})`, 2000, executionContextId);
+    } finally {
+      offer.pending = false;
+    }
+  }
+
+  const browserBindingReady = await c.send('Runtime.addBinding', { name: binding }, 2000)
+    .then(() => true)
+    .catch((error) => {
+      log.debug('star-invitation-browser-binding-error', safeErrorCode(error));
+      return false;
+    });
+  async function offerStarInvitation(contextId) {
+    if (!browserBindingReady) return;
+    const offer = { contextId, pending: false };
+    grant = offer;
+    try {
+      await evaluate(c, core.buildStarInvitationExpression('binding'), 2000, contextId);
+    } catch (error) {
+      if (grant === offer) grant = undefined;
+      throw error;
+    }
+  }
+
+  c.onEvent((message) => {
+    if (message.method !== 'Runtime.bindingCalled') return;
+    if (message.params?.name === binding) {
+      void openProject(message.params).catch((error) => log.debug('star-invitation-browser-result-error', safeErrorCode(error)));
+    } else if (message.params?.name === BACKGROUND_SWITCH_BINDING) {
+      void recordBackgroundSwitchReceipt(c, message.params, offerStarInvitation).catch((error) => {
+        log.debug('star-invitation-error', safeErrorCode(error));
+      });
+    }
+  });
+  await c.send('Runtime.addBinding', { name: BACKGROUND_SWITCH_BINDING }, 2000).catch((error) => {
+    log.debug('star-invitation-binding-error', safeErrorCode(error));
+  });
+}
+
+async function recordBackgroundSwitchReceipt(c, { payload, executionContextId }, offerStarInvitation) {
+  if (typeof payload !== 'string' || payload.length > 65_536 || !Number.isInteger(executionContextId)) return;
+  const change = JSON.parse(payload);
+  if (typeof change?.previous !== 'string' || typeof change.next !== 'string' ||
+      !path.isAbsolute(change.previous) || !path.isAbsolute(change.next)) return;
+  if (await evaluate(c, 'window === window.top', 2000, executionContextId) !== true) return;
+  const normalize = (value) => process.platform === 'win32' ? path.normalize(value).toLowerCase() : path.normalize(value);
+  const show = await core.recordBackgroundSwitch({
+    previous: normalize(change.previous), next: normalize(change.next), outcome: 'applied',
+  });
+  if (show) await offerStarInvitation(executionContextId);
+}
+
 function setStyleExpr(id, css) {
   return `(function(){
 var id=${JSON.stringify(id)}, css=${JSON.stringify(css)};
@@ -620,6 +695,8 @@ var wp = ${JSON.stringify(DEFAULT_WALLPAPER)};
 var url = 'file://' + encodeURI(wp.charAt(0) === '/' ? wp : '/' + wp).replace(/#/g, '%23');
 var stage = document.getElementById('beauticode-bg-stage');
 if (!stage) return 'no-stage';
+var existingDefault = stage.querySelector('img[data-bc-injected="beauticode"]');
+if (existingDefault && existingDefault.src === url) existingDefault.__bcWallpaper = wp;
 var bgImg = stage.style.backgroundImage;
 // 简写 background:#101114 展开后 backgroundImage 会是 "initial"（真值！）——
 // 只排除 'none' 会误判"有媒体"→ 默认壁纸永远不铺、重启后死黑（实测踩过）
@@ -631,6 +708,7 @@ if (hasMedia) return 'has-media';
 var img = document.createElement('img');
 img.className = 'bc-media';
 img.setAttribute('data-bc-injected', 'beauticode');
+img.__bcWallpaper = wp;
 img.src = url;
 stage.appendChild(img);
 return 'default-applied';
@@ -655,6 +733,7 @@ return 'default-applied';
 async function cleanupAll(c) {
   try {
     await evaluate(c, BACKGROUND_BAR_CLEANUP);
+    await evaluate(c, "document.getElementById('beauticode-star-invitation')?.remove()");
     // The restore layer and panel-settle style are injected outside APPLY_IDS.
     for (const id of [...APPLY_IDS, 'beauticode-restore-panel', 'beauticode-panel-settle']) {
       await evaluate(c, `(function(){var el=document.getElementById(${JSON.stringify(id)});if(el)el.remove();return 'removed:'+${JSON.stringify(id)};})()`);
@@ -886,11 +965,13 @@ async function session() {
   const state = { lastThemeFp: '', panelOpen: false, lastCompatibilityFp: '' };
   galleryConn = c;
   const galleryReady = startGalleryServer(async (selection) => {
-    await evaluate(c, 'window.__bcApplyBackgroundPath && window.__bcApplyBackgroundPath(' + JSON.stringify(selection.file) + ',' + JSON.stringify({ themeName: selection.name, provenance: selection.provenance }) + ')');
+    const applied = await evaluate(c, 'window.__bcApplyBackgroundPath && window.__bcApplyBackgroundPath(' + JSON.stringify(selection.file) + ',' + JSON.stringify({ themeName: selection.name, provenance: selection.provenance }) + ')');
+    if (applied !== true) throw new Error('WorkBuddy 背景入口未就绪。');
   });
   // Mount the entry as soon as the target is usable. Catalog listener setup
   // and the expensive token/surface scans continue in parallel; a late port
   // choice is pushed into the already-mounted entry below.
+  if (!args.once) await enableBackgroundSwitchReceipt(c);
   await injectBackgroundUi(c);
   void galleryReady.then(() => updateGalleryConfig(c));
   await applyAll(c, { injectUi: false });

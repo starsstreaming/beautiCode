@@ -57,7 +57,8 @@ test("background bar requires a name and exposes persisted themes", () => {
   assert.match(BACKGROUND_BAR_INJECTION, /requestThemeName/);
   assert.match(BACKGROUND_BAR_INJECTION, /PERSIST\.themes/);
   assert.match(BACKGROUND_BAR_INJECTION, /activeThemeId/);
-  assert.match(BACKGROUND_BAR_INJECTION, /applyPath\(theme\.path, theme\.id\)/);
+  assert.match(BACKGROUND_BAR_INJECTION, /applyUserMedia\(theme\.path, filePathToUrl\(theme\.path\), kind/);
+  assert.match(BACKGROUND_BAR_INJECTION, /persistMark\(theme\.path, theme\.id\)/);
   assert.doesNotThrow(() => new Function(BACKGROUND_BAR_INJECTION));
 });
 

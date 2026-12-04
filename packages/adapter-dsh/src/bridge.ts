@@ -137,6 +137,13 @@ export class DshHostApplier implements HostApplier {
     });
   }
 
+  async signalStarInvitation(generation: number): Promise<void> {
+    await this.#request("star-invitation", {
+      method: "POST",
+      body: JSON.stringify({ generation }),
+    });
+  }
+
   async setFishMode(enabled: boolean): Promise<{
     ok: boolean;
     fish: boolean;
@@ -255,7 +262,7 @@ export class DshHostApplier implements HostApplier {
   }
 
   async #request<T = unknown>(
-    route: "apply" | "mode" | "status",
+    route: "apply" | "mode" | "status" | "star-invitation",
     init: RequestInit,
   ): Promise<T> {
     const endpoint = new URL(`__beauticode/${route}`, this.baseUrl);

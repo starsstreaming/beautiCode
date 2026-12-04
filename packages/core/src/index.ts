@@ -29,3 +29,7 @@ export * from "./serial-task.js";
 export { resolveWallpaperProject } from "./wallpaper-project.js";
 export { WallpaperLibrary, discoverWallpaperRoots } from "./wallpaper-library.js";
 export * from "./wallpaper-library.js";
+export * from "./star-invitation.js";
+export { buildStarInvitationExpression } from "./star-invitation-renderer.js";
+export { openStarProjectInDefaultBrowser } from "./star-project-browser.js";
+export { STAR_BROWSER_BINDING } from "./star-project.js";

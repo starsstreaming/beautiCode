@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.21";
+export const DESKTOP_BACKGROUND_VERSION = "v1.22";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
@@ -221,6 +221,8 @@ window.__bcDesktopApplyResult=window.__bcDesktopApplyResult||{};
 window.__bcDesktopPersistStore=PERSIST;if(!Array.isArray(PERSIST.themes))PERSIST.themes=[];if(PERSIST.readable!==false)PERSIST.readable=true;
 function persist(){PERSIST.schema=CFG.schema;window.__bcDesktopPersistDirty=(window.__bcDesktopPersistDirty||0)+1}
 window.__bcDesktopPersistGet=function(){return JSON.stringify(PERSIST)};
+var pendingBackgroundSwitches=[];
+window.__bcDesktopTakeBackgroundSwitches=function(){return pendingBackgroundSwitches.splice(0)};
 var mediaGeneration=0, pendingMedia=new Set(), disposed=false;
 function mediaVideo(el){
   if(el.tagName==='VIDEO')return el;
@@ -411,6 +413,7 @@ async function applyFile(file,meta){
   if(video){video.muted=PERSIST.muted;video.play().catch(function(){})}
   var storedType=settingsMode&&kind==='image'&&meta.themeType==='scene'?'scene':kind;
   var storedPath=meta.themePath||meta.path;
+  var previousPath=old.length?PERSIST.wallpaper:null;
   PERSIST.wallpaper=storedPath;PERSIST.cleared=false;
   if(meta.save){
     var found=PERSIST.themes.find(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
@@ -421,6 +424,11 @@ async function applyFile(file,meta){
   }else if(meta.themeId){PERSIST.activeThemeId=meta.themeId}
   persist();syncThemes();
   say(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage);
+  var userSelected=meta.mode==='import'||meta.mode==='gallery'||meta.mode==='theme'||meta.mode==='library';
+  // Three pending switches suffice to exhaust the shared, one-time invitation.
+  if(userSelected&&previousPath&&storedPath&&previousPath!==storedPath&&pendingBackgroundSwitches.length<3){
+    pendingBackgroundSwitches.push({previous:previousPath,next:storedPath});
+  }
   return true;
 }
 window.__bcDesktopPrepareFile=function(meta,expectedRequestId){
@@ -630,6 +638,7 @@ export function buildDesktopBackgroundCleanup(kind: DesktopCdpHostKind): string 
     if(window.__bcDesktopSettingsObserver)window.__bcDesktopSettingsObserver.disconnect();
     if(window.__bcDesktopThemeObserver)window.__bcDesktopThemeObserver.disconnect();
     document.querySelectorAll('[data-bc-desktop="${kind}"]').forEach(n=>n.remove());
+    document.getElementById('beauticode-star-invitation')?.remove();
     const root=document.documentElement;
     for(const attr of ['desktop-host','desktop-build','active','media','light','theme','blur-user','settings','readable-surfaces']){
       root.removeAttribute('data-bc-'+attr);
@@ -637,7 +646,7 @@ export function buildDesktopBackgroundCleanup(kind: DesktopCdpHostKind): string 
     for(const name of ['--bc-scrim-val','--bc-bg-blur','--bc-surface-alpha-pct'])root.style.removeProperty(name);
     for(const key of ['Abort','ThemeObserver','ThemeMedia','SettingsObserver','HistoryRestore','PersistStore',
       'PersistGet','PersistDirty','RestoreState','PrepareFile','ApplyResult','PendingFile','Dispose','ApplyGallery',
-      'ApplyRequest','PickRequest','SkinCenterRequest','LibraryRequest','ShowLibrary','Message']){
+      'ApplyRequest','PickRequest','SkinCenterRequest','LibraryRequest','ShowLibrary','Message','TakeBackgroundSwitches']){
       delete window['__bcDesktop'+key];
     }
     return 'cleaned';

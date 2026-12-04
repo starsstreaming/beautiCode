@@ -236,6 +236,55 @@ async function evaluate(connection, expression) {
   return reply.result?.value;
 }
 
+async function enableStarInvitation(connection) {
+  const binding = core.STAR_BROWSER_BINDING;
+  await connection.send('Runtime.addBinding', { name: binding });
+  let grant;
+
+  async function openProject({ payload, executionContextId }) {
+    if (payload !== '' || !Number.isInteger(executionContextId) || !grant || grant.pending) return;
+    const offer = grant;
+    offer.pending = true;
+    try {
+      const context = await connection.send('Runtime.evaluate', {
+        expression: "window === window.top && !!document.getElementById('beauticode-star-invitation') && typeof window.__beauticodeStarBrowserResult === 'function'",
+        contextId: executionContextId, returnByValue: true,
+      });
+      if (context.result?.value !== true || grant !== offer) return;
+      let opened = false;
+      try {
+        await core.openStarProjectInDefaultBrowser();
+        opened = true;
+        grant = undefined;
+      } catch {
+        log.debug('系统默认浏览器启动失败。');
+      }
+      await connection.send('Runtime.evaluate', {
+        expression: `window.__beauticodeStarBrowserResult?.(${opened})`,
+        contextId: executionContextId,
+      });
+    } finally {
+      offer.pending = false;
+    }
+  }
+
+  connection.onEvent((message) => {
+    if (message.method !== 'Runtime.bindingCalled' || message.params?.name !== binding) return;
+    void openProject(message.params).catch(() => log.debug('GitHub Star 操作回传失败。'));
+  });
+
+  return async () => {
+    const offer = { pending: false };
+    grant = offer;
+    try {
+      await evaluate(connection, core.buildStarInvitationExpression('binding'));
+    } catch (error) {
+      if (grant === offer) grant = undefined;
+      throw error;
+    }
+  };
+}
+
 /** Linux: zenity first, kdialog as the KDE fallback (same order as the WorkBuddy runner). */
 function pickFileLinux() {
   const title = '选择背景图片或视频';
@@ -521,6 +570,9 @@ async function runSession(endpoint, handoff) {
     const port = await startGallery();
     const galleryUrl = port ? `http://127.0.0.1:${port}/beauticode/gallery?t=${galleryToken}` : '';
     if (handoff) await evaluate(connection, buildCleanup());
+    const offerStarInvitation = args.once ? undefined : await enableStarInvitation(connection).catch(() => {
+      log.debug('GitHub Star 浏览器绑定不可用。');
+    });
     await applyRuntime(connection, galleryUrl);
     log.info(`已注入 ${shared.safeTargetLabel(endpoint.target.url)} :${endpoint.port}`);
 
@@ -540,6 +592,7 @@ async function runSession(endpoint, handoff) {
       return {
         pick: window.__bcDesktopPickRequest || 0, apply: window.__bcDesktopApplyRequest || null,
         skin: window.__bcDesktopSkinCenterRequest || 0, library: window.__bcDesktopLibraryRequest || null,
+        switches: window.__bcDesktopTakeBackgroundSwitches?.(),
         dirty: window.__bcDesktopPersistDirty || 0,
         hasPersistence: typeof window.__bcDesktopPersistGet === 'function',
         entry: !!document.getElementById('beauticode-${args.host}-background-entry'),
@@ -563,11 +616,30 @@ async function runSession(endpoint, handoff) {
       failedSaveDirty = null;
     }
 
+    async function flushBackgroundSwitches(switches) {
+      if (!Array.isArray(switches)) return;
+      try {
+        for (const change of switches.slice(0, 3)) {
+          if (typeof change?.previous !== 'string' || typeof change.next !== 'string') continue;
+          const show = await core.recordBackgroundSwitch({
+            previous: change.previous, next: change.next, outcome: 'applied',
+          });
+          if (show) await offerStarInvitation?.();
+        }
+      } catch {
+        log.debug('GitHub Star 邀请处理失败。');
+      }
+    }
+
     async function considerPageSwitch() {
       if (!spec.targetHostnames?.length || args.once || ++pageChecks % 11 !== 0) return;
       const best = await shared.probeDesktopCdp(spec, endpoint.port, 700, { preferredTargetId: endpoint.target.id });
       if (!best || best.target.id === endpoint.target.id) return;
       await enqueueGalleryApply(async () => {
+        // The invitation receipt is optional during navigation. Saving the
+        // current wallpaper settings must still run if the old page drops it.
+        const switches = await evaluate(connection, 'window.__bcDesktopTakeBackgroundSwitches?.()').catch(() => undefined);
+        await flushBackgroundSwitches(switches);
         await flushState();
         // Keep this window when a newer edit arrived during the disk write.
         const result = await evaluate(connection, `(window.__bcDesktopPersistDirty || 0) === ${lastDirty} && (${buildCleanup()})`);
@@ -583,6 +655,7 @@ async function runSession(endpoint, handoff) {
       busy = true;
       try {
         const snapshot = await evaluate(connection, snapshotExpression);
+        await flushBackgroundSwitches(snapshot.switches);
         if (!snapshot.hasPersistence) {
           lastDirty = lastPick = lastSkin = 0;
           failedSaveDirty = null;

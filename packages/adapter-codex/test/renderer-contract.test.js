@@ -43,10 +43,9 @@ test("fish mode CSS and runtime expose data-bc-fish helpers", async () => {
   assert.match(css, /#app-shell-sidebar \.sidebar-navigation\s*\{[^}]*background-color:\s*transparent !important;/);
   assert.match(css, /backdrop-filter:\s*none !important;/);
   assert.doesNotMatch(css, /backdrop-filter:\s*blur\(/);
-  assert.match(css, /data-bc-dim-user/);
   assert.match(
     css,
-    /\[data-bc-dim-user="true"\]\[data-bc-active="true"\] #beauticode-bg-stage::after/,
+    /\[data-bc-active="true"\] #beauticode-bg-stage::after/,
   );
   assert.match(css, /\[class\*="MainSurface"\]/);
   assert.match(
@@ -105,7 +104,7 @@ test("fish mode CSS and runtime expose data-bc-fish helpers", async () => {
   // Light readability rides on the veil, never on a panel plate: a plate on top
   // of a veil double-dips and hides the wallpaper the user chose, so the reading
   // surfaces carry no fill rule at all.
-  assert.match(css, /--bc-scrim-val:\s*var\(--bc-dim, 0\.48\)/);
+  assert.match(css, /--bc-scrim-val:\s*var\(--bc-dim, 0\.4\)/);
   assert.doesNotMatch(css, /--bc-reading-min/);
   assert.doesNotMatch(css, /--bc-surface-alpha-pct/);
   assert.doesNotMatch(css, /body > #root main,[\s\S]{0,320}background-color: color-mix/);

@@ -359,6 +359,7 @@ export class BeautiSession implements HostSession {
         verifyDeadlineMs: this.verifyDeadlineMs,
         maxInlineImageBytes: MAX_CDP_INLINE_IMAGE_BYTES,
         offline: false,
+        reportBackgroundSwitch: true,
       });
       const result = await tx.run(input);
       if (result.ok) {
@@ -695,6 +696,7 @@ export class BeautiSession implements HostSession {
         verifyDeadlineMs: this.verifyDeadlineMs,
         maxInlineImageBytes: MAX_CDP_INLINE_IMAGE_BYTES,
         offline: false,
+        reportBackgroundSwitch: true,
       });
       const result = await tx.run(saved.input);
       if (!result.ok) return result;

@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.6';
+export const BACKGROUND_BAR_VERSION = 'v10.7';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -498,9 +498,11 @@ savedList.addEventListener('click', function (ev) {
   if (!row) return;
   var theme = themeRows().find(function (t) { return t.id === row.dataset.themeId; });
   if (!theme) return;
-  applyPath(theme.path, theme.id);
-  renderSavedThemes();
   closeSavedThemes();
+  var kind = theme.type === 'video' ? 'video' : 'image';
+  applyUserMedia(theme.path, filePathToUrl(theme.path), kind, function () {
+    persistMark(theme.path, theme.id);
+  }).catch(function () { msg('已保存的背景无法加载。'); });
 });
 
 // 文件卡片点击 → 600ms 短沉降幕：产物视图挂载重绘在幕后完成（防进入期频闪）。
@@ -582,12 +584,13 @@ function applyBlurVar() {
   if (Number(blurSlider.value) > 0) root.dataset.bcBgBlur = 'true';
   else delete root.dataset.bcBgBlur;
 }
-function applyMediaUrl(url, kind) {
+function applyMediaUrl(url, kind, wallpaper) {
   clearMedia();
 
   markMedia(kind);
   if (kind === 'video') {
     var v = media('video');
+    v.__bcWallpaper = wallpaper;
     if (url.startsWith('blob:')) v.dataset.blobUrl = url;
     v.muted = true; v.loop = true; v.playsInline = true; v.src = url;
     markVideoReady(v);
@@ -600,6 +603,7 @@ function applyMediaUrl(url, kind) {
     msg('已应用视频背景（' + (muted ? '静音' : '有声') + '）。');
   } else {
     var img = media('img');
+    img.__bcWallpaper = wallpaper;
     if (url.startsWith('blob:')) img.dataset.blobUrl = url;
     img.src = url;
     msg('已应用图片背景。');
@@ -625,20 +629,13 @@ function rememberImportedTheme(name, path, kind) {
 function applyBlob(file, themeName, realPath) {
   var kind = isVideo(file.name) ? 'video' : isImage(file.name) ? 'image' : null;
   if (!kind) { msg('不支持的格式：' + ${JSON.stringify([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS].join(' / '))}); return; }
-  var u = URL.createObjectURL(file);
-  applyMediaUrl(u, kind);
-
-  // 路径记忆：守护选择文件后会把真实路径放到 __bcPendingPickPath——媒体显示用
-  // blob URL（100% 可靠），但状态记真实路径（blob 跨重启失效，重启后靠路径恢复）
-  var real = String(realPath || window.__bcPendingPickPath || '');
   window.__bcPendingPickPath = '';
-  if (real) {
-    PERSIST.wallpaper = real;
+  // blob URL 用于播放，真实路径用于重启后恢复；两者都在媒体就绪后提交。
+  applyUserMedia(realPath, URL.createObjectURL(file), kind, function () {
     PERSIST.blob = false;
-    rememberImportedTheme(String(themeName || suggestedThemeName(file)).trim(), real, kind);
-  }
-  else { PERSIST.blob = true; }
-  PERSIST.cleared = false;
+    rememberImportedTheme(themeName, realPath, kind);
+    persistMark(realPath, PERSIST.activeThemeId);
+  }).catch(function () { msg('导入的背景无法加载。'); });
 }
 
 // 滑杆行为（对齐 DSH console.js：input 即时生效，0 = 自动）
@@ -794,14 +791,24 @@ pop.addEventListener('click', function (ev) {
 
 // 守护回填入口：原生选择器选中的路径 / 守护侧主动应用
 function applyGalleryPath(p, meta) {
-  cancelPendingMedia();
-  var generation = mediaGeneration;
   var kind = isVideo(p) ? 'video' : isImage(p) ? 'image' : null;
   if (!kind) return Promise.reject(new Error('不认识的皮肤媒体格式。'));
-  var st = stageEl(), old = Array.prototype.slice.call(st.querySelectorAll('img.bc-media,video.bc-media'));
+  return applyUserMedia(p, filePathToUrl(p), kind, function () {
+    var name = String(meta && meta.themeName || '皮肤主题').trim().slice(0, 80);
+    rememberImportedTheme(name, p, kind, meta && meta.provenance);
+    // PERSIST is read and saved by the guardian; there is no renderer persist().
+    persistMark(p, PERSIST.activeThemeId);
+  });
+}
+
+function applyUserMedia(p, url, kind, commit) {
+  cancelPendingMedia();
+  var generation = mediaGeneration;
+  var st = stageEl();
   var el = document.createElement(kind === 'video' ? 'video' : 'img');
   el.className = 'bc-media'; el.setAttribute('data-bc-injected', BC);
-  var url = filePathToUrl(p);
+  el.__bcWallpaper = p;
+  if (url.startsWith('blob:')) el.dataset.blobUrl = url;
   if (kind === 'video') { el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; }
   return new Promise(function (resolve, reject) {
     var done = false, timer;
@@ -812,20 +819,28 @@ function applyGalleryPath(p, meta) {
     pendingMedia.add(cancel);
     var ok = function () {
       if (done) return;
-      if (generation !== mediaGeneration) { cancel(); return; }
+      if (generation !== mediaGeneration || !st.isConnected) { cancel(); return; }
       done = true;
       detach();
       try {
+        var old = Array.from(st.querySelectorAll('img.bc-media,video.bc-media'));
+        var ready = old.find(function (item) {
+          return item.tagName === 'VIDEO' ? item.readyState >= 2 : item.complete && item.naturalWidth > 0;
+        });
+        // A ready stage can survive reinjection from an older payload generation.
+        var previous = ready && (ready.__bcWallpaper || PERSIST.wallpaper);
         st.appendChild(el);
-
-
+        commit();
         markMedia(kind);
-        if (kind === 'video') { markVideoReady(el); el.play().catch(function () {}); }
-        var name = String(meta && meta.themeName || '皮肤主题').trim().slice(0, 80);
-        rememberImportedTheme(name, p, kind, meta && meta.provenance);
-        // PERSIST is read and saved by the guardian; there is no renderer persist().
-        persistMark(p, PERSIST.activeThemeId);
+        if (kind === 'video') {
+          markVideoReady(el);
+          el.play().then(function () { el.muted = muted; }).catch(function () {});
+        }
         old.forEach(releaseMedia);
+        if (previous && previous !== p && typeof window.__bcRecordBackgroundSwitch === 'function') {
+          try { window.__bcRecordBackgroundSwitch(JSON.stringify({ previous: previous, next: p })); }
+          catch (error) { /* The CDP binding is optional during guardian reconnect. */ }
+        }
         resolve(true);
       } catch (error) {
         releaseMedia(el);
@@ -843,8 +858,8 @@ window.__bcApplyBackgroundPath = function (p, meta) { try { return meta && meta.
 try { if (PERSIST.wallpaper) window.__bcRestoreState(JSON.parse(JSON.stringify(PERSIST))); } catch (e) {}
 window.__bcBackgroundMsg = function (t) { try { msg(String(t)); } catch (e) {} };
 function applyPath(p, themeId) {
-  if (isImage(p)) { applyMediaUrl(filePathToUrl(p), 'image'); persistMark(p, themeId); }
-  else if (isVideo(p)) { applyMediaUrl(filePathToUrl(p), 'video'); persistMark(p, themeId); }
+  if (isImage(p)) { applyMediaUrl(filePathToUrl(p), 'image', p); persistMark(p, themeId); }
+  else if (isVideo(p)) { applyMediaUrl(filePathToUrl(p), 'video', p); persistMark(p, themeId); }
   else msg('不支持的格式：' + ${JSON.stringify([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS].join(' / '))});
 }
 function isImage(p) { return ${JSON.stringify(IMAGE_EXTENSIONS)}.indexOf('.'+String(p).split('.').pop().toLowerCase())!==-1; }

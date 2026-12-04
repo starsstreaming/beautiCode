@@ -184,6 +184,7 @@ export async function ensureDataLayout(paths: DataPaths): Promise<void> {
       entry === "dsh-control.json" ||
       entry === "session-host.json" ||
       entry === "tray-claim.json" ||
+      entry === "star-invitation" ||
       entry === "dsh-bridge.token" ||
       entry === ".beauticode-commit.json" ||
       entry === ".beauticode-commit-in-progress" ||

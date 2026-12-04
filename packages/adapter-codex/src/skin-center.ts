@@ -83,7 +83,7 @@ export async function installSkinFromCenter(
   session: BeautiSession,
   id: string,
   operation?: { signal: AbortSignal; beginApply(): void; progress(phase:string): void },
-): Promise<{ ok: boolean; error?: string; theme?: unknown; message?: string }> {
+): Promise<{ ok: boolean; error?: string; theme?: unknown; message?: string; backgroundChanged?: true }> {
   if (!isSafeSkinId(id)) return { ok: false, error: "皮肤 ID 无效。" };
   const tempDirs: string[] = [];
   try {
@@ -125,6 +125,7 @@ export async function installSkinFromCenter(
       ok: true,
       theme: result.theme,
       message: `已安装并应用「${name}」。`,
+      ...(result.backgroundChanged ? { backgroundChanged: true as const } : {}),
     };
   } catch (error) {
     return {
