@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { backgroundWasSwitched } from "./background-change.js";
 import {
   BackgroundStore,
   type BackgroundSnapshot,
@@ -41,6 +42,8 @@ export interface ApplyTransactionOptions {
   verifyDeadlineMs?: number;
   /** When true, skip host apply/verify (unit tests / offline stage). */
   offline?: boolean;
+  /** Capture a change receipt only for user-initiated applies. */
+  reportBackgroundSwitch?: boolean;
 }
 
 // Cold-first-access symptoms reported by the renderer while the OS is still
@@ -111,6 +114,7 @@ export class ApplyTransaction {
   readonly offline: boolean;
   readonly includeImageDataUrl: boolean;
   readonly maxInlineImageBytes: number | null;
+  readonly reportBackgroundSwitch: boolean;
   #busy = false;
 
   constructor(opts: ApplyTransactionOptions) {
@@ -121,6 +125,7 @@ export class ApplyTransaction {
     this.verifyDeadlineMs = opts.verifyDeadlineMs ?? 30_000;
     this.offline = opts.offline ?? false;
     this.includeImageDataUrl = opts.includeImageDataUrl ?? true;
+    this.reportBackgroundSwitch = opts.reportBackgroundSwitch ?? false;
     this.maxInlineImageBytes =
       typeof opts.maxInlineImageBytes === "number" &&
       Number.isFinite(opts.maxInlineImageBytes) &&
@@ -261,6 +266,14 @@ export class ApplyTransaction {
         finalizeStarted = true;
         await measure("saveTheme", () => hooks.beforeFinalize!(manifest));
       }
+      const backgroundChanged = this.reportBackgroundSwitch && !this.offline && this.host && snapshot
+        ? await backgroundWasSwitched(
+            snapshot.manifest.background,
+            snapshot.dir,
+            manifest.background,
+            this.store.paths.activeDir,
+          ).catch(() => false)
+        : false;
       if (snapshot) {
         await measure("clearSnapshot", () => this.store.clearSnapshot(snapshot!));
         snapshot = null;
@@ -269,6 +282,7 @@ export class ApplyTransaction {
         ok: true,
         generation: manifest.generation,
         mode: manifest.background?.type ?? "clear",
+        ...(backgroundChanged ? { backgroundChanged: true as const } : {}),
         sourceMode,
         timings: timings(),
       };

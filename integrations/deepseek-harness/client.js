@@ -1809,6 +1809,12 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         const payload = JSON.parse(event.data);
         if (payload?.type === "mode") void applyModes(payload).catch(() => {});
         else if (payload?.type === "apply") scheduleBackground(payload);
+        else if (payload?.type === "star-invitation") {
+          const script = document.createElement("script");
+          script.src = "/__beauticode/star-invitation.js";
+          if (typeof payload.openToken === "string") script.dataset.beauticodeStarOpenToken = payload.openToken;
+          document.head.append(script);
+        }
       } catch {
         /* The stream continues with the next valid frame. */
       }

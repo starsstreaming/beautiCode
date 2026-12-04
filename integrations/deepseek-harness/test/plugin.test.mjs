@@ -25,7 +25,7 @@ class FakeWebServer {
   }
 }
 
-async function createPluginServer(tokenFile) {
+async function createPluginServer(tokenFile, config = {}) {
   const webServer = new FakeWebServer();
   const effects = [];
   apply(
@@ -40,7 +40,7 @@ async function createPluginServer(tokenFile) {
         effects.push(factory());
       },
     },
-    { tokenFile },
+    { tokenFile, ...config },
   );
   const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url || "/", "http://x").pathname;
@@ -98,6 +98,131 @@ function rawHttp(origin, pathname, { method = "GET", headers = {}, body = "" } =
     request.end();
   });
 }
+
+test("the star invitation counts a rendered generation once and targets one window", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "beauticode-dsh-star-"));
+  const envKey = process.platform === "win32" ? "LOCALAPPDATA"
+    : process.platform === "darwin" ? "HOME" : "XDG_DATA_HOME";
+  const previousRoot = process.env[envKey];
+  process.env[envKey] = root;
+  const tokenFile = path.join(root, "token");
+  await fs.writeFile(tokenFile, TOKEN);
+  let launches = 0;
+  let startLaunch;
+  let finishLaunch;
+  const launchStarted = new Promise((resolve) => { startLaunch = resolve; });
+  const launchFinished = new Promise((resolve) => { finishLaunch = resolve; });
+  const plugin = await createPluginServer(tokenFile, {
+    async openStarProject() {
+      if (++launches === 1) throw new Error("launcher unavailable");
+      startLaunch();
+      await launchFinished;
+    },
+  });
+  t.after(async () => {
+    if (previousRoot === undefined) delete process.env[envKey];
+    else process.env[envKey] = previousRoot;
+    await plugin.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const send = (route, body, headers = {}) => fetch(`${plugin.origin}/__beauticode/${route}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const desktopKey = { "X-Beauticode-Desktop-Key": plugin.webServer.collectIndexInjections()[0].value };
+  function openStar(openToken, headers = desktopKey) {
+    return rawHttp(plugin.origin, "/__beauticode/ui/star/open", {
+      method: "POST",
+      headers: { ...headers, "X-Beauticode-Star-Open-Token": openToken },
+    });
+  }
+  const applyImage = async (generation) => {
+    const response = await send("apply", {
+      generation,
+      media: "image",
+      imageUrl: `http://127.0.0.1:12000/${generation}?t=media`,
+    }, auth);
+    assert.equal(response.status, 200);
+  };
+  const signal = async (generation) => {
+    const response = await send("star-invitation", { generation }, auth);
+    assert.equal(response.status, 200);
+    await response.json();
+  };
+
+  assert.equal((await send("star-invitation", { generation: 1 })).status, 401);
+  assert.equal((await send("star-invitation", { generation: "1" }, auth)).status, 400);
+  assert.equal((await openStar("0".repeat(64))).status, 403);
+  await applyImage(1);
+  await signal(1);
+
+  const first = await openEvents(plugin.origin, "first-window", desktopKey);
+  const second = await openEvents(plugin.origin, "second-window");
+  const render = async (generation, ok = true) => {
+    await applyImage(generation);
+    for (const clientId of ["first-window", "second-window"]) {
+      const response = await send("ack", {
+        kind: "render",
+        clientId,
+        generation,
+        media: "image",
+        ok,
+        visible: ok,
+      }, { Origin: plugin.origin });
+      assert.equal(response.status, 200);
+    }
+  };
+  const invitations = (stream) => (stream.read().match(/"type":"star-invitation"/g) ?? []).length;
+
+  await render(2, false);
+  await signal(2);
+  await render(3);
+  await signal(2);
+  await signal(3);
+  await signal(3);
+  await render(4);
+  await signal(4);
+  assert.equal(invitations(first) + invitations(second), 0);
+  await render(5);
+  await signal(5);
+  const until = Date.now() + 1000;
+  while (invitations(first) + invitations(second) === 0 && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(invitations(first) + invitations(second), 1);
+  const openToken = /"openToken":"([a-f0-9]{64})"/.exec(first.read())?.[1];
+  assert.ok(openToken);
+  assert.doesNotMatch(second.read(), /"openToken"/);
+  assert.equal((await openStar(openToken, { Origin: plugin.origin })).status, 403);
+  assert.equal((await openStar(openToken, { ...desktopKey, Origin: "https://evil.example" })).status, 403);
+  assert.equal((await openStar(`${openToken[0] === "0" ? "1" : "0"}${openToken.slice(1)}`)).status, 403);
+  assert.equal((await openStar(openToken)).status, 503);
+  const retried = openStar(openToken);
+  await Promise.race([
+    launchStarted,
+    retried.then(({ status }) => assert.fail(`Browser launch did not start (HTTP ${status})`)),
+  ]);
+  try {
+    assert.equal((await openStar(openToken)).status, 409);
+  } finally {
+    finishLaunch();
+  }
+  assert.equal((await retried).status, 204);
+  assert.equal((await openStar(openToken)).status, 403);
+  assert.equal(launches, 2);
+  await render(6);
+  await signal(6);
+  assert.equal(invitations(first) + invitations(second), 1);
+
+  const renderer = await fetch(`${plugin.origin}/__beauticode/star-invitation.js`);
+  assert.equal(renderer.status, 200);
+  assert.match(renderer.headers.get("content-type"), /^text\/javascript/);
+  const source = await renderer.text();
+  assert.doesNotThrow(() => new Function(source));
+  assert.match(source, /github\.com\/starsstreaming\/beautiCode/);
+});
 
 test("Desktop page key admits proxied UI and event requests", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "beauticode-dsh-desktop-"));

@@ -31,10 +31,48 @@ async function fixture(t,label='Customize') {
   });
   return page;
 }
-async function apply(page,name,id) {
-  await page.evaluate(({name,id})=>window.__bcDesktopPrepareFile({mode:'gallery',path:name,name,requestId:id,save:true}),{name,id});
-  await page.locator('[data-id="fileInput"]').setInputFiles({name,mimeType:'image/png',buffer:png});
+async function apply(page,name,id,mode='gallery',buffer=png) {
+  await page.evaluate(({name,id,mode})=>window.__bcDesktopPrepareFile({mode,path:name,name,requestId:id,save:mode==='gallery'}),{name,id,mode});
+  await page.locator('[data-id="fileInput"]').setInputFiles({name,mimeType:'image/png',buffer});
 }
+browserTest('the runner receives only successful, distinct user background switches', async t => {
+  const page = await fixture(t);
+  const takeSwitches = () => page.evaluate(() => window.__bcDesktopTakeBackgroundSwitches?.() ?? []);
+  const waitForApply = (id, status = 'ok') => page.waitForFunction(
+    ({ id, status }) => window.__bcDesktopApplyResult[id]?.status === status, { id, status },
+  );
+  await page.evaluate(() => window.__bcDesktopRestoreState({ wallpaper: 'missing.png' }));
+  await apply(page, 'first.png', 'first');
+  await waitForApply('first');
+  assert.deepEqual(await takeSwitches(), []);
+
+  await apply(page, 'first.png', 'same');
+  await waitForApply('same');
+  await apply(page, 'bad.png', 'failed', 'gallery', Buffer.from('corrupt'));
+  await waitForApply('failed', 'error');
+  await apply(page, 'restored.png', 'restore', 'restore');
+  await waitForApply('restore');
+  assert.deepEqual(await takeSwitches(), []);
+
+  await apply(page, 'imported.png', 'import', 'import');
+  await page.locator('.bc-desktop-dialog input').fill('Imported');
+  await page.locator('.bc-desktop-dialog [data-confirm]').click();
+  await page.waitForFunction(() => JSON.parse(window.__bcDesktopPersistGet()).wallpaper === 'imported.png');
+  await apply(page, 'gallery.png', 'gallery');
+  await waitForApply('gallery');
+  await apply(page, 'imported.png', 'theme', 'theme');
+  await waitForApply('theme');
+  assert.deepEqual(await takeSwitches(), [
+    { previous: 'restored.png', next: 'imported.png' },
+    { previous: 'imported.png', next: 'gallery.png' },
+    { previous: 'gallery.png', next: 'imported.png' },
+  ]);
+
+  await page.evaluate(() => document.querySelector('[data-action="clear"] button').click());
+  await apply(page, 'after-clear.png', 'after-clear');
+  await waitForApply('after-clear');
+  assert.deepEqual(await takeSwitches(), []);
+});
 browserTest('slow old media cannot replace the latest selection; clear cancels pending loads and cleanup releases resources',async t=>{
   const page=await fixture(t);
   await apply(page,'slow.png','a');await apply(page,'fast.png','b');

@@ -7,7 +7,7 @@ import { registerAgentSurfaces } from "./agent.mjs";
 import { resolvePluginBaseUrl } from "./host-apply.mjs";
 import { createBeauticodeUi } from "./ui-host.mjs";
 import { canvasImagePath, iceFrostImagePath, normalizeAtmosphere } from "./presets.mjs";
-import { createBrowserInjection, isAllowedLoopbackHost } from "./browser-injection.mjs";
+import { createBrowserInjection, isAllowedLoopbackHost, starInvitationRoutes } from "./browser-injection.mjs";
 
 export const name = "beauticode-bridge";
 export const inject = ["webServer"];
@@ -233,6 +233,23 @@ export function apply(ctx, config = {}) {
     });
 
     const disposers = [
+      ...starInvitationRoutes({
+        authorize: (req) => authorized(req, tokenFile),
+        browserInjection,
+        readJson,
+        sendJson,
+        openStarProject: config.openStarProject,
+        findRenderedClient(generation) {
+          if (!current || current.generation !== generation || current.media === "clear") return null;
+          for (const [clientId, response] of clients) {
+            const state = clientStates.get(clientId);
+            if (state?.render?.ok && state.render.visible && !response.destroyed && !response.writableEnded) {
+              return { response, desktop: state.desktop };
+            }
+          }
+          return null;
+        },
+      }).map((route) => ctx.webServer.register(route)),
       ctx.webServer.register({
         kind: "exact",
         path: "/__beauticode/transport.js",
@@ -475,7 +492,7 @@ export function apply(ctx, config = {}) {
           res.write(": connected\n\n");
           clients.get(clientId)?.destroy();
           clients.set(clientId, res);
-          clientStates.set(clientId, { render: null, mode: null });
+          clientStates.set(clientId, { render: null, mode: null, desktop: browserInjection.hasDesktopKey(req) });
           if (current) {
             res.write(`data: ${JSON.stringify({ type: "apply", ...current })}\n\n`);
           }

@@ -219,6 +219,8 @@ export type ApplyResult =
       ok: true;
       generation: number;
       mode: BackgroundType;
+      /** An opted-in live transaction verified a change between two backgrounds. */
+      backgroundChanged?: true;
       /** Truthful source contract for UI/API callers. */
       sourceMode?: AppliedSourceMode;
       /** Monotonic phase durations collected by ApplyTransaction. */

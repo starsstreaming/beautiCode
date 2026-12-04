@@ -125,7 +125,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     "</div>" +
     '<div class="bc-dim">' +
     '<span class="bc-dim-label">阴影</span>' +
-    '<input type="range" class="bc-dim-slider" min="0" max="100" step="1" value="42" aria-label="背景亮度"/>' +
+    '<input type="range" class="bc-dim-slider" min="0" max="100" step="1" aria-label="背景亮度"/>' +
     '<span class="bc-dim-value">自动</span>' +
     '<button type="button" class="bc-btn bc-link" data-act="dim-reset" hidden>恢复默认</button>' +
     "</div>" +
@@ -165,7 +165,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   const msgEl = pop.querySelector(".bc-msg");
   // Thumb position while the row reads 自动 — must match the renderer's shipped
   // default (background.css --bc-scrim-val fallback).
-  const AUTO_DIM_PERCENT = 48;
+  const AUTO_DIM_PERCENT = 40;
   let busy = false;
   let muted = true;
   let currentThemeId = "";
@@ -174,7 +174,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   function renderDim() {
     const current = globalThis.BeauticodeBackgroundDim?.get?.() ?? null;
     if (current == null) {
-      dimSlider.value = String(isLightTone() ? AUTO_DIM_PERCENT : 0);
+      dimSlider.value = String(AUTO_DIM_PERCENT);
       dimValue.textContent = "自动";
       dimReset.hidden = true;
       return;

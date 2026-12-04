@@ -1,9 +1,12 @@
-import type {
-  HostApplyPayload,
-  HostApplier,
-  BackgroundTone,
-  VerifyExpectation,
-  VerifyResult,
+import {
+  buildStarInvitationExpression,
+  openStarProjectInDefaultBrowser,
+  STAR_BROWSER_BINDING,
+  type HostApplyPayload,
+  type HostApplier,
+  type BackgroundTone,
+  type VerifyExpectation,
+  type VerifyResult,
 } from "@beauticode/core";
 import {
   browserIdFromVersion,
@@ -76,6 +79,7 @@ export class CodexHostApplier implements HostApplier {
   private consoleSource: string | null = null;
   private closed = false;
   private consoleListeners = new WeakSet<CdpSession>();
+  private starBrowserOffers = new WeakSet<CdpSession>();
   private onConsoleRequest:
     | ((request: Record<string, unknown>) => Promise<unknown>)
     | null;
@@ -405,8 +409,14 @@ export class CodexHostApplier implements HostApplier {
     if (!this.onConsoleRequest || session.closed) return;
     const body =
       params && typeof params === "object"
-        ? (params as { name?: string; payload?: string })
+        ? (params as { name?: string; payload?: string; executionContextId?: unknown })
         : null;
+    if (body?.name === STAR_BROWSER_BINDING) {
+      if (body.payload === "" && typeof body.executionContextId === "number") {
+        await this.openOfferedStarProject(session, body.executionContextId).catch(() => {});
+      }
+      return;
+    }
     if (body?.name !== "beauticodeConsole" || typeof body.payload !== "string") {
       return;
     }
@@ -435,6 +445,34 @@ export class CodexHostApplier implements HostApplier {
         `window.__beauticodeBridgeResult(${JSON.stringify(id)},${ok ? "true" : "false"},${JSON.stringify(payload)})`,
       )
       .catch(() => null);
+    const outcome = payload as { starInvitation?: boolean; result?: { starInvitation?: boolean } } | null;
+    if (ok && (outcome?.starInvitation === true || outcome?.result?.starInvitation === true)) {
+      try {
+        await session.send("Runtime.addBinding", { name: STAR_BROWSER_BINDING });
+        this.starBrowserOffers.add(session);
+        await session.evaluate(buildStarInvitationExpression("binding"));
+      } catch {
+        this.starBrowserOffers.delete(session);
+      }
+    }
+  }
+
+  private async openOfferedStarProject(session: CdpSession, contextId: number): Promise<void> {
+    if (!this.starBrowserOffers.has(session)) return;
+    const origin = await session.send("Runtime.evaluate", {
+      contextId,
+      expression: "window === window.top && !!document.getElementById('beauticode-star-invitation')",
+      returnByValue: true,
+    }) as { result?: { value?: boolean } };
+    if (origin.result?.value !== true || !this.starBrowserOffers.delete(session)) return;
+    let opened = false;
+    try {
+      await openStarProjectInDefaultBrowser();
+      opened = true;
+    } catch {
+      this.starBrowserOffers.add(session);
+    }
+    await session.evaluate(`window.__beauticodeStarBrowserResult?.(${opened})`);
   }
 
   /**

@@ -1,10 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildStarInvitationExpression, STAR_BROWSER_BINDING } from '@beauticode/core';
 import { loadRendererSource, buildInjectionExpression } from '../dist/payload.js';
 
 const runtime = process.env.BEAUTICODE_PLAYWRIGHT_MODULE;
 const browserTest = runtime ? test : test.skip;
 const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#789"/></svg>');
+
+browserTest('desktop star invitation hands an explicit click to the system browser', async t => {
+  const { page } = await fixture(t);
+  const launches = [];
+  await page.exposeFunction(STAR_BROWSER_BINDING, payload => { launches.push(payload); });
+  await page.evaluate(buildStarInvitationExpression('binding'));
+  const invitation = page.locator('#beauticode-star-invitation');
+  const open = invitation.getByRole('button', { name: '去 GitHub 加星' });
+  await open.evaluate(button => button.click());
+  assert.deepEqual(launches, []);
+  await open.click();
+  await invitation.getByRole('button', { name: '去 GitHub 加星' }).evaluate(button => {
+    if (!button.disabled) throw new Error('The native launch is not pending');
+  });
+  assert.deepEqual(launches, ['']);
+  assert.equal(page.context().pages().length, 1);
+  await page.evaluate(() => window.__beauticodeStarBrowserResult(false));
+  assert.match(await invitation.getByRole('status').innerText(), /再试/);
+  await open.click();
+  await page.evaluate(() => window.__beauticodeStarBrowserResult(true));
+  assert.deepEqual(launches, ['', '']);
+  assert.equal(await invitation.count(), 0);
+});
 
 async function fixture(t, stored = '0.46', tone = 'dark') {
   const { chromium } = await import(runtime);
@@ -64,18 +88,25 @@ browserTest('host root style replacement cannot desynchronise saved shadow from 
 browserTest('zero, automatic and invalid stored shadow keep their intended appearance', async t => {
   for (const [stored, tone, expected] of [
     ['0', 'dark', 'rgba(0, 0, 0, 0)'],
-    [null, 'dark', 'rgba(0, 0, 0, 0)'],
-    ['invalid', 'light', 'rgba(255, 255, 255, 0.48)'],
+    [null, 'dark', 'rgba(0, 0, 0, 0.4)'],
+    [null, 'light', 'rgba(255, 255, 255, 0.4)'],
+    ['invalid', 'light', 'rgba(255, 255, 255, 0.4)'],
     ['0.46', 'light', 'rgba(255, 255, 255, 0.46)'],
   ]) {
     const { page, source } = await fixture(t, stored, tone);
     assert.equal(await page.locator('#beauticode-bg-stage').evaluate(n => getComputedStyle(n,'::after').backgroundColor), expected);
     await page.addScriptTag({ content: source.consoleSource });
+    if (stored === null || stored === 'invalid') {
+      assert.equal(await page.locator('input[aria-label="背景亮度"]').inputValue(), '40');
+      assert.equal(await page.locator('.bc-dim-value').first().textContent(), '自动');
+    }
     const stage = await page.locator('#beauticode-bg-stage').elementHandle();
     await page.evaluate(() => { BeauticodeBackgroundDim.set(0.7); BeauticodeBackgroundDim.clear(); });
     await page.waitForTimeout(30);
     assert.equal(await page.evaluate(() => localStorage.getItem('beauticode-dim')), null);
     assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--bc-dim')), '');
+    assert.equal(await stage.evaluate(n => getComputedStyle(n,'::after').backgroundColor),
+      tone === 'dark' ? 'rgba(0, 0, 0, 0.4)' : 'rgba(255, 255, 255, 0.4)');
     assert.equal(await stage.evaluate(n => n === document.getElementById('beauticode-bg-stage')), true);
     await page.close();
   }

@@ -198,6 +198,7 @@ export class DshSession implements HostSession {
         includeImageDataUrl: false,
         verifyDeadlineMs: this.verifyDeadlineMs,
         offline: false,
+        reportBackgroundSwitch: true,
       });
       const saved = { theme: null as SavedThemeInfo | null };
       const result = await tx.run(
@@ -263,6 +264,11 @@ export class DshSession implements HostSession {
           this.backgroundTone = "light";
         }
         await this.host.setBackgroundTone(this.backgroundTone).catch(() => null);
+        if (result.backgroundChanged) {
+          await this.host.signalStarInvitation(result.generation).catch((error: Error) => {
+            this.onError?.(error);
+          });
+        }
       }
       return result.ok && saved.theme ? { ...result, theme: saved.theme } : result;
     } finally {

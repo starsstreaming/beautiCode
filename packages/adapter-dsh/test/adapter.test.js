@@ -46,6 +46,7 @@ async function mockBridge(expectedToken = TOKEN) {
   let renderFailed = false;
   let renderError = null;
   let applyCount = 0;
+  const invitationGenerations = [];
   let modes = { fish: false, muted: true, tone: "dark" };
   let playbackTime = 8.25;
   const server = http.createServer(async (req, res) => {
@@ -67,6 +68,11 @@ async function mockBridge(expectedToken = TOKEN) {
     if (req.url === "/__beauticode/mode" && req.method === "POST") {
       modes = { ...modes, ...(await readBody(req)) };
       json(res, 200, { ok: true, modes });
+      return;
+    }
+    if (req.url === "/__beauticode/star-invitation" && req.method === "POST") {
+      invitationGenerations.push((await readBody(req)).generation);
+      json(res, 200, { ok: true });
       return;
     }
     if (req.url === "/__beauticode/status" && req.method === "GET") {
@@ -107,6 +113,7 @@ async function mockBridge(expectedToken = TOKEN) {
     get applyCount() {
       return applyCount;
     },
+    invitationGenerations,
     setConnected(value) {
       connectedClients = value;
     },
@@ -320,6 +327,7 @@ test("DSH session applies MP4, restores its position, and controls modes", async
   await session.start();
   const applied = await session.apply({ type: "image", imagePath: image });
   assert.equal(applied.ok, true);
+  assert.deepEqual(bridge.invitationGenerations, []);
   assert.equal((await session.status()).manifest.background?.type, "image");
 
   const videoApplied = await session.applyAndSaveTheme(
@@ -327,6 +335,7 @@ test("DSH session applies MP4, restores its position, and controls modes", async
     "本地视频主题",
   );
   assert.equal(videoApplied.ok, true);
+  assert.deepEqual(bridge.invitationGenerations, [videoApplied.generation]);
   assert.equal(videoApplied.theme?.name, "本地视频主题");
   assert.equal((await session.status()).manifest.background?.type, "video");
   // The manifest stores the canonicalised path (validation resolves `realpath`,
@@ -362,6 +371,8 @@ test("DSH session applies MP4, restores its position, and controls modes", async
   bridge.setPlaybackTime(13.5);
   assert.equal((await session.reapply()).ok, true);
   assert.equal(bridge.received.startAt, 13.5);
+  assert.equal((await session.apply({ type: "clear" })).ok, true);
+  assert.deepEqual(bridge.invitationGenerations, [videoApplied.generation]);
 });
 
 test("DSH watch loop does not republish a matching generation while render ack is pending", async (t) => {

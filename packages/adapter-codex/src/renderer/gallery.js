@@ -16,8 +16,11 @@
 #beauticode-gallery .bcg-head h2{margin:0;font-size:15px;font-weight:600}
 #beauticode-gallery .bcg-head input,#beauticode-gallery .bcg-head select{height:32px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:rgba(255,255,255,.06);color:inherit;padding:0 8px}
 #beauticode-gallery .bcg-grid{flex:1;overflow:auto;padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;align-content:start}
-#beauticode-gallery .bcg-card{display:flex;flex-direction:column;justify-content:flex-end;min-height:120px;border:none;padding:12px;border-radius:12px;background:#232830;color:inherit;text-align:left;cursor:pointer}
-#beauticode-gallery .bcg-card span{display:block;font-size:13px}
+#beauticode-gallery .bcg-card{display:flex;flex-direction:column;min-width:0;border:none;padding:0;border-radius:12px;overflow:hidden;background:#232830;color:inherit;text-align:left;cursor:pointer}
+#beauticode-gallery .bcg-preview{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;background:#1b2027;color:#aeb7c2;font-size:12px}
+#beauticode-gallery .bcg-preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;visibility:hidden}
+#beauticode-gallery .bcg-preview[data-state="ready"] img{visibility:visible}
+#beauticode-gallery .bcg-caption{display:block;padding:8px 12px;font-size:13px}
 #beauticode-gallery .bcg-msg,#beauticode-gallery .bcg-foot{padding:0 14px 12px;color:#9aa3ad;font-size:12px}
 #beauticode-gallery .bcg-close{margin-left:auto}
 #beauticode-gallery .bcg-btn{height:32px;padding:0 10px;border:1px solid rgba(255,255,255,.1);border-radius:10px;background:rgba(255,255,255,.06);color:inherit;cursor:pointer}
@@ -51,6 +54,7 @@
   const queryInput = host.querySelector(".bcg-q");
   const typeSelect = host.querySelector(".bcg-type");
   const SKIN_ID = /^skin-[a-z0-9]{8,40}$/;
+  const COVER_ROOT = "https://hnnulwh.cn/api/skins";
   let centerUrl = "";
   let busy = false;
 
@@ -164,7 +168,9 @@
         .map(
           (skin) =>
             `<button type="button" class="bcg-card" data-id="${escapeAttr(skin.id)}">` +
-            `<span>${escapeText(skin.name)}${skin.type === "video" ? " · 视频" : ""}</span></button>`,
+            '<span class="bcg-preview"><span aria-hidden="true">正在加载预览…</span>' +
+            `<img src="${COVER_ROOT}/${escapeAttr(skin.id)}/card" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>` +
+            `<span class="bcg-caption">${escapeText(skin.name)}${skin.type === "video" ? " · 视频" : ""}</span></button>`,
         )
         .join("");
       msg.textContent = data.skins?.length ? "" : "目录是空的。";
@@ -216,6 +222,14 @@
     }
   });
   typeSelect.addEventListener("change", () => void load());
+  grid.addEventListener("load", (event) => {
+    if (event.target.matches(".bcg-preview img")) event.target.parentElement.dataset.state = "ready";
+  }, true);
+  grid.addEventListener("error", (event) => {
+    if (event.target.matches(".bcg-preview img")) {
+      event.target.parentElement.firstElementChild.textContent = "预览暂不可用";
+    }
+  }, true);
   grid.addEventListener("click", (event) => {
     const card = event.target.closest("[data-id]");
     if (!card || busy) return;

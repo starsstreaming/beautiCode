@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { BeautiSession } from "./session.js";
-import { createGalleryOperations, isSafeSkinId, toChineseErrorMessage } from "@beauticode/core";
+import { createGalleryOperations, isSafeSkinId, recordConfirmedBackgroundSwitch, toChineseErrorMessage } from "@beauticode/core";
 import { pickLocalMedia } from "./native-picker.js";
 import {
   installSkinFromCenter,
@@ -33,6 +33,18 @@ export function createConsoleHost(session: BeautiSession) {
   let pickerBusy = false;
   const galleryOperations = createGalleryOperations();
   const queries = new Map<string,AbortController>();
+
+  async function starInvitation(result: { ok: boolean; backgroundChanged?: true }) {
+    if (!result.ok || !result.backgroundChanged) return {};
+    return await recordConfirmedBackgroundSwitch().catch(() => false)
+      ? { starInvitation: true }
+      : {};
+  }
+
+  async function installSkin(id: string, context?: Parameters<typeof installSkinFromCenter>[2]) {
+    const result = await installSkinFromCenter(session, id, context);
+    return { ...result, ...await starInvitation(result) };
+  }
 
   function publicThemes() {
     return session.listSavedThemes().then((list) =>
@@ -74,7 +86,7 @@ export function createConsoleHost(session: BeautiSession) {
     if (route === "/__beauticode/ui/gallery/cancel-request") { queries.get(String(body.requestId))?.abort(); return {ok:true}; }
     if (route === "/__beauticode/ui/gallery/operation") {
       const action=String(body.action||"status");
-      if(action==="start") { const id=String(body.id||"");if(!isSafeSkinId(id))return fail("皮肤 ID 无效。");return galleryOperations.start(id, context=>installSkinFromCenter(session,id,context), typeof body.operationId==='string'?body.operationId:undefined); }
+      if(action==="start") { const id=String(body.id||"");if(!isSafeSkinId(id))return fail("皮肤 ID 无效。");return galleryOperations.start(id, context=>installSkin(id,context), typeof body.operationId==='string'?body.operationId:undefined); }
       return action==="cancel"?galleryOperations.cancel(String(body.operationId)):galleryOperations.status(String(body.operationId));
     }
     if (route === "/__beauticode/ui/status") return status();
@@ -93,7 +105,7 @@ export function createConsoleHost(session: BeautiSession) {
     }
     if (route === "/__beauticode/ui/gallery/install") {
       const id = typeof body.id === "string" ? body.id.trim() : "";
-      return installSkinFromCenter(session, id);
+      return installSkin(id);
     }
     if (route === "/__beauticode/ui/clear") {
       const result = await session.apply({ type: "clear" });
@@ -113,7 +125,7 @@ export function createConsoleHost(session: BeautiSession) {
       if (!id) return fail("主题 ID 无效。");
       const result = await session.useSavedTheme(id);
       return result.ok
-        ? { ...result, ok: true, message: "已切换背景主题。" }
+        ? { ...result, ...await starInvitation(result), ok: true, message: "已切换背景主题。" }
         : applyFailure(result);
     }
     if (route === "/__beauticode/ui/theme/delete") {
@@ -178,6 +190,7 @@ export function createConsoleHost(session: BeautiSession) {
         message: `已将「${result.theme.name}」设为背景。`,
         theme: result.theme,
         sourceMode: result.sourceMode,
+        ...await starInvitation(result),
       };
     }
     return fail("未知的背景操作。");

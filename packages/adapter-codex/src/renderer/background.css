@@ -26,25 +26,15 @@ html[data-bc-tone="light"] {
    document-wide selector is re-evaluated on each injected-stylesheet swap. */
 html[data-bc-active="true"] {
   --bc-scrim-rgb: 0, 0, 0;
-  --bc-scrim-val: var(--bc-dim, 0);
+  --bc-scrim-val: var(--bc-dim, 0.4);
   --bc-readable-fill: #1f1f1f;
   --bc-bg-blur: 0px;
   --bc-stage-fallback: #101114;
 }
 
 html[data-bc-active="true"]:is([data-bc-resolved-tone="light"], [data-theme="light"], .light) {
-  /* Light chrome paints near-black text, so the media needs a white veil. The
-     veil carries readability on its own — it lifts every pixel, including the
-     chrome outside the reading surfaces — so no panel plate is ever needed (a
-     plate on top of a veil double-dips and hides the wallpaper: field report
-     after the first light-mode build, which shipped 82% panels + a 47% veil).
-     0.48 is the shipped default, pinned to the brightness the user settled on.
-     Over the reported dusk wallpaper that reads 5.6-8:1 (raw text measured
-     1.07-3.36:1); over a pure black picture it is ~4.0:1, so the slider — not a
-     floor — is what a darker wallpaper is expected to raise. A dark host keeps
-     the media at source brightness. */
+  /* Light chrome paints near-black text, so lift the media with a white veil. */
   --bc-scrim-rgb: 255, 255, 255;
-  --bc-scrim-val: var(--bc-dim, 0.48);
   --bc-readable-fill: #fff;
   --bc-stage-fallback: #f7f8fa;
 }
@@ -115,11 +105,8 @@ html[data-bc-active="true"] body >
   background: none;
 }
 
-/* Scrim colour follows the tone, so shadow never darkens a light host.
-   Light always paints its veil; dark paints only a user shadow. */
-html[data-bc-dim-user="true"][data-bc-active="true"] #beauticode-bg-stage::after,
-html[data-bc-active="true"]:is([data-bc-resolved-tone="light"], [data-theme="light"], .light)
-  #beauticode-bg-stage::after {
+/* Both tones use the same default opacity with different scrim colours. */
+html[data-bc-active="true"] #beauticode-bg-stage::after {
   background: rgba(var(--bc-scrim-rgb), var(--bc-scrim-val)) !important;
 }
 

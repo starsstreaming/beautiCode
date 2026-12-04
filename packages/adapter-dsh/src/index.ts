@@ -12,4 +12,9 @@ export {
   bridgeTokenPath,
   ensureBridgeToken,
 } from "./token.js";
-export { toChineseErrorMessage } from "@beauticode/core";
+export {
+  buildStarInvitationExpression,
+  openStarProjectInDefaultBrowser,
+  recordConfirmedBackgroundSwitch,
+  toChineseErrorMessage,
+} from "@beauticode/core";
