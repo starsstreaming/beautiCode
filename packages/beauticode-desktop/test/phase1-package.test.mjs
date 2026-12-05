@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { stageDesktopAggregate } from '../../../scripts/pack-desktop-aggregate.mjs';
 import { verifyArtifactManifest } from '../../../scripts/artifact-manifest.mjs';
 
-test('packed tarball retains its build manifest and detects modified content', async t => {
+test('packed tarball covers its full file inventory and detects modified content', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-phase1-pack-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const stage = path.join(root, 'stage');
@@ -23,10 +23,26 @@ test('packed tarball retains its build manifest and detects modified content', a
   assert.equal(extracted.status, 0, extracted.stderr);
   const pkg = path.join(unpack, 'package');
   const receipt = await verifyArtifactManifest(pkg);
+  assert.equal(receipt.schema, 'beauticode.build/v2');
   assert.match(receipt.sourceCommit, /^[a-f0-9]{40}$/);
   assert.equal(receipt.packageVersion, artifact.version);
+  const embeddedManifest = 'runtime/dsh/build-manifest.json';
+  assert.match(receipt.files[embeddedManifest], /^[a-f0-9]{64}$/);
   const bundledDesktop = await import(pathToFileURL(path.join(pkg, 'runtime/desktop/packages/adapter-desktop-cdp/dist/runtime.js')).href);
   assert.equal(typeof bundledDesktop.buildDesktopBackgroundInjection, 'function');
+  const extra = path.join(pkg, 'unlisted.txt');
+  await fs.writeFile(extra, 'unexpected file');
+  await assert.rejects(verifyArtifactManifest(pkg), /Artifact mismatch: unlisted\.txt/);
+  await fs.unlink(extra);
+  const embedded = path.join(pkg, embeddedManifest);
+  const contents = await fs.readFile(embedded);
+  await fs.appendFile(embedded, '\n');
+  await assert.rejects(verifyArtifactManifest(pkg), /Artifact mismatch: runtime\/dsh\/build-manifest\.json/);
+  await fs.writeFile(embedded, contents);
+  const linked = path.join(pkg, 'outside');
+  await fs.symlink(stage, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(verifyArtifactManifest(pkg), /Unsupported artifact entry: outside/);
+  await fs.unlink(linked);
   await fs.appendFile(path.join(pkg, 'runtime/dsh/cli.js'), '\n// tampered\n');
   await assert.rejects(verifyArtifactManifest(pkg), /Artifact mismatch/);
   t.diagnostic(`tarball ${artifact.filename}; integrity ${artifact.integrity}; ${artifact.entryCount} files`);
