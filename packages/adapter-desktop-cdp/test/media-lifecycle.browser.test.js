@@ -164,8 +164,53 @@ async function workBuddyFixture(t) {
   const shell = page.locator('.teams-container');
   const skinImage = () => shell.evaluate(node => getComputedStyle(node).backgroundImage);
   const stage = page.locator('#beauticode-bg-stage');
-  return { dir, page, shell, skinImage, stage };
+  return { dir, page, shell, skinImage, stage, injection };
 }
+
+browserTest('WorkBuddy restores legacy theme sources with the saved wallpaper after reinjection', async t => {
+  const { dir, page, stage, injection } = await workBuddyFixture(t);
+  const saved = {
+    wallpaper: path.join(dir, 'wallpaper.png'),
+    activeThemeId: 'wb-catalog',
+    themes: [
+      { id: 'wb-local', name: 'Local wallpaper', path: path.join(dir, 'skin.png'), type: 'image' },
+      {
+        id: 'wb-catalog', name: 'Catalog wallpaper', path: path.join(dir, 'wallpaper.png'), type: 'image',
+        provenance: {
+          source: 'hnnulwh', sourceSkinId: 'skin-abcdefgh',
+          sourceVersion: 'version:2', onlineAvailable: false,
+        },
+      },
+    ],
+  };
+  await page.evaluate(state => window.__bcRestoreState(state), JSON.stringify(saved));
+  const snapshot = () => page.evaluate(() => {
+    const { wallpaper, activeThemeId, themes } = JSON.parse(window.__bcPersistGet());
+    return { wallpaper, activeThemeId, themes };
+  });
+  const image = stage.locator('img[data-bc-wallpaper-ready]');
+  assert.equal(await image.getAttribute('src'), pathToFileURL(saved.wallpaper).href);
+  assert.deepEqual(await snapshot(), saved);
+
+  await page.evaluate(() => document.getElementById('beauticode-workbuddy-bg-entry').remove());
+  assert.equal(await page.evaluate(injection), 'ok');
+  assert.equal(await image.getAttribute('src'), pathToFileURL(saved.wallpaper).href);
+  assert.deepEqual(await snapshot(), saved);
+});
+
+browserTest('WorkBuddy saves catalog provenance when applying a gallery wallpaper', async t => {
+  const { dir, page } = await workBuddyFixture(t);
+  const wallpaper = path.join(dir, 'wallpaper.png');
+  const provenance = { source: 'hnnulwh', sourceSkinId: 'skin-ijklmnop', sourceVersion: 'etag:gallery-2' };
+  await page.evaluate(({ wallpaper, provenance }) => window.__bcApplyBackgroundPath(wallpaper, {
+    themeName: 'Gallery wallpaper', provenance,
+  }), { wallpaper, provenance });
+  const saved = await page.evaluate(() => JSON.parse(window.__bcPersistGet()));
+  assert.equal(saved.wallpaper, wallpaper);
+  assert.equal(saved.themes.length, 1);
+  assert.equal(saved.themes[0].id, saved.activeThemeId);
+  assert.deepEqual(saved.themes[0].provenance, provenance);
+});
 
 browserTest('WorkBuddy restores the host skin when a saved wallpaper fails to load', async t => {
   const { dir, page, skinImage, stage } = await workBuddyFixture(t);
