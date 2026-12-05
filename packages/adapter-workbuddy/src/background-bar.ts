@@ -29,7 +29,7 @@ import { ensureBackgroundStage, observeWallpaperReadiness } from './background-s
 import { LIGHT_THEME_ROOT } from './theme-selectors.js';
 
 /** 注入节点共用的 data-bc-injected 值。 */
-import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
+import { IMAGE_EXTENSIONS, SKIN_ID_PATTERN, VIDEO_EXTENSIONS } from "@beauticode/core";
 
 export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
 
@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.7';
+export const BACKGROUND_BAR_VERSION = 'v10.8';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -612,7 +612,15 @@ function applyMediaUrl(url, kind, wallpaper) {
 function newThemeId() {
   return 'wb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 }
-function rememberImportedTheme(name, path, kind) {
+function readThemeProvenance(value) {
+  if (!value || value.source !== 'hnnulwh' ||
+      typeof value.sourceSkinId !== 'string' || !${SKIN_ID_PATTERN}.test(value.sourceSkinId) ||
+      typeof value.sourceVersion !== 'string' || !value.sourceVersion.trim()) return null;
+  var provenance = { source: value.source, sourceSkinId: value.sourceSkinId, sourceVersion: value.sourceVersion };
+  if (typeof value.onlineAvailable === 'boolean') provenance.onlineAvailable = value.onlineAvailable;
+  return provenance;
+}
+function rememberImportedTheme(name, path, kind, source) {
   var rows = themeRows();
   var theme = rows.find(function (t) { return t.path === path; });
   if (theme) {
@@ -622,6 +630,8 @@ function rememberImportedTheme(name, path, kind) {
     theme = { id: newThemeId(), name: name, path: path, type: kind };
     rows.push(theme);
   }
+  var provenance = readThemeProvenance(source);
+  if (provenance) theme.provenance = provenance;
   PERSIST.themes = rows;
   PERSIST.activeThemeId = theme.id;
   syncThemesButton();
@@ -699,12 +709,15 @@ window.__bcRestoreState = function (stRaw) {
       var id = typeof t.id === 'string' && t.id ? t.id : 'legacy-' + index + '-' + String(t.path).length;
       if (seenThemeIds[id]) id += '-' + index;
       seenThemeIds[id] = true;
-      return {
+      var theme = {
         id: id,
         name: typeof t.name === 'string' && t.name.trim() ? t.name.trim().slice(0, 80) : String(t.path).split(/[\\\\/]/).pop().replace(/\\.[^.]+$/, ''),
         path: t.path,
         type: kind,
       };
+      var provenance = readThemeProvenance(t.provenance);
+      if (provenance) theme.provenance = provenance;
+      return theme;
     }).filter(Boolean);
     PERSIST.activeThemeId = typeof st.activeThemeId === 'string' && PERSIST.themes.some(function (t) { return t.id === st.activeThemeId; })
       ? st.activeThemeId : null;
