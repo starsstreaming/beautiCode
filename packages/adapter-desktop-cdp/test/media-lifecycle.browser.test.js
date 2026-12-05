@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildDesktopBackgroundInjection, buildDesktopBackgroundCleanup } from '../dist/index.js';
 import { CURSOR_CDP_SPEC } from '../../adapter-cursor/dist/spec.js';
 import { BACKDROP_SELECTORS, buildContractCss } from '../../adapter-workbuddy/dist/contract.js';
@@ -169,13 +169,15 @@ async function workBuddyFixture(t) {
 
 browserTest('WorkBuddy restores legacy theme sources with the saved wallpaper after reinjection', async t => {
   const { dir, page, stage, injection } = await workBuddyFixture(t);
+  const wallpaper = path.join(dir, 'wallpaper~legacy.png');
+  await fs.writeFile(wallpaper, png);
   const saved = {
-    wallpaper: path.join(dir, 'wallpaper.png'),
+    wallpaper,
     activeThemeId: 'wb-catalog',
     themes: [
       { id: 'wb-local', name: 'Local wallpaper', path: path.join(dir, 'skin.png'), type: 'image' },
       {
-        id: 'wb-catalog', name: 'Catalog wallpaper', path: path.join(dir, 'wallpaper.png'), type: 'image',
+        id: 'wb-catalog', name: 'Catalog wallpaper', path: wallpaper, type: 'image',
         provenance: {
           source: 'hnnulwh', sourceSkinId: 'skin-abcdefgh',
           sourceVersion: 'version:2', onlineAvailable: false,
@@ -189,12 +191,12 @@ browserTest('WorkBuddy restores legacy theme sources with the saved wallpaper af
     return { wallpaper, activeThemeId, themes };
   });
   const image = stage.locator('img[data-bc-wallpaper-ready]');
-  assert.equal(await image.getAttribute('src'), pathToFileURL(saved.wallpaper).href);
+  assert.equal(fileURLToPath(await image.getAttribute('src')), wallpaper);
   assert.deepEqual(await snapshot(), saved);
 
   await page.evaluate(() => document.getElementById('beauticode-workbuddy-bg-entry').remove());
   assert.equal(await page.evaluate(injection), 'ok');
-  assert.equal(await image.getAttribute('src'), pathToFileURL(saved.wallpaper).href);
+  assert.equal(fileURLToPath(await image.getAttribute('src')), wallpaper);
   assert.deepEqual(await snapshot(), saved);
 });
 
