@@ -109,13 +109,8 @@ export class BeautiSession implements HostSession {
   private videoMuted = true;
   /** CSS overlay preference; process-local and dark by default for compatibility. */
   private backgroundTone: BackgroundTone = "dark";
-  /**
-   * Saved theme currently bound for continuous video-progress writes.
-   * Set on useSavedTheme; cleared when the user applies a different media path
-   * (image/video file picker, clear). Progress is written into that theme's
-   * theme.json only — never into a different theme.
-   */
-  private activeThemeId: string | null = null;
+  /** The console shows both kinds of selection. Only videos receive progress writes. */
+  private activeTheme: Pick<SavedThemeInfo, "id" | "type"> | null = null;
   /** Throttle continuous theme progress disk writes. */
   private lastProgressWriteAt = 0;
   private lastProgressWriteSec = -1;
@@ -323,17 +318,13 @@ export class BeautiSession implements HostSession {
     input: ApplyInput,
     name: string,
   ): Promise<ApplyResult & { theme?: { id: string; name: string } }> {
-    return this.#trackOperation(
-      (async () => {
-        const result = await this.applyInternal(input);
-        if (!result.ok) return result;
-        const theme = await this.saveCurrentThemeInternal(name);
-        return { ...result, theme };
-      })(),
-    );
+    return this.#trackOperation(this.applyInternal(input, name));
   }
 
-  private async applyInternal(input: ApplyInput): Promise<ApplyResult> {
+  private async applyInternal(
+    input: ApplyInput,
+    themeName?: string,
+  ): Promise<ApplyResult & { theme?: SavedThemeInfo }> {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
@@ -361,17 +352,23 @@ export class BeautiSession implements HostSession {
         offline: false,
         reportBackgroundSwitch: true,
       });
-      const result = await tx.run(input);
+      // Keep the store lease and rollback snapshot until the theme is durable.
+      const saved: { theme?: SavedThemeInfo } = {};
+      const result = await tx.run(input, themeName === undefined ? undefined : {
+        beforeFinalize: async () => {
+          saved.theme = await this.writeCurrentTheme(themeName, input.type === "video");
+        },
+        onRollback: async () => {
+          if (saved.theme) await this.store.deleteSavedTheme(saved.theme.id);
+        },
+      });
       if (result.ok) {
         this.lastPublishSessionKey = `${this.port}:${this.host.activeSessionCount}`;
         this.detachedVideoKey =
           input.type === "video"
             ? `${this.lastPublishSessionKey}:${result.generation}`
             : "";
-        // Manual apply leaves the previous theme binding — progress must not
-        // keep writing into a theme the user is no longer viewing.
-        this.activeThemeId = null;
-        this.lastProgressWriteSec = -1;
+        this.bindTheme(saved.theme ?? null);
         // clear always exits fish; other applies re-assert if still wanted.
         if (input.type === "clear") {
           this.fishMode = false;
@@ -384,7 +381,7 @@ export class BeautiSession implements HostSession {
         }
         await this.reassertBackgroundTone();
       }
-      return result;
+      return result.ok && saved.theme ? { ...result, theme: saved.theme } : result;
     } finally {
       this.userBusy = false;
     }
@@ -403,7 +400,7 @@ export class BeautiSession implements HostSession {
       fish: this.fishMode,
       muted: this.videoMuted,
       tone: this.backgroundTone,
-      themeId: this.activeThemeId,
+      themeId: this.activeTheme?.id ?? null,
     };
   }
 
@@ -621,10 +618,21 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    await this.store.init();
+    if (this.userBusy) throw new CdpError("Another background apply is already in progress.");
+    this.userBusy = true;
+    try {
+      const theme = await this.writeCurrentTheme(name, true);
+      this.bindTheme(theme);
+      return theme;
+    } finally {
+      this.userBusy = false;
+    }
+  }
+
+  private async writeCurrentTheme(name: string, capturePosition: boolean): Promise<SavedThemeInfo> {
     let videoPositionSec: number | null = null;
     // Capture live progress at save time when a video is playing.
-    if (this.host) {
+    if (capturePosition && this.host) {
       try {
         const pos = await this.host.getPlaybackPosition();
         if (pos.ok && pos.hasVideo && Number.isFinite(pos.currentTime)) {
@@ -634,15 +642,13 @@ export class BeautiSession implements HostSession {
         /* save without position */
       }
     }
-    const theme = await this.store.saveCurrentTheme(name, { videoPositionSec });
-    // Bind continuous writes to the freshly saved theme when it is video.
-    if (theme.type === "video") {
-      this.activeThemeId = theme.id;
-      this.lastProgressWriteSec = -1;
-    } else {
-      this.activeThemeId = null;
-    }
-    return theme;
+    return this.store.saveCurrentTheme(name, { videoPositionSec });
+  }
+
+  private bindTheme(theme: Pick<SavedThemeInfo, "id" | "type"> | null): void {
+    this.activeTheme = theme && { id: theme.id, type: theme.type };
+    this.lastProgressWriteAt = 0;
+    this.lastProgressWriteSec = -1;
   }
 
   async listSavedThemes(): Promise<SavedThemeInfo[]> {
@@ -653,10 +659,7 @@ export class BeautiSession implements HostSession {
   async deleteSavedTheme(themeId: string): Promise<boolean> {
     const id = String(themeId ?? "").trim();
     const deleted = await this.store.deleteSavedTheme(id);
-    if (deleted && this.activeThemeId === id) {
-      this.activeThemeId = null;
-      this.lastProgressWriteSec = -1;
-    }
+    if (deleted && this.activeTheme?.id === id) this.bindTheme(null);
     return deleted;
   }
 
@@ -701,14 +704,11 @@ export class BeautiSession implements HostSession {
       const result = await tx.run(saved.input);
       if (!result.ok) return result;
 
-      // Bind progress only after disk, host apply and live verify all passed.
-      this.activeThemeId =
-        saved.input.type === "video" ? saved.themeId : null;
+      this.bindTheme(saved.input.type === "clear" ? null : { id: saved.themeId, type: saved.input.type });
       this.detachedVideoKey =
         saved.input.type === "video"
           ? `${this.port}:${this.host.activeSessionCount}:${result.generation}`
           : "";
-      this.lastProgressWriteSec = -1;
       this.lastPublishSessionKey = `${this.port}:${this.host.activeSessionCount}`;
       if (this.fishMode) {
         await this.host.setFishMode(true).catch(() => null);
@@ -884,8 +884,9 @@ export class BeautiSession implements HostSession {
    * that theme's theme.json. Fail-soft; never blocks user applies.
    */
   private async persistBoundThemeProgress(): Promise<void> {
+    const theme = this.activeTheme;
     if (
-      !this.activeThemeId ||
+      theme?.type !== "video" ||
       !this.host ||
       this.progressWriteInFlight ||
       this.userBusy
@@ -899,7 +900,7 @@ export class BeautiSession implements HostSession {
     this.progressWriteInFlight = true;
     try {
       const pos = await this.host.getPlaybackPosition();
-      if (!pos.ok || !pos.hasVideo) return;
+      if (this.activeTheme !== theme || this.userBusy || !pos.ok || !pos.hasVideo) return;
       let t = Number(pos.currentTime);
       if (!Number.isFinite(t) || t < 0) return;
       // Near end: store 0 so next restore starts cleanly (product: invalid → 0).
@@ -916,16 +917,17 @@ export class BeautiSession implements HostSession {
         return;
       }
       const result = await this.store.updateSavedThemeVideoPosition(
-        this.activeThemeId,
+        theme.id,
         t,
       );
+      if (this.activeTheme !== theme) return;
       if (result.ok) {
         this.lastProgressWriteAt = now;
         this.lastProgressWriteSec =
           result.positionSec != null ? result.positionSec : t;
       } else if (result.error === "Saved theme not found.") {
         // Theme deleted under us — stop binding.
-        this.activeThemeId = null;
+        this.bindTheme(null);
       }
     } finally {
       this.progressWriteInFlight = false;
@@ -939,7 +941,7 @@ export class BeautiSession implements HostSession {
 
     if (!manifest.background) {
       this.fishMode = false;
-      this.activeThemeId = null;
+      this.bindTheme(null);
       this.detachedVideoKey = "";
       await this.host.apply(
         await buildHostApplyPayload(this.store, manifest, null, cssText),
