@@ -657,10 +657,23 @@ export class BeautiSession implements HostSession {
   }
 
   async deleteSavedTheme(themeId: string): Promise<boolean> {
-    const id = String(themeId ?? "").trim();
-    const deleted = await this.store.deleteSavedTheme(id);
-    if (deleted && this.activeTheme?.id === id) this.bindTheme(null);
-    return deleted;
+    return this.#trackOperation(this.deleteSavedThemeInternal(themeId));
+  }
+
+  private async deleteSavedThemeInternal(themeId: string): Promise<boolean> {
+    if (this.closed || !this.releaseLock) {
+      throw new CdpError("Session is not started");
+    }
+    if (this.userBusy) throw new CdpError("Another background apply is already in progress.");
+    this.userBusy = true;
+    try {
+      const id = String(themeId ?? "").trim();
+      const deleted = await this.store.deleteSavedTheme(id);
+      if (deleted && this.activeTheme?.id === id) this.bindTheme(null);
+      return deleted;
+    } finally {
+      this.userBusy = false;
+    }
   }
 
   /**

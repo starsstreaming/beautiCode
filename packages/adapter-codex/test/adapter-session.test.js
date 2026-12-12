@@ -146,6 +146,79 @@ test("Codex status identifies saved and reselected images without polling video 
   assert.equal((await session.status()).themeId, null);
 });
 
+test("Codex cannot delete a theme while it is being restored", async (t) => {
+  const { session, a, b } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  const second = await session.applyAndSaveTheme(b, "Other");
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(session, "ensureHost", async () => {
+    entered.resolve();
+    await resume.promise;
+  }, { times: 1 });
+  const restoring = session.useSavedTheme(first.theme.id);
+  await Promise.race([entered.promise, restoring]);
+  let deletion;
+  try {
+    deletion = await session.deleteSavedTheme(first.theme.id).catch(error => error.message);
+  } finally {
+    resume.resolve();
+  }
+  const result = await restoring;
+  assert.equal(result.ok, true, result.error);
+  const { themeId } = await session.status();
+  const saved = await session.listSavedThemes();
+  assert.equal(themeId, first.theme.id);
+  assert.ok(saved.some(theme => theme.id === themeId), "active theme was deleted during restore");
+  assert.match(deletion, /already in progress/);
+  assert.equal(await session.deleteSavedTheme(second.theme.id), true);
+  assert.equal((await session.status()).themeId, first.theme.id);
+  assert.equal(await session.deleteSavedTheme(first.theme.id), true);
+  assert.equal((await session.status()).themeId, null);
+});
+
+test("Codex keeps restores out until deletion finishes and unlocks on failure", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  const resume = Promise.withResolvers();
+  const remove = t.mock.method(session.store, "deleteSavedTheme", async () => {
+    await resume.promise;
+    throw new Error("delete failed");
+  }, { times: 1 });
+  const deleting = session.deleteSavedTheme(first.theme.id);
+  assert.equal(remove.mock.callCount(), 1);
+  const restoring = session.useSavedTheme(first.theme.id);
+  resume.resolve();
+  await assert.rejects(deleting, /delete failed/);
+  const result = await restoring;
+  assert.equal(result.ok, false);
+  assert.match(result.error, /already in progress/);
+  assert.equal((await session.status()).themeId, first.theme.id);
+  assert.equal((await session.useSavedTheme(first.theme.id)).ok, true);
+});
+
+test("Codex drains a pending theme deletion before releasing the session lock", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  const resume = Promise.withResolvers();
+  const remove = session.store.deleteSavedTheme.bind(session.store);
+  t.mock.method(session.store, "deleteSavedTheme", async (id) => {
+    await resume.promise;
+    assert.ok(session.releaseLock);
+    return remove(id);
+  }, { times: 1 });
+  const deleting = session.deleteSavedTheme(first.theme.id);
+  const stopping = session.stop();
+  try {
+    await assert.rejects(session.deleteSavedTheme(first.theme.id), /Session is not started/);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal(await deleting, true);
+  await stopping;
+  assert.equal(session.releaseLock, null);
+});
+
 test("Codex ignores a late playback sample from the previous video theme", async (t) => {
   const { session, a } = await themeFixture(t);
   const videoPath = path.join(path.dirname(a.imagePath), "clip.mp4");
