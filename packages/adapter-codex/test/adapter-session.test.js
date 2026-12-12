@@ -46,6 +46,200 @@ import {
   parseAppxCodexInstallLocations,
 } from "../dist/processes.js";
 
+async function themeFixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-codex-theme-"));
+  const mock = await startMockCdp();
+  const session = new BeautiSession({
+    port: mock.port,
+    dataRoot: path.join(root, "data"),
+    bundledGallery: false,
+    autoDiscover: false,
+    deferHostConnect: false,
+    pollMs: 60_000,
+    verifyDeadlineMs: 5_000,
+  });
+  t.after(async () => {
+    await session.stop();
+    await mock.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const image = async (name) => {
+    const file = path.join(root, name);
+    await fs.writeFile(file, Buffer.from(TINY_PNG_DATA_URL.split(",")[1], "base64"));
+    return { type: "image", source: "local", imagePath: await fs.realpath(file) };
+  };
+  await session.start();
+  return { session, mock, a: await image("a.png"), b: await image("b.png") };
+}
+
+test("Codex keeps a second apply out until the first theme is saved", async (t) => {
+  const { session, a, b } = await themeFixture(t);
+  const save = session.store.saveCurrentTheme.bind(session.store);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(session.store, "saveCurrentTheme", async (...args) => {
+    entered.resolve();
+    await resume.promise;
+    return save(...args);
+  }, { times: 1 });
+  const first = session.applyAndSaveTheme(a, "First");
+  await Promise.race([entered.promise, first]);
+  let second;
+  let overlapping;
+  try {
+    second = await session.apply(b);
+    overlapping = session.saveCurrentTheme("Overlapping").catch(error => error.message);
+  } finally {
+    resume.resolve();
+  }
+  const result = await first;
+  assert.equal(result.ok, true, result.error);
+  const saved = await session.store.loadSavedTheme(result.theme.id);
+  assert.equal(saved.input.imagePath, a.imagePath);
+  assert.equal(second.ok, false);
+  assert.match(second.error, /already in progress/);
+  assert.match(await overlapping, /already in progress/);
+  assert.equal((await session.apply(b)).ok, true);
+});
+
+test("Codex rolls back the host and active media when saving an import fails", async (t) => {
+  const { session, mock, a, b } = await themeFixture(t);
+  const original = await session.applyAndSaveTheme(a, "Original");
+  assert.equal(original.ok, true, original.error);
+  const result = await session.applyAndSaveTheme(b, "invalid/name");
+  assert.equal(result.ok, false);
+  assert.match(result.error, /illegal characters/);
+  assert.equal(result.rolledBack, true);
+  const { manifest, themeId } = await session.status();
+  assert.equal(manifest.background.source.path, a.imagePath);
+  assert.equal(themeId, original.theme.id);
+  assert.equal(mock.state.runtime.__BEAUTICODE_BG__.generation, manifest.generation);
+  assert.deepEqual((await session.listSavedThemes()).map(theme => theme.id), [themeId]);
+});
+
+test("Codex removes a newly saved theme if finalization later fails", async (t) => {
+  const { session, a, b } = await themeFixture(t);
+  assert.equal((await session.apply(a)).ok, true);
+  t.mock.method(session.store, "clearSnapshot", async () => {
+    throw new Error("snapshot cleanup failed");
+  }, { times: 1 });
+  const result = await session.applyAndSaveTheme(b, "Temporary");
+  assert.equal(result.rolledBack, true);
+  assert.equal((await session.status()).manifest.background.source.path, a.imagePath);
+  assert.deepEqual(await session.listSavedThemes(), []);
+});
+
+test("Codex status identifies saved and reselected images without polling video progress", async (t) => {
+  const { session, a, b } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  assert.equal((await session.status()).themeId, first.theme.id);
+  await session.apply(b);
+  assert.equal((await session.status()).themeId, null);
+  const second = await session.saveCurrentTheme("Other");
+  assert.equal((await session.status()).themeId, second.id);
+  await session.useSavedTheme(first.theme.id);
+  assert.equal((await session.status()).themeId, first.theme.id);
+  const position = t.mock.method(session.host, "getPlaybackPosition");
+  await session.persistBoundThemeProgress();
+  assert.equal(position.mock.callCount(), 0);
+  await session.deleteSavedTheme(first.theme.id);
+  assert.equal((await session.status()).themeId, null);
+});
+
+test("Codex cannot delete a theme while it is being restored", async (t) => {
+  const { session, a, b } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  const second = await session.applyAndSaveTheme(b, "Other");
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(session, "ensureHost", async () => {
+    entered.resolve();
+    await resume.promise;
+  }, { times: 1 });
+  const restoring = session.useSavedTheme(first.theme.id);
+  await Promise.race([entered.promise, restoring]);
+  let deletion;
+  try {
+    deletion = await session.deleteSavedTheme(first.theme.id).catch(error => error.message);
+  } finally {
+    resume.resolve();
+  }
+  const result = await restoring;
+  assert.equal(result.ok, true, result.error);
+  const { themeId } = await session.status();
+  const saved = await session.listSavedThemes();
+  assert.equal(themeId, first.theme.id);
+  assert.ok(saved.some(theme => theme.id === themeId), "active theme was deleted during restore");
+  assert.match(deletion, /already in progress/);
+  assert.equal(await session.deleteSavedTheme(second.theme.id), true);
+  assert.equal((await session.status()).themeId, first.theme.id);
+  assert.equal(await session.deleteSavedTheme(first.theme.id), true);
+  assert.equal((await session.status()).themeId, null);
+});
+
+test("Codex keeps restores out until deletion finishes and unlocks on failure", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  const resume = Promise.withResolvers();
+  const remove = t.mock.method(session.store, "deleteSavedTheme", async () => {
+    await resume.promise;
+    throw new Error("delete failed");
+  }, { times: 1 });
+  const deleting = session.deleteSavedTheme(first.theme.id);
+  assert.equal(remove.mock.callCount(), 1);
+  const restoring = session.useSavedTheme(first.theme.id);
+  resume.resolve();
+  await assert.rejects(deleting, /delete failed/);
+  const result = await restoring;
+  assert.equal(result.ok, false);
+  assert.match(result.error, /already in progress/);
+  assert.equal((await session.status()).themeId, first.theme.id);
+  assert.equal((await session.useSavedTheme(first.theme.id)).ok, true);
+});
+
+test("Codex drains a pending theme deletion before releasing the session lock", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "Photo");
+  const resume = Promise.withResolvers();
+  const remove = session.store.deleteSavedTheme.bind(session.store);
+  t.mock.method(session.store, "deleteSavedTheme", async (id) => {
+    await resume.promise;
+    assert.ok(session.releaseLock);
+    return remove(id);
+  }, { times: 1 });
+  const deleting = session.deleteSavedTheme(first.theme.id);
+  const stopping = session.stop();
+  try {
+    await assert.rejects(session.deleteSavedTheme(first.theme.id), /Session is not started/);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal(await deleting, true);
+  await stopping;
+  assert.equal(session.releaseLock, null);
+});
+
+test("Codex ignores a late playback sample from the previous video theme", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const videoPath = path.join(path.dirname(a.imagePath), "clip.mp4");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d70343156494431", "hex"));
+  const input = { type: "video", imagePath: a.imagePath, videoPath };
+  const first = await session.applyAndSaveTheme({ ...input, startAt: 12 }, "First");
+  assert.equal(first.ok, true, first.error);
+  assert.equal(await session.store.getSavedThemeVideoPosition(first.theme.id), 12);
+
+  const sample = Promise.withResolvers();
+  const position = t.mock.method(session.host, "getPlaybackPosition", () => sample.promise, { times: 1 });
+  const pending = session.persistBoundThemeProgress();
+  assert.equal(position.mock.callCount(), 1);
+  const second = await session.applyAndSaveTheme({ ...input, startAt: 24 }, "Second");
+  sample.resolve({ ok: true, hasVideo: true, currentTime: 75, duration: 100 });
+  await pending;
+  assert.equal(second.ok, true, second.error);
+  assert.equal(await session.store.getSavedThemeVideoPosition(second.theme.id), 24);
+  assert.equal((await session.status()).themeId, second.theme.id);
+});
+
 test("BeautiSession reapply reconnects after CDP browser identity changes", async () => {
   const mock = await startMockCdp();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-restart-"));
