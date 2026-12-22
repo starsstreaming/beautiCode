@@ -716,6 +716,12 @@ window.__bcRestoreState = function (stRaw) {
         type: kind,
       };
       var provenance = readThemeProvenance(t.provenance);
+      if (typeof t.favorite === 'boolean') theme.favorite = t.favorite;
+      if (Array.isArray(t.tags)) theme.tags = t.tags.filter(function(tag) {
+        return typeof tag === 'string' && tag.trim() && tag.length <= 24;
+      }).slice(0, 12);
+      if (typeof t.lastUsedAt === 'string') theme.lastUsedAt = t.lastUsedAt;
+      if (typeof t.savedAt === 'string') theme.savedAt = t.savedAt;
       if (provenance) theme.provenance = provenance;
       return theme;
     }).filter(Boolean);
