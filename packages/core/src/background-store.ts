@@ -1052,11 +1052,14 @@ export class BackgroundStore {
    * Continuously update a video theme's resume position on disk.
    * Bound to that theme only. No-op / refuse for image themes or missing ids.
    * Skips rewrite when the rounded position is unchanged (reduces disk churn).
+   * Live writers pass the generation they applied and the sample start time
+   * (epoch ms). Omit the guard for legacy, explicit theme edits.
    */
   async updateSavedThemeVideoPosition(
     themeId: string,
     positionSec: number,
-  ): Promise<{ ok: boolean; positionSec: number | null; error?: string }> {
+    guard?: { expectedGeneration: number; sampledAt?: number },
+  ): Promise<{ ok: boolean; positionSec: number | null; error?: string; stale?: "generation" | "sample" }> {
     return this.#withWriteLock(async () => {
       await this.init();
       const id = String(themeId ?? "").trim();
@@ -1086,9 +1089,25 @@ export class BackgroundStore {
       if (meta.type !== "video") {
         return { ok: false, positionSec: null, error: "Not a video theme." };
       }
+      // Compare under the shared store lease, including for identical positions.
+      // A seek or loop can legitimately move the playhead backwards.
+      if (guard) {
+        const active = await this.readActiveManifest();
+        if (active.generation !== guard.expectedGeneration || active.background?.type !== "video") {
+          return { ok: false, positionSec: null, stale: "generation", error: "Background generation changed." };
+        }
+        const updatedAt = Date.parse(meta.videoPositionUpdatedAt ?? "");
+        if (guard.sampledAt !== undefined &&
+            (!Number.isSafeInteger(guard.sampledAt) || guard.sampledAt < 0 ||
+             guard.sampledAt > 8.64e15 || updatedAt > guard.sampledAt)) {
+          return { ok: false, positionSec: null, stale: "sample", error: "Playback sample superseded." };
+        }
+      }
       const prev = normalizeVideoPositionSec(meta.videoPositionSec);
-      // Skip identical position (same ms) to avoid thrashing the disk every poll.
-      if (prev != null && prev === pos) {
+      // A guarded equal position can be a later seek or loop. Keep its
+      // sample watermark so an earlier, different sample cannot undo it.
+      if (prev != null && prev === pos && (guard?.sampledAt === undefined ||
+          Date.parse(meta.videoPositionUpdatedAt ?? "") === guard.sampledAt)) {
         return { ok: true, positionSec: pos };
       }
       const next: SavedThemeMeta = {
@@ -1096,7 +1115,7 @@ export class BackgroundStore {
         id: typeof meta.id === "string" ? meta.id : id,
         type: "video",
         videoPositionSec: pos,
-        videoPositionUpdatedAt: nowIso(),
+        videoPositionUpdatedAt: guard?.sampledAt === undefined ? nowIso() : new Date(guard.sampledAt).toISOString(),
       };
       await this.#writeJsonAtomic(path.join(dir, SAVED_META_NAME), next);
       return { ok: true, positionSec: pos };

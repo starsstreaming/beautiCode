@@ -480,13 +480,21 @@ function startGallery() {
       return;
     }
     if (url.pathname === '/apply' && request.method === 'POST') {
+      // Never redirect a queued or downloading request to a replacement window.
+      const connection = activeConnection;
+      const current = () => connection && connection === activeConnection &&
+        (!connection.ws || connection.ws.readyState === WebSocket.OPEN);
       let body = Buffer.alloc(0);
       request.on('data', (part) => { if (body.length < 4096) body = Buffer.concat([body, part]); });
       request.on('end', () => core.guardHttpHandler(() => enqueueGalleryApply(async () => {
         try {
           const item = skinRegistry.get(String(JSON.parse(body.toString('utf8')).id || ''));
-          if (!item || !activeConnection) throw new Error(`${spec.displayName} 守护尚未连接。`);
+          if (!item || !current()) throw new Error(`${spec.displayName} 守护尚未连接。`);
           const download = await core.downloadApprovedAsset(item, item.type, { directory: path.join(dataRoot, 'tmp', 'gallery'), signal: core.responseAbortSignal(response) });
+          if (!current() || response.destroyed) {
+            fs.rmSync(download.tempDir, { recursive: true, force: true });
+            throw new Error('窗口连接已失效，请重试。');
+          }
           const persistentDir = path.join(dataRoot, 'themes');
           fs.mkdirSync(persistentDir, { recursive: true });
           const persistent = path.join(persistentDir, `${item.sourceSkinId}${path.extname(download.filePath)}`);
@@ -496,10 +504,11 @@ function startGallery() {
           try {
             if (fs.existsSync(persistent)) { fs.renameSync(persistent, backup); hadPrevious = true; }
             fs.renameSync(download.filePath, persistent);
-            await setFileInput(activeConnection, persistent, {
+            await setFileInput(connection, persistent, {
               mode: 'gallery', name: item.name, save: true,
               provenance: { source: item.source, sourceSkinId: item.sourceSkinId, sourceVersion: item.sourceVersion },
             });
+            if (!current()) throw new Error('窗口连接已失效，请重试。');
             committed = true;
           } catch (error) {
             try { fs.rmSync(persistent, { force: true }); } catch {}

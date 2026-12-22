@@ -477,6 +477,10 @@ function startGalleryServer(applyFn) {
     }
     if (u.pathname === '/apply') {
       if (req.method !== 'POST') { deny(res, 405, 'POST required'); return; }
+      const connection = galleryConn;
+      const apply = galleryApplyFn;
+      const current = () => connection && apply && connection === galleryConn && apply === galleryApplyFn &&
+        (!connection.ws || connection.ws.readyState === WebSocket.OPEN);
       const chunks = [];
       let n = 0;
       req.on('data', (c) => {
@@ -492,12 +496,17 @@ function startGalleryServer(applyFn) {
         if (!core.isSafeSkinId(id)) { deny(res, 400, 'bad id'); return; }
         const skin = skinRegistry.get(id) || await core.getApprovedSkin(id).catch((error) => { deny(res, 502, error.message); return null; });
         if (!skin) return;
-        if (!galleryConn || !galleryApplyFn) { deny(res, 503, '守护未连接 WorkBuddy'); return; }
+        if (!current()) { deny(res, 503, '守护未连接 WorkBuddy'); return; }
         let download;
         try {
           download = await core.downloadApprovedAsset(skin, skin.type, { directory: path.join(DATA_DIR, 'tmp', 'gallery'), signal: core.responseAbortSignal(res) });
         } catch (error) {
           deny(res, 502, error instanceof Error ? error.message : '皮肤资源下载失败');
+          return;
+        }
+        if (!current() || res.destroyed) {
+          fs.rmSync(download.tempDir, { recursive: true, force: true });
+          deny(res, 409, '窗口连接已失效，请重试。');
           return;
         }
         const persistentDir = path.join(DATA_DIR, 'themes');
@@ -509,19 +518,21 @@ function startGalleryServer(applyFn) {
         try {
           if (fs.existsSync(persistent)) { fs.renameSync(persistent, backup); hadPrevious = true; }
           fs.renameSync(download.filePath, persistent);
-          await galleryApplyFn({
+          await apply({
             file: persistent,
             name: skin.name,
             provenance: { source: skin.source, sourceSkinId: skin.sourceSkinId, sourceVersion: skin.sourceVersion },
           });
+          if (!current()) throw new Error('窗口连接已失效，请重试。');
           // The catalog value is held only in memory until the next state write.
           // Never log a theme name or a stable unkeyed hash.
-          const renderer = await evaluate(galleryConn, `(() => {
+          const renderer = await evaluate(connection, `(() => {
             const raw = window.__bcPersistGet && window.__bcPersistGet();
             if (!raw) return null;
             const state = JSON.parse(raw);
             return state.themes?.find(t => t.id === state.activeThemeId)?.name ?? null;
           })()`).catch(() => null);
+          if (!current()) throw new Error('窗口连接已失效，请重试。');
           pendingNameDiagnostic = { catalog: skin.name, renderer, file: persistent, at: Date.now() };
           committed = true;
           log.info('skin-center-applied');

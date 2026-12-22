@@ -5,6 +5,7 @@ import {
   ApplyTransaction,
   BackgroundStore,
   MediaServerController,
+  createSerialTaskQueue,
   defaultDataRoot,
   hostDataRoot,
   migrateLegacyDataRoot,
@@ -110,7 +111,12 @@ export class BeautiSession implements HostSession {
   /** CSS overlay preference; process-local and dark by default for compatibility. */
   private backgroundTone: BackgroundTone = "dark";
   /** The console shows both kinds of selection. Only videos receive progress writes. */
-  private activeTheme: Pick<SavedThemeInfo, "id" | "type"> | null = null;
+  private activeTheme: (Pick<SavedThemeInfo, "id" | "type"> & { generation: number }) | null = null;
+  private readonly enqueueSwitch = createSerialTaskQueue();
+  private pendingSwitches = 0;
+  private switchOrder = 0;
+  private committedSwitch = 0;
+  private savingTheme = false;
   /** Throttle continuous theme progress disk writes. */
   private lastProgressWriteAt = 0;
   private lastProgressWriteSec = -1;
@@ -153,7 +159,7 @@ export class BeautiSession implements HostSession {
   }
 
   get isBusy(): boolean {
-    return this.userBusy;
+    return this.userBusy || this.pendingSwitches > 0;
   }
 
   get isOpen(): boolean {
@@ -311,14 +317,57 @@ export class BeautiSession implements HostSession {
   }
 
   async apply(input: ApplyInput): Promise<ApplyResult> {
-    return this.#trackOperation(this.applyInternal(input));
+    // Keep the existing fail-fast contract for overlapping an atomic save.
+    if (this.savingTheme) {
+      return { ok: false, error: "Another background apply is already in progress.", rolledBack: false };
+    }
+    return this.runSwitch(() => this.applyInternal(input));
   }
 
-  async applyAndSaveTheme(
-    input: ApplyInput,
-    name: string,
-  ): Promise<ApplyResult & { theme?: { id: string; name: string } }> {
-    return this.#trackOperation(this.applyInternal(input, name));
+  private runSwitch(
+    apply: () => Promise<ApplyResult & { theme?: SavedThemeInfo }>,
+    order = ++this.switchOrder,
+  ): Promise<ApplyResult & { theme?: SavedThemeInfo }> {
+    this.pendingSwitches++;
+    return this.#trackOperation(this.enqueueSwitch(async () => {
+      if (order < this.committedSwitch) {
+        return { ok: false as const, error: "已切换到更新的背景。", rolledBack: false };
+      }
+      const result = await apply();
+      if (result.ok) this.committedSwitch = order;
+      return result;
+    }).finally(() => { this.pendingSwitches--; }));
+  }
+
+  /** Reserve the request order before downloading, without blocking other windows. */
+  prepareThemeInstall() {
+    const order = ++this.switchOrder;
+    return (input: ApplyInput, name: string) =>
+      this.runSwitch(() => this.applyInternal(input, name), order);
+  }
+
+  async applyAndSaveTheme(input: ApplyInput, name: string) {
+    return this.prepareThemeInstall()(input, name);
+  }
+
+  // Rollback creates a new generation. Only inherit it if the snapshot was
+  // ours, checked under the same re-entrant lease as the transaction.
+  private async runTransaction(run: () => Promise<ApplyResult>): Promise<ApplyResult> {
+    const theme = this.activeTheme;
+    if (!theme) return run();
+    try {
+      return await this.store.withExclusiveMutation(async () => {
+        const before = await this.store.readActiveManifest();
+        const result = await run();
+        if (!result.ok && result.rolledBack && this.activeTheme === theme) {
+          const { generation } = await this.store.readActiveManifest();
+          this.bindTheme(before.generation === theme.generation ? { ...theme, generation } : null);
+        }
+        return result;
+      });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), rolledBack: false };
+    }
   }
 
   private async applyInternal(
@@ -354,21 +403,26 @@ export class BeautiSession implements HostSession {
       });
       // Keep the store lease and rollback snapshot until the theme is durable.
       const saved: { theme?: SavedThemeInfo } = {};
-      const result = await tx.run(input, themeName === undefined ? undefined : {
+      const result = await this.runTransaction(() => tx.run(input, themeName === undefined ? undefined : {
         beforeFinalize: async () => {
-          saved.theme = await this.writeCurrentTheme(themeName, input.type === "video");
+          this.savingTheme = true;
+          try {
+            saved.theme = await this.writeCurrentTheme(themeName, input.type === "video");
+          } finally {
+            this.savingTheme = false;
+          }
         },
         onRollback: async () => {
           if (saved.theme) await this.store.deleteSavedTheme(saved.theme.id);
         },
-      });
+      }));
       if (result.ok) {
         this.lastPublishSessionKey = `${this.port}:${this.host.activeSessionCount}`;
         this.detachedVideoKey =
           input.type === "video"
             ? `${this.lastPublishSessionKey}:${result.generation}`
             : "";
-        this.bindTheme(saved.theme ?? null);
+        this.bindTheme(saved.theme ? { ...saved.theme, generation: result.generation } : null);
         // clear always exits fish; other applies re-assert if still wanted.
         if (input.type === "clear") {
           this.fishMode = false;
@@ -563,7 +617,7 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    if (this.userBusy) {
+    if (this.isBusy) {
       return {
         ok: false,
         error: "Another background apply is already in progress.",
@@ -618,12 +672,16 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    if (this.userBusy) throw new CdpError("Another background apply is already in progress.");
+    if (this.isBusy) throw new CdpError("Another background apply is already in progress.");
     this.userBusy = true;
     try {
-      const theme = await this.writeCurrentTheme(name, true);
-      this.bindTheme(theme);
-      return theme;
+      return await this.store.withExclusiveMutation(async () => {
+        const { generation } = await this.store.readActiveManifest();
+        const published = this.host?.lastApplied?.generation === generation;
+        const theme = await this.writeCurrentTheme(name, published);
+        this.bindTheme(published || theme.type !== "video" ? { ...theme, generation } : null);
+        return theme;
+      });
     } finally {
       this.userBusy = false;
     }
@@ -645,8 +703,8 @@ export class BeautiSession implements HostSession {
     return this.store.saveCurrentTheme(name, { videoPositionSec });
   }
 
-  private bindTheme(theme: Pick<SavedThemeInfo, "id" | "type"> | null): void {
-    this.activeTheme = theme && { id: theme.id, type: theme.type };
+  private bindTheme(theme: BeautiSession["activeTheme"]): void {
+    this.activeTheme = theme && { id: theme.id, type: theme.type, generation: theme.generation };
     this.lastProgressWriteAt = 0;
     this.lastProgressWriteSec = -1;
   }
@@ -664,7 +722,7 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    if (this.userBusy) throw new CdpError("Another background apply is already in progress.");
+    if (this.isBusy) throw new CdpError("Another background apply is already in progress.");
     this.userBusy = true;
     try {
       const id = String(themeId ?? "").trim();
@@ -682,7 +740,7 @@ export class BeautiSession implements HostSession {
    * Binds continuous progress writes to this theme id.
    */
   async useSavedTheme(themeId: string): Promise<ApplyResult> {
-    return this.#trackOperation(this.useSavedThemeInternal(themeId));
+    return this.runSwitch(() => this.useSavedThemeInternal(themeId));
   }
 
   private async useSavedThemeInternal(themeId: string): Promise<ApplyResult> {
@@ -714,10 +772,12 @@ export class BeautiSession implements HostSession {
         offline: false,
         reportBackgroundSwitch: true,
       });
-      const result = await tx.run(saved.input);
+      const result = await this.runTransaction(() => tx.run(saved.input));
       if (!result.ok) return result;
 
-      this.bindTheme(saved.input.type === "clear" ? null : { id: saved.themeId, type: saved.input.type });
+      this.bindTheme(saved.input.type === "clear" ? null : {
+        id: saved.themeId, type: saved.input.type, generation: result.generation,
+      });
       this.detachedVideoKey =
         saved.input.type === "video"
           ? `${this.port}:${this.host.activeSessionCount}:${result.generation}`
@@ -818,7 +878,7 @@ export class BeautiSession implements HostSession {
     // Skip while a user apply is running, or if a previous watch tick is open.
     // Never hold userBusy here — that made tray image/video switches fail with
     // "already in progress" and forced multi-retry.
-    if (this.closed || this.userBusy || this.watchBusy || !this.releaseLock) {
+    if (this.closed || this.isBusy || this.watchBusy || !this.releaseLock) {
       return;
     }
     this.watchBusy = true;
@@ -902,7 +962,7 @@ export class BeautiSession implements HostSession {
       theme?.type !== "video" ||
       !this.host ||
       this.progressWriteInFlight ||
-      this.userBusy
+      this.isBusy
     ) {
       return;
     }
@@ -913,7 +973,7 @@ export class BeautiSession implements HostSession {
     this.progressWriteInFlight = true;
     try {
       const pos = await this.host.getPlaybackPosition();
-      if (this.activeTheme !== theme || this.userBusy || !pos.ok || !pos.hasVideo) return;
+      if (this.activeTheme !== theme || this.isBusy || !pos.ok || !pos.hasVideo) return;
       let t = Number(pos.currentTime);
       if (!Number.isFinite(t) || t < 0) return;
       // Near end: store 0 so next restore starts cleanly (product: invalid → 0).
@@ -932,14 +992,14 @@ export class BeautiSession implements HostSession {
       const result = await this.store.updateSavedThemeVideoPosition(
         theme.id,
         t,
+        { expectedGeneration: theme.generation, sampledAt: now },
       );
       if (this.activeTheme !== theme) return;
       if (result.ok) {
         this.lastProgressWriteAt = now;
         this.lastProgressWriteSec =
           result.positionSec != null ? result.positionSec : t;
-      } else if (result.error === "Saved theme not found.") {
-        // Theme deleted under us — stop binding.
+      } else if (result.stale === "generation" || result.error === "Saved theme not found.") {
         this.bindTheme(null);
       }
     } finally {
