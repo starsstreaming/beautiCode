@@ -798,6 +798,32 @@ test("video theme progress is bound per theme and invalid becomes null", async (
   await fs.rm(root, { recursive: true, force: true });
 });
 
+test("playback from a stale window cannot replace a newer position or generation", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-progress-windows-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { imagePath, videoPath } = await writeFixtures(root);
+  const options = { root: path.join(root, "data") };
+  const first = new BackgroundStore(options);
+  const second = new BackgroundStore(options);
+  const { generation } = await first.commitImport({ type: "video", imagePath, videoPath });
+  const { id } = await first.saveCurrentTheme("shared");
+  const guard = { expectedGeneration: generation };
+  assert.equal((await second.updateSavedThemeVideoPosition(id, 35, guard)).ok, true);
+  const late = await first.updateSavedThemeVideoPosition(id, 90, { ...guard, sampledAt: 1 });
+  assert.equal(late.stale, "sample");
+  assert.equal(await second.getSavedThemeVideoPosition(id), 35);
+
+  // Reselecting the same video creates a new owner, even after an intentional seek back.
+  const { manifest } = await second.useSavedTheme(id);
+  const current = { expectedGeneration: manifest.generation };
+  assert.equal((await second.updateSavedThemeVideoPosition(id, 0, current)).ok, true);
+  const stale = await first.updateSavedThemeVideoPosition(id, 67, guard);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.stale, "generation");
+  assert.equal(await second.getSavedThemeVideoPosition(id), 0);
+  assert.equal((await first.updateSavedThemeVideoPosition(id, 9)).ok, true);
+});
+
 test("store lease blocks a second BackgroundStore instance", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-store-lock-"));
   const fixtures = path.join(root, "fixtures");

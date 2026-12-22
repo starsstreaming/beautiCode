@@ -29,6 +29,8 @@ import {
   ensureCodexCdp,
 } from "../dist/index.js";
 import { startMockCdp } from "./mock-cdp.js";
+import { installSkinFromCenter } from "../dist/skin-center.js";
+import { BackgroundStore } from "@beauticode/core";
 import http from "node:http";
 import net from "node:net";
 import {
@@ -219,6 +221,62 @@ test("Codex drains a pending theme deletion before releasing the session lock", 
   assert.equal(session.releaseLock, null);
 });
 
+test("Codex serializes window selections and keeps the last valid switch", async (t) => {
+  const { session, a, b } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "First");
+  const second = await session.applyAndSaveTheme(b, "Second");
+  const results = await Promise.all([
+    session.useSavedTheme(first.theme.id),
+    session.useSavedTheme(second.theme.id),
+    session.useSavedTheme("missing"),
+  ]);
+  assert.deepEqual(results.map(r => r.ok), [true, true, false]);
+  const { themeId, manifest } = await session.status();
+  assert.equal(themeId, second.theme.id);
+  assert.equal(manifest.background.source.path, b.imagePath);
+});
+
+test("a slow gallery download yields only to a successful later selection", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const first = await session.applyAndSaveTheme(a, "First");
+  const id = "skin-abcdefgh";
+  const png = await fs.readFile(a.imagePath);
+  let gate;
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (new URL(url).hostname === "127.0.0.1") return originalFetch(url, options);
+    if (new URL(url).pathname.endsWith(id)) {
+      await gate.promise;
+      return Response.json({ id, name: "Gallery", type: "image", status: "approved", version: "v1" });
+    }
+    return new Response(png, { headers: { "content-type": "image/png" } });
+  });
+  for (const valid of [true, false]) {
+    gate = Promise.withResolvers();
+    const installing = installSkinFromCenter(session, id);
+    const selection = await session.useSavedTheme(valid ? first.theme.id : "missing");
+    gate.resolve();
+    const result = await installing;
+    assert.equal(selection.ok, valid, selection.error);
+    assert.equal(result.ok, !valid, result.error);
+    assert.equal((await session.status()).themeId, valid ? first.theme.id : result.theme.id);
+  }
+});
+
+test("Codex continues saving the restored video's progress after a failed switch", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const videoPath = path.join(path.dirname(a.imagePath), "clip.mp4");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d70343156494431", "hex"));
+  const first = await session.applyAndSaveTheme({ type: "video", videoPath, startAt: 12 }, "First");
+  assert.equal(first.ok, true, first.error);
+  const failed = await session.applyAndSaveTheme(a, "invalid/name");
+  assert.equal(failed.rolledBack, true);
+  t.mock.method(session.host, "getPlaybackPosition", async () =>
+    ({ ok: true, hasVideo: true, currentTime: 18, duration: 100 }));
+  await session.persistBoundThemeProgress();
+  assert.equal(await session.store.getSavedThemeVideoPosition(first.theme.id), 18);
+});
+
 test("Codex ignores a late playback sample from the previous video theme", async (t) => {
   const { session, a } = await themeFixture(t);
   const videoPath = path.join(path.dirname(a.imagePath), "clip.mp4");
@@ -238,6 +296,13 @@ test("Codex ignores a late playback sample from the previous video theme", async
   assert.equal(second.ok, true, second.error);
   assert.equal(await session.store.getSavedThemeVideoPosition(second.theme.id), 24);
   assert.equal((await session.status()).themeId, second.theme.id);
+
+  const other = new BackgroundStore({ root: session.dataRoot });
+  await other.useSavedTheme(second.theme.id);
+  await other.updateSavedThemeVideoPosition(second.theme.id, 6);
+  await session.persistBoundThemeProgress();
+  assert.equal(await other.getSavedThemeVideoPosition(second.theme.id), 6);
+  assert.equal((await session.status()).themeId, null);
 });
 
 test("BeautiSession reapply reconnects after CDP browser identity changes", async () => {

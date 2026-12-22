@@ -4,6 +4,7 @@ import {
   ApplyTransaction,
   BackgroundStore,
   MediaServerController,
+  createSerialTaskQueue,
   buildHostApplyPayload,
   defaultDataRoot,
   hostDataRoot,
@@ -75,7 +76,8 @@ export class DshSession implements HostSession {
   private fishMode = false;
   private videoMuted = true;
   private backgroundTone: BackgroundTone = "auto";
-  private activeThemeId: string | null = null;
+  private activeTheme: (Pick<SavedThemeInfo, "id" | "type"> & { generation: number }) | null = null;
+  private readonly enqueueSwitch = createSerialTaskQueue();
   private lastProgressWriteAt = 0;
   private lastProgressWriteSec = -1;
   private progressWriteInFlight = false;
@@ -149,14 +151,14 @@ export class DshSession implements HostSession {
   }
 
   async apply(input: ApplyInput): Promise<ApplyResult> {
-    return this.trackOperation(this.applyInternal(input));
+    return this.trackOperation(this.enqueueSwitch(() => this.applyInternal(input)));
   }
 
   async applyAndSaveTheme(
     input: ApplyInput,
     name: string,
   ): Promise<ApplyAndSaveThemeResult> {
-    const result = await this.trackOperation(this.applyInternal(input, name));
+    const result = await this.trackOperation(this.enqueueSwitch(() => this.applyInternal(input, name)));
     if (!result.ok) return result;
     if (!result.theme) {
       return {
@@ -168,9 +170,30 @@ export class DshSession implements HostSession {
     return { ...result, theme: result.theme };
   }
 
+  // Rollback creates a new generation. Only inherit it if the snapshot was
+  // ours, checked under the same re-entrant lease as the transaction.
+  private async runTransaction(run: () => Promise<ApplyResult>): Promise<ApplyResult> {
+    const theme = this.activeTheme;
+    if (!theme) return run();
+    try {
+      return await this.store.withExclusiveMutation(async () => {
+        const before = await this.store.readActiveManifest();
+        const result = await run();
+        if (!result.ok && result.rolledBack && this.activeTheme === theme) {
+          const { generation } = await this.store.readActiveManifest();
+          this.bindTheme(before.generation === theme.generation ? { ...theme, generation } : null);
+        }
+        return result;
+      });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), rolledBack: false };
+    }
+  }
+
   private async applyInternal(
     input: ApplyInput,
     themeName?: string,
+    restoredId?: string,
   ): Promise<ApplyExecutionResult> {
     if (!this.releaseLock || this.closed || !this.host) {
       throw new Error("Session is not started");
@@ -201,7 +224,7 @@ export class DshSession implements HostSession {
         reportBackgroundSwitch: true,
       });
       const saved = { theme: null as SavedThemeInfo | null };
-      const result = await tx.run(
+      const result = await this.runTransaction(() => tx.run(
         input,
         themeName
           ? {
@@ -243,13 +266,10 @@ export class DshSession implements HostSession {
               },
             }
           : undefined,
-      );
+      ));
       if (result.ok) {
-        // Retain the saved theme id for image themes too: status.themeId marks
-        // the current selection in the console, and video-position tracking is
-        // already gated on hasVideo / "Not a video theme" downstream.
-        this.activeThemeId = saved.theme?.id ?? null;
-        this.lastProgressWriteSec = -1;
+        const id = saved.theme?.id ?? restoredId;
+        this.bindTheme(id && input.type !== "clear" ? { id, type: input.type, generation: result.generation } : null);
         if (input.type === "clear") {
           this.fishMode = false;
         } else if (this.fishMode) {
@@ -306,8 +326,8 @@ export class DshSession implements HostSession {
         } catch {
           /* Fall back to the bound saved theme below. */
         }
-        if (resumeAt == null && this.activeThemeId) {
-          resumeAt = await this.store.getSavedThemeVideoPosition(this.activeThemeId);
+        if (resumeAt == null && this.activeTheme?.generation === manifest.generation) {
+          resumeAt = await this.store.getSavedThemeVideoPosition(this.activeTheme.id);
         }
       }
       if (manifest.background) {
@@ -366,7 +386,7 @@ export class DshSession implements HostSession {
       stagedImage = null;
       if (!manifest.background) {
         this.fishMode = false;
-        this.activeThemeId = null;
+        this.bindTheme(null);
       } else if (this.fishMode) {
         await this.host.setFishMode(true).catch(() => null);
       }
@@ -402,16 +422,31 @@ export class DshSession implements HostSession {
       fish: this.fishMode,
       muted: this.videoMuted,
       tone: this.backgroundTone,
-      themeId: this.activeThemeId,
+      themeId: this.activeTheme?.id ?? null,
     };
   }
 
+  private bindTheme(theme: DshSession["activeTheme"]): void {
+    this.activeTheme = theme;
+    this.lastProgressWriteAt = 0;
+    this.lastProgressWriteSec = -1;
+  }
+
   async saveCurrentTheme(name: string): Promise<SavedThemeInfo> {
+    return this.trackOperation(this.enqueueSwitch(() =>
+      this.store.withExclusiveMutation(() => this.saveCurrentThemeInternal(name)),
+    ));
+  }
+
+  private async saveCurrentThemeInternal(name: string): Promise<SavedThemeInfo> {
+    const { generation, background } = await this.store.readActiveManifest();
+    let published = background?.type !== "video";
     let videoPositionSec: number | null = null;
-    if (this.host) {
+    if (this.host && background?.type === "video") {
       try {
-        const position = await this.host.getPlaybackPosition();
-        if (position.ok && position.hasVideo && Number.isFinite(position.currentTime)) {
+        const { current, playback: position } = await this.host.status();
+        published = current?.generation === generation;
+        if (published && position?.hasVideo && Number.isFinite(position.currentTime)) {
           videoPositionSec = position.currentTime;
         }
       } catch {
@@ -419,8 +454,7 @@ export class DshSession implements HostSession {
       }
     }
     const theme = await this.store.saveCurrentTheme(name, { videoPositionSec });
-    this.activeThemeId = theme.id;
-    this.lastProgressWriteSec = -1;
+    this.bindTheme(published ? { id: theme.id, type: theme.type, generation } : null);
     return theme;
   }
 
@@ -429,23 +463,23 @@ export class DshSession implements HostSession {
   }
 
   async deleteSavedTheme(themeId: string): Promise<boolean> {
-    const deleted = await this.store.deleteSavedTheme(themeId);
-    if (deleted && this.activeThemeId === themeId) {
-      this.activeThemeId = null;
-      this.lastProgressWriteSec = -1;
-    }
-    return deleted;
+    return this.trackOperation(this.enqueueSwitch(async () => {
+      const id = themeId.trim();
+      const deleted = await this.store.deleteSavedTheme(id);
+      if (deleted && this.activeTheme?.id === id) this.bindTheme(null);
+      return deleted;
+    }));
   }
 
   async useSavedTheme(themeId: string): Promise<ApplyResult> {
+    // Queue the load as well as the commit: a slow first lookup must not win.
+    return this.trackOperation(this.enqueueSwitch(() => this.useSavedThemeInternal(themeId)));
+  }
+
+  private async useSavedThemeInternal(themeId: string): Promise<ApplyResult> {
     try {
       const saved = await this.store.loadSavedTheme(themeId);
-      const result = await this.apply(saved.input);
-      if (result.ok) {
-        this.activeThemeId = saved.themeId;
-        this.lastProgressWriteSec = -1;
-      }
-      return result;
+      return await this.applyInternal(saved.input, undefined, saved.themeId);
     } catch (error) {
       return {
         ok: false,
@@ -651,7 +685,8 @@ export class DshSession implements HostSession {
   }
 
   private async persistBoundThemeProgress(): Promise<void> {
-    if (!this.activeThemeId || !this.host || this.progressWriteInFlight || this.userBusy) {
+    const theme = this.activeTheme;
+    if (theme?.type !== "video" || !this.host || this.progressWriteInFlight || this.userBusy) {
       return;
     }
     const now = Date.now();
@@ -659,7 +694,7 @@ export class DshSession implements HostSession {
     this.progressWriteInFlight = true;
     try {
       const position = await this.host.getPlaybackPosition();
-      if (!position.ok || !position.hasVideo) return;
+      if (this.activeTheme !== theme || this.userBusy || !position.ok || !position.hasVideo) return;
       let seconds = Number(position.currentTime);
       if (!Number.isFinite(seconds) || seconds < 0) return;
       if (position.duration > 0 && seconds >= position.duration - 0.25) seconds = 0;
@@ -672,14 +707,16 @@ export class DshSession implements HostSession {
         return;
       }
       const result = await this.store.updateSavedThemeVideoPosition(
-        this.activeThemeId,
+        theme.id,
         seconds,
+        { expectedGeneration: theme.generation, sampledAt: now },
       );
+      if (this.activeTheme !== theme) return;
       if (result.ok) {
         this.lastProgressWriteAt = now;
         this.lastProgressWriteSec = result.positionSec ?? seconds;
-      } else if (result.error === "Saved theme not found.") {
-        this.activeThemeId = null;
+      } else if (result.stale === "generation" || result.error === "Saved theme not found.") {
+        this.bindTheme(null);
       }
     } finally {
       this.progressWriteInFlight = false;

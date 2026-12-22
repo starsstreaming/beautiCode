@@ -85,6 +85,7 @@ export async function installSkinFromCenter(
   operation?: { signal: AbortSignal; beginApply(): void; progress(phase:string): void },
 ): Promise<{ ok: boolean; error?: string; theme?: unknown; message?: string; backgroundChanged?: true }> {
   if (!isSafeSkinId(id)) return { ok: false, error: "皮肤 ID 无效。" };
+  const install = session.prepareThemeInstall?.() ?? session.applyAndSaveTheme.bind(session);
   const tempDirs: string[] = [];
   try {
     const skin = await getApprovedSkin(id, operation ? {signal:operation.signal} : {});
@@ -119,7 +120,7 @@ export async function installSkinFromCenter(
         };
     const name = normalizeThemeName(skin.name || id);
     operation?.beginApply();
-    const result = await session.applyAndSaveTheme(input, name);
+    const result = await install(input, name);
     if (!result.ok) return { ok: false, error: result.error || "安装失败。" };
     return {
       ok: true,

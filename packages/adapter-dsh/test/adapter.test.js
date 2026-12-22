@@ -364,6 +364,13 @@ test("DSH session applies MP4, restores its position, and controls modes", async
   bridge.setPlaybackTime(8.25);
   const saved = await session.saveCurrentTheme("视频主题");
   assert.equal(saved.videoPositionSec, 8.25);
+  const sample = Promise.withResolvers();
+  t.mock.method(session.host, "getPlaybackPosition", () => sample.promise, { times: 1 });
+  const pending = session.persistBoundThemeProgress();
+  assert.equal((await session.useSavedTheme(videoApplied.theme.id)).ok, true);
+  sample.resolve({ ok: true, hasVideo: true, currentTime: 75, duration: 100 });
+  await pending;
+  assert.equal(await session.store.getSavedThemeVideoPosition(videoApplied.theme.id), videoApplied.theme.videoPositionSec ?? null);
   bridge.setPlaybackTime(11.5);
   const restored = await session.useSavedTheme(saved.id);
   assert.equal(restored.ok, true);
@@ -371,6 +378,24 @@ test("DSH session applies MP4, restores its position, and controls modes", async
   bridge.setPlaybackTime(13.5);
   assert.equal((await session.reapply()).ok, true);
   assert.equal(bridge.received.startAt, 13.5);
+  const selections = await Promise.all([
+    session.useSavedTheme(videoApplied.theme.id),
+    session.useSavedTheme(saved.id),
+    session.useSavedTheme("missing"),
+  ]);
+  assert.deepEqual(selections.map(r => r.ok), [true, true, false]);
+  assert.equal((await session.status()).themeId, saved.id);
+  const failed = await session.applyAndSaveTheme({ type: "image", imagePath: image }, "invalid/name");
+  assert.equal(failed.rolledBack, true);
+  await session.persistBoundThemeProgress();
+  assert.equal(await session.store.getSavedThemeVideoPosition(saved.id), 13.5);
+  const [selected, deleted] = await Promise.all([
+    session.useSavedTheme(videoApplied.theme.id),
+    session.deleteSavedTheme(videoApplied.theme.id),
+  ]);
+  assert.equal(selected.ok, true);
+  assert.equal(deleted, true);
+  assert.equal((await session.status()).themeId, null);
   assert.equal((await session.apply({ type: "clear" })).ok, true);
   assert.deepEqual(bridge.invitationGenerations, [videoApplied.generation]);
 });
