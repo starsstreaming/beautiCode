@@ -69,6 +69,16 @@ Pick a file with the system's native file picker and give it a name (1–80 char
 
 Save the current background as a theme, switch themes at any time, or delete them. Video playback positions are saved per theme, so switching back resumes where you left off.
 
+### Theme Manager 2.0 (candidate)
+
+Only the `beauticode-desktop` desktop aggregate package includes the new `themes` and `doctor --ui` CLI commands. `beauticode-linux`, standalone `beauticode-dsh`, and stable `1.0.1` do not include them.
+
+Run `beauticode-desktop themes manage --host codex` and open the private loopback URL in your browser. There you can search, favorite, tag, batch-edit, and preview saved themes. Run `beauticode-desktop doctor --ui` to open the read-only dashboard. Adding `--host <host>` changes only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed.
+
+Before editing, close the host and stop its guardian. Keep a verified [offline backup](ROLLBACK.md) separate from theme exports. Program rollback and data recovery are handled separately and never overwrite existing directories in place.
+
+Export includes configuration only unless you pass `--media`. Portable archives work between Codex and DSH. See [compatibility and recovery](docs/theme-manager.md) for the limits on other native stores.
+
 ## Installation
 
 ### Copy this request to your agent (easiest)

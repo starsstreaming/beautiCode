@@ -100,6 +100,24 @@ includes a stable code, reason, advice, action and update flags, and limited evi
 An entry check alone (Codex), plugin wiring (DSH), or an opaque iframe cannot
 confirm rendered media. Even `OK` covers only measured visibility and known backdrops.
 
+## Theme management (candidate)
+
+Only this `beauticode-desktop` aggregate package includes the `themes` and `doctor --ui` CLI commands. `beauticode-linux`, standalone `beauticode-dsh`, and stable `1.0.1` do not include them.
+
+Run `beauticode-desktop themes --help` to see all supported commands (`manage`, `list`, `edit`, `apply`, `delete`, `relink`, `export`, `import`, `copy`, `recover`). Run `beauticode-desktop themes manage --host codex` or `beauticode-desktop doctor --ui [--host <host>]` to start a private loopback page. Keep the printed URL local and press Ctrl+C to stop the server. In `doctor --ui`, `--ui` must immediately follow `doctor`. `--host` selects only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed. Doctor never applies a repair.
+
+Before changing any data, follow these preparation steps.
+
+1. Close the target client and stop its guardian.
+2. Create and verify a separate offline backup, kept apart from theme exports.
+3. Keep program rollback and data recovery separate. Neither step overwrites existing directories in place.
+
+Codex and DSH support configuration backups, portable archives, cross-host `copy --media`, and snapshot `recover`. Export saves settings only by default. Pass `--media` explicitly to include media files. Always review the preview for imports, relinks, and root mappings before adding `--confirm`.
+
+Native `state.json` clients (`workbuddy`, `cursor`, `doubao`, `doubaowork`) reject edits whenever a guardian PID record (`wb-runner.pid` or `runner.pid`) is present. Reopen the client after saving edits so changes take effect. Automatic snapshots (`snapshots/library-*` and `state-backup-*.json`) use disk space and remain on disk until you remove them.
+
+See the [upgrade guide](https://github.com/starsstreaming/beautiCode/blob/main/docs/theme-manager.md) and [recovery instructions](https://github.com/starsstreaming/beautiCode/blob/main/ROLLBACK.md).
+
 ## Health
 
 `all health` is a read-only live snapshot. It reports installation and
