@@ -228,6 +228,16 @@ var mediaGeneration=0, pendingMedia=new Set(), disposed=false;
 function bindSmartEnergy(video, resume = () => video.play()) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
+  let retry, attempts = 0, resuming = false;
+  function interrupted() {
+    resuming = false;
+    if (disposed || !video.paused || video.error || video.ended) return;
+    pausedHere = true;
+    if (!retry && attempts < 2) {
+      attempts++;
+      retry = setTimeout(() => { retry = null; sync(); }, 500 * attempts);
+    }
+  }
   function sync() {
     if (disposed || video.isConnected === false) return;
     const low = battery?.charging === false && battery.level <= 0.2;
@@ -236,10 +246,17 @@ function bindSmartEnergy(video, resume = () => video.play()) {
         pausedHere = true;
         video.pause();
       }
-    } else if (pausedHere) {
+    } else if (pausedHere && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
-        try { Promise.resolve(resume()).catch(() => {}); } catch {}
+        resuming = true;
+        try {
+          Promise.resolve(resume()).then(() => {
+            resuming = false;
+            attempts = 0;
+            if (pausedHere) sync();
+          }, interrupted);
+        } catch { interrupted(); }
       }
     }
   }
@@ -263,6 +280,7 @@ function bindSmartEnergy(video, resume = () => video.play()) {
   return () => {
     if (disposed) return;
     disposed = true;
+    if (retry) clearTimeout(retry);
     view?.removeEventListener("pagehide", hide);
     view?.removeEventListener("pageshow", show);
     document.removeEventListener?.("visibilitychange", sync);

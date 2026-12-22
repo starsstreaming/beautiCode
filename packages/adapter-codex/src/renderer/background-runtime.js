@@ -103,8 +103,7 @@
             // Only preserve a playable frame. Empty pending shells must be dropped
             // so cold blob re-attach does not stack two <video> nodes.
             if (ho && ho.video && ho.ready) {
-                // Keep the frame, but never leave a second decoder running after unbinding.
-                ho.video.pause?.();
+                // Keep the playable source until the replacement actually has a frame.
                 handedOffVideo = {
                     stage: ho.stage || null,
                     video: ho.video,
@@ -276,6 +275,7 @@
             return;
         const old = handedOffVideo;
         handedOffVideo = null;
+        old.stopEnergy?.();
         // Only remove if it is not the current video element.
         if (old.video && old.video !== video.element) {
             try {
@@ -367,6 +367,7 @@
         working.stop();
         video.dispose(opts);
         image.dispose();
+        if (opts.handoff && handedOffVideo) releaseHandoff();
         if (!opts.handoff) {
             releaseHandoff();
             guest.dispose();

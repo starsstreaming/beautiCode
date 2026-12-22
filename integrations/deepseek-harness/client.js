@@ -1259,7 +1259,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       await video.play();
     } catch (error) {
       throwIfAborted(signal);
-      if (requestedMuted) throw error;
+      if (requestedMuted || error?.name === "AbortError") throw error;
       blocked = true;
       video.muted = true;
       await video.play();
@@ -1306,6 +1306,16 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
   function bindSmartEnergy(video, resume = () => video.play()) {
     if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
     let disposed = false, away = false, battery, pausedHere = false;
+    let retry, attempts = 0, resuming = false;
+    function interrupted() {
+      resuming = false;
+      if (disposed || !video.paused || video.error || video.ended) return;
+      pausedHere = true;
+      if (!retry && attempts < 2) {
+        attempts++;
+        retry = setTimeout(() => { retry = null; sync(); }, 500 * attempts);
+      }
+    }
     function sync() {
       if (disposed || video.isConnected === false) return;
       const low = battery?.charging === false && battery.level <= 0.2;
@@ -1314,10 +1324,17 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
           pausedHere = true;
           video.pause();
         }
-      } else if (pausedHere) {
+      } else if (pausedHere && !resuming) {
         pausedHere = false;
         if (video.paused && !video.ended && !video.error) {
-          try { Promise.resolve(resume()).catch(() => {}); } catch {}
+          resuming = true;
+          try {
+            Promise.resolve(resume()).then(() => {
+              resuming = false;
+              attempts = 0;
+              if (pausedHere) sync();
+            }, interrupted);
+          } catch { interrupted(); }
         }
       }
     }
@@ -1341,6 +1358,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     return () => {
       if (disposed) return;
       disposed = true;
+      if (retry) clearTimeout(retry);
       view?.removeEventListener("pagehide", hide);
       view?.removeEventListener("pageshow", show);
       document.removeEventListener?.("visibilitychange", sync);
@@ -1573,6 +1591,8 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     currentSlot = slot;
     committedPayload = payload;
     const video = activeVideo();
+    // Playback already carries the user's mute state. A visibility change
+    // must not renegotiate it, including after an interrupted startup.
     if (video) video.__bcStopEnergy = bindSmartEnergy(video);
     playbackBlocked = video?.dataset?.bcPlaybackBlocked === "true";
     updateCommittedDom(payload, slot.dataset.bcVideoReady === "true");
@@ -1865,7 +1885,13 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     if (candidate instanceof HTMLVideoElement) candidate.muted = desiredModes.muted;
     if (video instanceof HTMLVideoElement) {
       try {
-        if (video.paused) video.muted = desiredModes.muted;
+        if (video.paused) {
+          video.muted = desiredModes.muted;
+          if (desiredModes.muted) {
+            playbackBlocked = false;
+            video.dataset.bcPlaybackBlocked = "false";
+          }
+        }
         else playbackBlocked = await playWithPreference(video);
       } catch {
         playbackBlocked = desiredModes.muted === false;

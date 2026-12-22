@@ -153,7 +153,7 @@
             getVideo().style.opacity = "";
         }
         catch (_) { }
-        Promise.resolve(getVideo().play?.())
+        return Promise.resolve(getVideo().play?.())
             .then(() => {
             if (!isCurrent() || videoFailed)
                 return;
@@ -175,6 +175,8 @@
             .catch((err) => {
             if (!isCurrent())
                 return;
+            // Let the policy that paused this ready video own bounded retries.
+            if (videoReady && getVideo()?.paused && !getVideo().error) throw err;
             if (isTransientVideoError(err, getVideo()) && retryTransientVideo())
                 return;
             // Do not fail a previously-ready video on a single resume blip.

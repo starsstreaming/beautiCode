@@ -54,6 +54,37 @@ test("disposal removes listeners even with late, rejected or missing Battery API
   }
 });
 
+test("a rejected policy resume keeps ownership and cancels retries on disposal", async () => {
+  const document = Object.assign(new EventTarget(), { hidden: true });
+  const video = Object.assign(new EventTarget(), { paused: false, pause() { this.paused = true; } });
+  const timers = new Set();
+  const bind = vm.runInNewContext("(" + policy(client) + ")", { document,
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } });
+  let attempts = 0;
+  const dispose = bind(video, async () => { attempts++; throw new Error("interrupted"); });
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.size, 1);
+  const retry = [...timers][0];
+  timers.delete(retry);
+  retry();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  dispose();
+  assert.equal(timers.size, 0);
+});
+
+test("DSH does not turn interrupted audible playback into muted fallback", async () => {
+  const fn = client.match(/async function playWithPreference\([\s\S]*?\n  \}/)[0];
+  const play = vm.runInNewContext("(" + fn + ")", { desiredModes: { muted: false }, throwIfAborted() {} });
+  let calls = 0;
+  const video = { dataset: {}, async play() { calls++; throw new DOMException("paused", "AbortError"); } };
+  await assert.rejects(play(video), { name: "AbortError" });
+  assert.equal(calls, 1);
+  assert.equal(video.muted, false);
+});
+
 const browserTest = process.env.BEAUTICODE_PLAYWRIGHT_MODULE ? test : test.skip;
 async function mount(page, host, disabled = false) {
   await page.setContent('<div id="root"></div><div class="conversation-list"><div class="conversation-list-tabs"></div></div>' +
@@ -152,6 +183,7 @@ browserTest("real videos pause only for active constraints and release their own
       }), [true, true, false, false]);
       await page.evaluate(() => {
         v.pause();
+        if (window.send) v.dataset.bcPlaybackBlocked = "true";
         if (window.send) send({ type: "mode", muted: true });
         visibility(true);
         visibility(false);
@@ -162,6 +194,7 @@ browserTest("real videos pause only for active constraints and release their own
       });
       assert.equal(await page.evaluate(() => v.paused), true);
       if (host === "dsh") {
+        assert.equal(await page.evaluate(() => v.dataset.bcPlaybackBlocked), "false");
         await page.evaluate(imageUrl => send({
           type: "apply", media: "video", generation: 2, videoUrl: fixtureUrl, imageUrl,
         }), poster);

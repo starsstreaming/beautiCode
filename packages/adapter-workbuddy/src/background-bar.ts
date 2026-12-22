@@ -557,6 +557,16 @@ var mediaGeneration = 0, pendingMedia = new Set();
 function bindSmartEnergy(video, resume = () => video.play()) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
+  let retry, attempts = 0, resuming = false;
+  function interrupted() {
+    resuming = false;
+    if (disposed || !video.paused || video.error || video.ended) return;
+    pausedHere = true;
+    if (!retry && attempts < 2) {
+      attempts++;
+      retry = setTimeout(() => { retry = null; sync(); }, 500 * attempts);
+    }
+  }
   function sync() {
     if (disposed || video.isConnected === false) return;
     const low = battery?.charging === false && battery.level <= 0.2;
@@ -565,10 +575,17 @@ function bindSmartEnergy(video, resume = () => video.play()) {
         pausedHere = true;
         video.pause();
       }
-    } else if (pausedHere) {
+    } else if (pausedHere && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
-        try { Promise.resolve(resume()).catch(() => {}); } catch {}
+        resuming = true;
+        try {
+          Promise.resolve(resume()).then(() => {
+            resuming = false;
+            attempts = 0;
+            if (pausedHere) sync();
+          }, interrupted);
+        } catch { interrupted(); }
       }
     }
   }
@@ -592,6 +609,7 @@ function bindSmartEnergy(video, resume = () => video.play()) {
   return () => {
     if (disposed) return;
     disposed = true;
+    if (retry) clearTimeout(retry);
     view?.removeEventListener("pagehide", hide);
     view?.removeEventListener("pageshow", show);
     document.removeEventListener?.("visibilitychange", sync);
@@ -682,11 +700,11 @@ function applyMediaUrl(url, kind, wallpaper) {
     v.muted = true; v.loop = true; v.playsInline = true; v.src = url;
     markVideoReady(v);
     var pr = v.play();
-    v.__bcStopEnergy = bindSmartEnergy(v);
+    v.__bcStopEnergy = bindSmartEnergy(v, async () => { await v.play(); v.muted = muted; });
     if (pr && pr.then) {
       // 静音先启动（muted autoplay 永远放行）；播放成功后若用户开了声音再取消静音
       pr.then(function () { if (muted === false) v.muted = false; })
-        .catch(function () { msg('视频被自动播放策略拦了，点一下页面任意处再试。'); });
+        .catch(function (error) { if (error?.name !== 'AbortError') msg('视频被自动播放策略拦了，点一下页面任意处再试。'); });
     }
     msg('已应用视频背景（' + (muted ? '静音' : '有声') + '）。');
   } else {
@@ -936,7 +954,7 @@ function applyUserMedia(p, url, kind, commit) {
         if (kind === 'video') {
           markVideoReady(el);
           el.play().then(function () { el.muted = muted; }).catch(function () {});
-          el.__bcStopEnergy = bindSmartEnergy(el);
+          el.__bcStopEnergy = bindSmartEnergy(el, async () => { await el.play(); el.muted = muted; });
         }
         old.forEach(releaseMedia);
         if (previous && previous !== p && typeof window.__bcRecordBackgroundSwitch === 'function') {
