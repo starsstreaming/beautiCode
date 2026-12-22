@@ -8,6 +8,13 @@
 
 ---
 
+## 壁纸不可见时
+
+先运行 `beauticode-desktop workbuddy health`。5.11.3 的 `.layout-window-frame__body` 已纳入背景和遮挡检查。
+主窗口不唯一时，`host-ambiguous` 表示无法确定当前窗口。切回单一主窗口后复查。
+`no-background` 可能是主动清除，`media-not-ready` 表示媒体还没加载成功，
+`injected-but-occluded` 表示不可见或命中已知遮挡。即使返回 `presentation-unverified`，也需查看实际显示效果。
+
 ## 0. 一句话结论
 
 WorkBuddy 是闭源 Electron 应用，且**官方内建了给外部自动化工具用的 CDP 开关**。

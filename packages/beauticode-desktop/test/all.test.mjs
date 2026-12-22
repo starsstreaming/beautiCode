@@ -131,6 +131,11 @@ test("Doubao Work is detected from its default nested executable", () => {
   ], () => { throw new Error("must not spawn"); });
   assert.equal(detectHostAvailability("doubaowork", options).available, true);
   assert.equal(detectHostAvailability("doubaowork", fakeOptions([], () => { throw new Error("must not spawn"); })).reason, "host-not-found");
+  const doubaoOnly = fakeOptions(["C:/Users/test/AppData/Local/Doubao/Application/Doubao.exe"], () => {
+    throw new Error("must not spawn");
+  });
+  assert.equal(detectHostAvailability("doubao", doubaoOnly).available, true);
+  assert.equal(detectHostAvailability("doubaowork", doubaoOnly).available, false);
 });
 
 test("registered Cursor in a non-default directory is detected only after executable verification", () => {

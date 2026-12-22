@@ -119,6 +119,13 @@ browserTest('media health distinguishes empty, broken, hidden, and known occlude
   assert.deepEqual((await page.evaluate(probe)).opaqueSelectors, []);
   await page.locator('.layout-window-frame__body').evaluate(n=>n.style.display='none');
   assert.equal(mediaHealthState(await page.evaluate(probe)),'presentation-unverified');
+  const stage = page.locator('#beauticode-bg-stage');
+  for (const [property, value] of [['opacity', '0'], ['transform', 'translateX(110vw)']]) {
+    await stage.evaluate((el, [key, val]) => el.style.setProperty(key, val, 'important'), [property, value]);
+    assert.equal(mediaHealthState(await page.evaluate(probe)), 'injected-but-occluded', property);
+    await stage.evaluate((el, key) => el.style.removeProperty(key), property);
+    assert.equal(mediaHealthState(await page.evaluate(probe)), 'presentation-unverified');
+  }
   await page.locator('.bc-media').evaluate(n=>n.style.visibility='hidden');
   assert.equal(mediaHealthState(await page.evaluate(probe)),'injected-but-occluded');
 

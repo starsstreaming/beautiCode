@@ -745,10 +745,12 @@ async function cleanupAll(c) {
 // ── 守护轮询：entry 丢失 / 主题切换 → 重新应用 ────────────────────────
 function startWatcher(c, state) {
   let inflight = false;
+  const mediaProbe = core.buildMediaHealthProbe(A.BACKDROP_SELECTORS);
   const tick = async () => {
     if (inflight) return; inflight = true;
     try {
       const v = JSON.parse(await evaluate(c, `JSON.stringify({
+        ...${mediaProbe},
         entry: !!document.getElementById(${JSON.stringify(BACKGROUND_BAR_STYLE_ID + '-entry')}),
         style: !!document.getElementById(${JSON.stringify(BACKGROUND_BAR_STYLE_ID + '-style')}),
         stage: !!document.getElementById('beauticode-bg-stage'),
@@ -758,10 +760,10 @@ function startWatcher(c, state) {
         persist: window.__bcPersistGet ? window.__bcPersistGet() : null
       })`));
       const fpTheme = String(v.theme || '');
-      const compatibility = !v.nav ? 'host-ui-updated' : !v.entry ? 'entry-missing' : !v.style || !v.stage ? 'partial-injection' : 'ready';
+      const compatibility = !v.nav ? 'host-ui-updated' : !v.entry ? 'entry-missing' : !v.style || !v.stage ? 'partial-injection' : core.mediaHealthState(v);
       if (compatibility !== state.lastCompatibilityFp) {
         state.lastCompatibilityFp = compatibility;
-        if (compatibility === 'ready') log.info('实时诊断：WorkBuddy 锚点、背景入口与舞台正常');
+        if (compatibility === 'presentation-unverified' || compatibility === 'no-background') log.info(`实时诊断：WorkBuddy ${compatibility}`);
         else log.warn(`实时诊断：WorkBuddy ${compatibility}`);
       }
       if (v.nav && (!v.entry || !v.style || !v.stage)) {

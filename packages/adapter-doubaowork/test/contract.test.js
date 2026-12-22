@@ -51,6 +51,15 @@ test("Doubao Work recognizes a verified custom installation as a main process", 
   assert.deepEqual(selectDesktopMainProcesses({ ...DOUBAOWORK_CDP_SPEC, executableCandidates }, rows, "win32").map((row) => row.pid), [42]);
 });
 
+test("Doubao Work does not adopt the consumer Doubao executable when its own client is absent", () => {
+  const values = doubaoworkExecutableCandidates({
+    ...candidateOptions,
+    readRecord: () => ({ schema: "beauticode.host-executable/v1", host: "doubaowork", path: "D:\\Doubao\\app\\Doubao.exe" }),
+  });
+  assert.deepEqual(values, ["C:\\Users\\test\\AppData\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe"]);
+  assert.ok(values.every(candidate => !/(?:^|\\)Doubao\.exe$/i.test(candidate)));
+});
+
 test("Doubao Work rejects invalid and foreign executable records without losing the default app path", () => {
   const valid = candidateOptions.readRecord();
   const invalidRecords = [null, {}, { ...valid, schema: "other" }, { ...valid, host: "doubao" },

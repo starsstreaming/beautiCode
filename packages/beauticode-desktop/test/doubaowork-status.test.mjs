@@ -12,9 +12,17 @@ test('Doubao Work status probes its own host configuration', { skip: process.pla
     const dest = path.join(temp, 'package');
     await stageDesktopAggregate(dest, { build: false });
     const runtime = path.join(dest, 'runtime', 'desktop');
+    // Exercise discovery without depending on this machine's registry.
+    await fs.writeFile(path.join(runtime, 'packages', 'beauticode-desktop', 'src', 'windows-host-install.mjs'), `
+      export function resolveRegisteredExecutable(host) {
+        return host === 'doubaowork' ? 'D:/豆包 工作/app/DoubaoWork.exe' : null;
+      }
+      export function writeVerifiedExecutableRecord() { throw new Error('status must be read-only'); }
+    `);
     await fs.writeFile(path.join(runtime, 'packages', 'adapter-desktop-cdp', 'dist', 'index.js'), `
       export async function listDesktopProcesses(spec) {
         if (spec?.kind !== 'doubaowork') throw new Error('wrong host');
+        if (spec.executableCandidates[0] !== 'D:/豆包 工作/app/DoubaoWork.exe') throw new Error('missing registration');
         return [];
       }
       export async function inspectDesktopUiHealth(spec) {
@@ -24,7 +32,7 @@ test('Doubao Work status probes its own host configuration', { skip: process.pla
       }
     `);
     await fs.writeFile(path.join(runtime, 'packages', 'adapter-doubaowork', 'dist', 'index.js'),
-      "export const DOUBAOWORK_CDP_SPEC = { kind: 'doubaowork' };\n");
+      "export const DOUBAOWORK_CDP_SPEC = { kind: 'doubaowork', executableCandidates: [] };\n");
     const result = spawnSync(process.execPath, [path.join(runtime, 'scripts', 'desktop-cdp-setup.mjs'), '--host', 'doubaowork', 'status'], {
       encoding: 'utf8', windowsHide: true, timeout: 15_000,
       env: { ...process.env, APPDATA: path.join(temp, 'roaming'), LOCALAPPDATA: path.join(temp, 'local') },
