@@ -47,6 +47,18 @@ test("native npm archive installs offline and runs without workspace modules", a
   }
   const hosts = ["dsh", "codex", "workbuddy", "cursor", "doubao", "doubaowork"];
   assert.match(cli("--help").text, /doctor/);
+  if (!linux) {
+    assert.match(cli("themes", "--help").text, /relink/);
+    const empty = path.join(root, "empty-store");
+    assert.deepEqual(JSON.parse(cli("themes", "list", "--root", empty).text).themes, []);
+    await assert.rejects(fs.stat(empty), { code: "ENOENT" });
+    for (const asset of ["index.html", "manager.css", "manager.js", "doctor.html", "doctor.css", "doctor.js"]) {
+      await fs.access(path.join(installed, "src", "manager", asset));
+    }
+    for (const module of ["theme-cli", "theme-server", "theme-archive", "theme-config", "theme-recovery"]) {
+      await import(pathToFileURL(path.join(installed, "src", module + ".mjs")));
+    }
+  }
   for (const host of hosts) {
     const result = JSON.parse(cli(host, "status").text);
     assert.equal(result.host, host);

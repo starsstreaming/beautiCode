@@ -6,6 +6,9 @@ if (!process.env.BEAUTICODE_PLAYWRIGHT_MODULE) {
 }
 process.env.BEAUTICODE_BROWSER_CHANNEL ||= 'msedge';
 const tests = [
+  'packages/beauticode-desktop/test/manager-service.browser.test.mjs',
+  'packages/beauticode-desktop/test/manager-ui.browser.test.mjs',
+  'packages/beauticode-desktop/test/doctor-ui.browser.test.mjs',
   'packages/adapter-codex/test/appearance.browser.test.js',
   'packages/adapter-codex/test/wallpaper.browser.test.js',
   'integrations/deepseek-harness/test/background-rendering.browser.test.mjs',

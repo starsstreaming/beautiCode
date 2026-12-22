@@ -165,6 +165,10 @@ export function helpText(cliName = "beauticode-desktop", platform = process.plat
     `用法：${cliName} <dsh|codex|workbuddy|cursor|doubao|doubaowork> <install|status|uninstall|health>`,
     `      ${cliName} all <install|status|health>`,
     `      ${cliName} doctor [--host <宿主>] [--json|--markdown]  只读脱敏诊断`,
+    ...(cliName === "beauticode-desktop" ? [
+      "      beauticode-desktop doctor --ui  本机只读诊断页面",
+      "      beauticode-desktop themes --help  主题管理、备份、恢复及修复",
+    ] : []),
     "",
     "宿主：dsh、codex、workbuddy、cursor、doubao、doubaowork",
     "命令：install 安装后台接线；status 检查守护；health 检查宿主、CDP 与背景入口；uninstall 卸载后台接线",
