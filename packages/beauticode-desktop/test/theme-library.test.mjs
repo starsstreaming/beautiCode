@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import test from "node:test";
+import { changeLibrary, inspectLibrary, openLibrary, relink } from "../src/theme-library.mjs";
+import { mutateLibrary } from "../src/theme-core.mjs";
+import { exportConfig, importConfig } from "../src/theme-config.mjs";
+import { serveManager } from "../src/theme-server.mjs";
+import { recoverDeleted } from "../src/theme-recovery.mjs";
+
+const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082", "hex");
+for (const host of ["workbuddy","cursor","doubao","doubaowork"]) {
+  test(host + " native state retains preferences and rejects stale or live edits", async t => {
+    const { temp, from } = await fixture(t);
+    const store = openLibrary(host, temp);
+    const original = { dim: 45, alpha: 80, muted: true, themes: [
+      { id: "one", name: "Old", type: "image", path: path.join(from, "晨光.png") },
+    ] };
+    await fs.writeFile(store.stateFile, JSON.stringify(original));
+    const { view } = await inspectLibrary(store, host);
+    const request = { ids: ["one"], revision: view.revision, action: "edit", patch: { favorite: true, name: "New" } };
+    await fs.writeFile(store.runner, "owned");
+    await assert.rejects(changeLibrary(store, host, request), /守护/);
+    await fs.unlink(store.runner);
+    const updated = await changeLibrary(store, host, request);
+    assert.equal(updated.themes[0].name, "New");
+    await assert.rejects(changeLibrary(store, host, request), /刷新/);
+    const backup = (await fs.readdir(temp)).find(name => name.startsWith("state-backup-"));
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(temp, backup))), original);
+    const selected = await changeLibrary(store, host, { ids: ["one"], revision: updated.revision, action: "apply" });
+    assert.equal(selected.themes[0].current, true);
+    const state = JSON.parse(await fs.readFile(store.stateFile));
+    assert.equal(state.muted, true);
+    assert.equal(state.alpha, 80);
+    assert.equal(state.dim, 45);
+    assert.equal(state.themes[0].favorite, true);
+  });
+}
+async function fixture(t) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "bc 测试 "));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const store = openLibrary("codex", path.join(temp, "codex"));
+  const from = path.join(temp, "原 目录");
+  const to = path.join(temp, "新 目录");
+  await fs.mkdir(from);
+  const ids = [];
+  for (const name of ["晨光", "夜雨"]) {
+    const imagePath = path.join(from, name + ".png");
+    await fs.writeFile(imagePath, png);
+    await store.commitImport({ type: "image", imagePath, source: "local", effects: { preset: "gallery" },
+      provenance: { source: "hnnulwh", sourceSkinId: "skin-abcdefgh", sourceVersion: "1" } });
+    ids.push((await store.saveCurrentTheme(name)).id);
+  }
+  const inspect = () => inspectLibrary(store, "codex");
+  const change = async data => changeLibrary(store, "codex", { revision: (await inspect()).view.revision, ids, ...data });
+  return { temp, store, ids, from, to, inspect, change };
+}
+
+test("failed second edit, stale requests and failed apply preserve previous selection", async t => {
+  const { store, change, ids, inspect } = await fixture(t);
+  const before = (await inspect()).view;
+  assert.equal(before.themes.find(x => x.current).id, ids[1]);
+  await assert.rejects(change({ action: "edit", patch: { names: ["A","invalid/path"] } }));
+  assert.deepEqual((await inspect()).view, before);
+  await change({ action: "edit", patch: { favorite: true, tags: ["雨"] } });
+  await assert.rejects(change({ action: "delete", revision: before.revision }), /刷新/);
+  const apply = store.useSavedTheme.bind(store);
+  store.useSavedTheme = async id => { await apply(id); throw new Error("ENOSPC"); };
+  const previous = await store.readActiveManifest();
+  await assert.rejects(change({ action: "apply", ids: [ids[0]] }), /ENOSPC/);
+  assert.deepEqual((await store.readActiveManifest()).background, previous.background);
+  store.useSavedTheme = apply;
+  const active = await change({ action: "apply", ids: [ids[0]] });
+  assert.equal(active.themes.find(x => x.current).id, ids[0]);
+  assert.equal((await store.loadSavedTheme(ids[0])).input.provenance.sourceSkinId, "skin-abcdefgh");
+});
+
+test("relink maps exact relative paths with media validation and an independent original", async t => {
+  const { store, ids, from, to, inspect, change } = await fixture(t);
+  await fs.rename(from, to);
+  const before = await inspect();
+  assert.ok(before.view.themes.every(theme => theme.missing));
+  const move = confirm => relink(store, "codex", { from, to, confirm });
+  assert.equal((await move(false)).changes.length, 2);
+  assert.deepEqual((await inspect()).view, before.view);
+  const second = path.join(to, "夜雨.png");
+  await fs.writeFile(second, "invalid");
+  await assert.rejects(move(true));
+  assert.deepEqual((await inspect()).view, before.view);
+  await fs.writeFile(second, png);
+  await move(true);
+  const [backup] = await fs.readdir(store.paths.snapshotsDir);
+  const manifest = JSON.parse(await fs.readFile(path.join(store.paths.snapshotsDir, backup, ids[1], "background.json")));
+  assert.equal(manifest.background.source.path, path.join(from, "夜雨.png"));
+  assert.equal((await store.loadSavedTheme(ids[1])).input.imagePath, second);
+  assert.equal((await inspect()).view.themes.some(theme => theme.current), false);
+  await change({ action: "apply", ids: [ids[1]] });
+  await change({ action: "delete" });
+  assert.deepEqual(await fs.readFile(second), png);
+  assert.equal((await store.listSavedThemes()).length, 0);
+  const snapshots = await recoverDeleted(store, {});
+  const snapshot = snapshots.find(item => item.snapshot !== backup).snapshot;
+  const plan = await recoverDeleted(store, { snapshot, ids });
+  assert.ok(plan.items.every(item => item.action === "restore"));
+  await recoverDeleted(store, { snapshot, ids, confirm: true });
+  assert.equal((await store.loadSavedTheme(ids[1])).input.imagePath, second);
+  assert.ok((await recoverDeleted(store, { snapshot, ids })).items.every(item => item.action === "keep"));
+  await assert.rejects(recoverDeleted(store, { snapshot: "../other", confirm: true }));
+});
+
+test("interruption between directory renames restores originals before initialization", async t => {
+  const { store, inspect } = await fixture(t);
+  const { root, savedDir, snapshotsDir } = store.paths;
+  const before = (await inspect()).view;
+  const id = "library-" + randomUUID();
+  await fs.mkdir(path.join(root, ".library-pending", id, "next"), { recursive: true });
+  await fs.rename(savedDir, path.join(snapshotsDir, id));
+  await openLibrary("codex", root).init();
+  assert.deepEqual((await inspect()).view, before);
+  await assert.rejects(mutateLibrary(store, async dir => {
+    await fs.writeFile(path.join(dir, before.themes[0].id, "theme.json"), "{");
+  }));
+  assert.deepEqual((await inspect()).view, before);
+});
+
+test("configuration archive contains no source paths and only replaces matching settings", async t => {
+  const { store, temp, ids, change, inspect } = await fixture(t);
+  const dir = path.join(temp, "settings");
+  await exportConfig(await inspect(), dir, ids);
+  assert.ok(!(await fs.readFile(path.join(dir, "config.json"), "utf8")).includes("目录"));
+  await change({ action: "edit", patch: { favorite: true } });
+  assert.equal((await importConfig(store, dir, ids, false)).preview, true);
+  assert.ok((await inspect()).view.themes.every(t => t.favorite));
+  await importConfig(store, dir, ids, true);
+  assert.ok((await inspect()).view.themes.every(t => !t.favorite));
+});
+
+test("loopback enforces host, private path, origin, read-only mode and byte ranges", async t => {
+  const { store, ids } = await fixture(t);
+  for (const readOnly of [true, false]) {
+    const { server, url } = await serveManager(store, "codex", { readOnly });
+    t.after(() => server.close());
+    const { origin } = new URL(url);
+    const request = (route, options) => fetch(new URL(route, url), options);
+    assert.equal((await fetch(origin)).status, 403);
+    const view = await (await request("./library")).json();
+    assert.doesNotMatch(JSON.stringify(view), /目录|sourceSkinId/);
+    const args = { method: "POST", headers: { "Content-Type": "application/json", origin },
+      body: JSON.stringify({ ids, revision: view.revision, action: "edit", patch: { favorite: true } }) };
+    assert.equal((await request("./change", { ...args, headers: { ...args.headers, origin: "https://example.org" } })).status, 403);
+    assert.equal((await request("./change", args)).status, readOnly ? 405 : 200);
+    const response = await request(view.themes[0].preview, { headers: { Range: "bytes=-8" } });
+    assert.equal(response.status, readOnly ? 403 : 206);
+    if (!readOnly) assert.deepEqual(Buffer.from(await response.arrayBuffer()), png.subarray(-8));
+  }
+});

@@ -1,0 +1,258 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { changeState, desktopState, inspectState } from "./theme-state.mjs";
+import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import {
+  BackgroundStore, assertSafeBasename, bundledGalleryThemeSpec, hostDataRoot, isManifest,
+  isPathInsideRoot, mutateLibrary, normalizeVideoPositionSec, validateImageFile, validateVideoFile,
+  resolveBackgroundImagePath, resolveBackgroundVideoPath, BUNDLED_GALLERY_THEME_ID,
+} from "./theme-core.mjs";
+
+export function openLibrary(host, root) {
+  if (!["codex", "dsh"].includes(host)) return desktopState(host, root);
+  const dsh = process.env.BEAUTICODE_DATA_ROOT || (!process.env.LOCALAPPDATA ? path.join(os.homedir(), ".beauticode") : undefined);
+  const gallery = fileURLToPath(new URL("../runtime/workbuddy/assets/themes/internal-beyond/bg-canvas-4k.webp", import.meta.url));
+  return new BackgroundStore({
+    root: root || hostDataRoot(host, host === "dsh" ? dsh : undefined),
+    bundledThemes: root ? [] : [bundledGalleryThemeSpec(gallery)],
+  });
+}
+
+async function stat(file) {
+  return fs.lstat(file).catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+}
+
+async function directory(dir) {
+  const info = await stat(dir);
+  if (info && !info.isDirectory()) throw new Error("目录无效或为链接。");
+  return !!info;
+}
+
+async function json(file) {
+  const info = await stat(file);
+  if (!info?.isFile() || info.size > 256 * 1024) throw new Error("主题配置缺失、过大或为链接。");
+  return JSON.parse(await fs.readFile(file, "utf8"));
+}
+
+async function writeJson(file, value) {
+  const tmp = file + "." + randomUUID() + ".tmp";
+  try {
+    await fs.writeFile(tmp, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600, flush: true });
+    await fs.rename(tmp, file);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+}
+
+export function checkMedia(type, file, mode = "fast") {
+  if (typeof file !== "string" || !path.isAbsolute(file) || /^[\\/]{2}/.test(file)) throw new Error("仅支持本地媒体。");
+  return type === "video" ? validateVideoFile(file, { mode }) : validateImageFile(file, { mode });
+}
+
+async function readTheme(dir, id) {
+  assertSafeBasename(id, "theme id");
+  if (!await directory(dir)) throw new Error("主题已移除。");
+  const manifest = await json(path.join(dir, "background.json"));
+  if (!isManifest(manifest) || !manifest.background) throw new Error("主题配置无效。");
+  const bg = manifest.background;
+  for (const name of [bg.image, bg.video]) if (name != null) assertSafeBasename(name, "media");
+  const meta = await json(path.join(dir, "theme.json"));
+  if (typeof meta?.name !== "string") throw new Error("主题名称无效。");
+  const file = bg.type === "video" ? resolveBackgroundVideoPath(dir, bg) : resolveBackgroundImagePath(dir, bg);
+  return { id, meta, manifest, file, dir };
+}
+
+// UI responses include neither filenames nor the contents of arbitrary metadata.
+export async function inspectLibrary(store, host) {
+  if (store.stateFile) return inspectState(store, host, checkMedia);
+  const { root, activeDir, savedDir } = store.paths;
+  const rows = [];
+  const themes = [];
+  const version = createHash("sha256");
+  let active;
+  if (await directory(root)) {
+    if (await stat(path.join(root, ".library-pending"))) throw new Error("主题库需要恢复，请重新运行管理命令。");
+    if (await directory(activeDir) && await stat(path.join(activeDir, "background.json"))) {
+      active = await json(path.join(activeDir, "background.json"));
+      if (!isManifest(active)) throw new Error("当前背景配置无效。");
+      version.update(JSON.stringify(active));
+    }
+    if (await directory(savedDir)) {
+      const ids = await fs.readdir(savedDir);
+      if (ids.length > 512) throw new Error("主题数量超过读取限制。");
+      for (const id of ids.sort()) {
+        if (id === BUNDLED_GALLERY_THEME_ID) continue;
+        rows.push(await readTheme(path.join(savedDir, id), id));
+      }
+    }
+  }
+  for (const spec of store.bundledThemes) {
+    if (await stat(spec.imagePath)) rows.unshift({ id: spec.id, builtin: true, file: spec.imagePath,
+      meta: { name: spec.name }, manifest: { background: { type: "image", effects: spec.effects } } });
+  }
+  const saved = rows.filter(row => active?.background && row.meta.activeUpdatedAt === active.updatedAt &&
+    row.meta.savedGeneration === active.generation).sort((a,b) => String(b.meta.savedAt).localeCompare(String(a.meta.savedAt)));
+  const current = saved[0]?.id ?? active?.savedThemeId;
+  for (const [index, row] of rows.entries()) {
+    const { id, meta, manifest, file, builtin } = row;
+    const bg = manifest.background;
+    let missing = false;
+    let bytes = 0;
+    try {
+      const media = await checkMedia(bg.type, file);
+      version.update(JSON.stringify([media.size, media.mtimeMs, media.ctimeMs]));
+      if (!builtin && bg.source?.kind !== "local") bytes += media.size;
+      if (bg.type === "video") bytes += (await checkMedia("image", resolveBackgroundImagePath(row.dir, bg))).size;
+    } catch {
+      missing = true;
+    }
+    version.update(JSON.stringify([id, meta, manifest, missing]));
+    const matches = current === id && active?.background?.type === bg.type &&
+      (bg.source?.kind !== "local" || active.background.source?.path === bg.source.path);
+    themes.push({ id, name: meta.name, type: bg.type, builtin: !!builtin, current: matches,
+      favorite: meta.favorite === true, tags: Array.isArray(meta.tags) ? meta.tags.filter(tag => typeof tag === "string") : [],
+      savedAt: meta.savedAt || "", lastUsedAt: current === id ? active.updatedAt : meta.lastUsedAt || "",
+      videoPositionSec: meta.videoPositionSec == null ? null : normalizeVideoPositionSec(meta.videoPositionSec),
+      effects: !!bg.effects, local: bg.source?.kind === "local", bytes, missing, preview: missing ? null : "./preview/" + index });
+  }
+  const revision = version.digest("hex");
+  for (const theme of themes) if (theme.preview) theme.preview += "?v=" + revision;
+  return { rows, view: { host, revision, themes } };
+}
+
+function edit(meta, patch) {
+  if (!patch || !Object.keys(patch).length || Object.keys(patch).some(key => !["name","favorite","tags"].includes(key))) {
+    throw new Error("未知的主题属性。");
+  }
+  if ("name" in patch) {
+    if (typeof patch.name !== "string" || !patch.name.trim() || patch.name.trim().length > 80 ||
+        /[<>:"/\\|?*\x00-\x1f]/.test(patch.name)) throw new Error("名称须为 1–80 个字符且不含路径符号。");
+    meta.name = patch.name.trim();
+  }
+  if ("favorite" in patch) {
+    if (typeof patch.favorite !== "boolean") throw new Error("收藏状态无效。");
+    meta.favorite = patch.favorite;
+  }
+  if ("tags" in patch) {
+    if (!Array.isArray(patch.tags) || patch.tags.length > 12 || patch.tags.some(tag =>
+      typeof tag !== "string" || !tag.trim() || tag.length > 24 || /[\x00-\x1f\x7f/\\]/.test(tag))) throw new Error("最多 12 个标签，每个 1–24 字符。");
+    meta.tags = [...new Set(patch.tags.map(tag => tag.trim()))];
+  }
+}
+
+function select(rows, ids) {
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length || ids.length > rows.length) throw new Error("请选择有效的主题。");
+  return ids.map(id => {
+    const row = rows.find(item => item.id === id);
+    if (!row) throw new Error("未找到选中的主题。");
+    return row;
+  });
+}
+
+export async function changeLibrary(store, host, request, remember = result => result.view) {
+  if (store.stateFile) return changeState(store, host, checkMedia, async ({ rows, view, state }) => {
+    const { revision, action, ids, patch } = request;
+    if (revision !== view.revision) throw new Error("主题库已更新，请刷新后重试。");
+    const chosen = select(rows, ids);
+    if (chosen.some(row => row.builtin)) throw new Error("请在原客户端管理动态项目。");
+    if (action === "apply" && chosen.length === 1) {
+      const [row] = chosen;
+      await checkMedia(row.meta.type, row.file, "full");
+      Object.assign(state, { activeThemeId: row.id, wallpaper: row.file, cleared: false });
+      row.meta.lastUsedAt = new Date().toISOString();
+    } else if (action === "edit") {
+      chosen.forEach((row, i) => edit(row.meta, patch?.names ? { name: patch.names[i] } : patch));
+    } else if (action === "delete") {
+      state.themes = state.themes.filter(item => !ids.includes(item.id));
+      if (ids.includes(state.activeThemeId)) state.activeThemeId = null;
+    } else throw new Error("不支持此操作。");
+  }, remember);
+  return store.withExclusiveMutation(async () => {
+    await store.init();
+    const { view, rows } = await inspectLibrary(store, host);
+    const { revision, action, ids, patch } = request;
+    if (revision !== view.revision) throw new Error("主题库已更新，请刷新后重试。");
+    const chosen = select(rows, ids);
+    if (action === "apply" && chosen.length === 1) {
+      const [row] = chosen;
+      if (view.themes.find(item => item.id === row.id)?.missing) throw new Error("请先修复媒体。");
+      const before = await store.snapshot();
+      let retain = false;
+      try {
+        const { manifest } = await store.useSavedTheme(row.id);
+        if (!row.builtin) await writeJson(path.join(row.dir, "theme.json"), { ...row.meta, lastUsedAt: manifest.updatedAt });
+      } catch (error) {
+        retain = true;
+        const now = await store.readActiveManifest();
+        if (now.generation !== before.manifest.generation) await store.restoreSnapshot(before);
+        retain = false;
+        throw error;
+      } finally {
+        if (!retain) await store.clearSnapshot(before);
+      }
+    } else {
+      if (!["delete","edit"].includes(action) || chosen.some(row => row.builtin)) throw new Error("不支持此操作。");
+      if (action === "edit" && chosen.length > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
+      await mutateLibrary(store, async staged => {
+        for (const [index, row] of chosen.entries()) {
+          const dir = path.join(staged, row.id);
+          if (action === "delete") await fs.rm(dir, { recursive: true });
+          else {
+            if (patch?.names && (!Array.isArray(patch.names) || patch.names.length !== chosen.length)) throw new Error("名称列表不完整。");
+            edit(row.meta, patch?.names ? { name: patch.names[index] } : patch);
+            await writeJson(path.join(dir, "theme.json"), row.meta);
+          }
+        }
+      });
+    }
+    return remember(await inspectLibrary(store, host));
+  });
+}
+
+export async function relink(store, host, { ids, file, from, to, confirm }) {
+  async function run(inspection) {
+    const { rows, view, state } = inspection || await inspectLibrary(store, host);
+    if (file ? from || to || ids?.length !== 1 : !from || !to) throw new Error("请指定单个文件或一对根目录。");
+    const changes = [];
+    for (const row of ids ? select(rows, ids) : rows) {
+      const bg = row.manifest.background;
+      if (bg.source?.kind !== "local" || !view.themes.find(item => item.id === row.id).missing) {
+        if (ids) throw new Error("只重新关联失效的本地引用。");
+        continue;
+      }
+      if (!file && !isPathInsideRoot(from, row.file)) continue;
+      const target = file ? path.resolve(file) : path.resolve(to, path.relative(from, row.file));
+      if (!file && !isPathInsideRoot(to, target)) throw new Error("映射超出目标根目录。");
+      const media = await checkMedia(bg.type, target, "full");
+      changes.push({ id: row.id, old: row.file, target, identity: media.identity,
+        reapplyRequired: view.themes.find(item => item.id === row.id).current });
+    }
+    if (!changes.length) throw new Error("没有匹配的失效媒体。");
+    if (confirm && state) {
+      for (const item of changes) {
+        const entry = state.themes.find(t => t.id === item.id);
+        if ((await checkMedia(entry.type, item.target, "full")).identity !== item.identity) throw new Error("媒体已变化。");
+        entry.path = item.target;
+        if (state.activeThemeId === item.id && state.wallpaper === item.old) state.wallpaper = item.target;
+        item.reapplyRequired = false;
+      }
+    } else if (confirm) await mutateLibrary(store, async staged => {
+      for (const item of changes) {
+        const dir = path.join(staged, item.id);
+        const { manifest } = await readTheme(dir, item.id);
+        const bg = manifest.background;
+        if ((await checkMedia(bg.type, item.target, "full")).identity !== item.identity) throw new Error("媒体在操作期间发生了变化。");
+        bg.source.path = item.target;
+        await writeJson(path.join(dir, "background.json"), manifest);
+      }
+    });
+    return { confirmed: !!confirm, changes };
+  }
+  if (!confirm) return run();
+  return store.stateFile ? changeState(store, host, checkMedia, run) : store.withExclusiveMutation(run);
+}
