@@ -38,7 +38,9 @@ test("staging produces one self-contained runtime for all six hosts", async () =
     await stageDesktopAggregate(dest, { build: false });
     const pkg = JSON.parse(await fs.readFile(path.join(dest, "package.json"), "utf8"));
     assert.equal(pkg.name, "beauticode-desktop");
-    assert.equal(pkg.version, "0.1.0-test.12");
+    const source = JSON.parse(await fs.readFile(path.join(here, "../package.json"), "utf8"));
+    assert.equal(pkg.version, source.version);
+    assert.equal(pkg.scripts.test, undefined);
     assert.equal(pkg.private, false);
     assert.deepEqual(pkg.os, ["win32"]);
     assert.equal(pkg.bin["beauticode-desktop"], "./bin/beauticode-desktop.mjs");

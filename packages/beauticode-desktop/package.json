@@ -1,8 +1,8 @@
 {
   "name": "beauticode-desktop",
-  "version": "0.1.0-test.12",
+  "version": "1.0.2-rc.0",
   "private": false,
-  "description": "beautiCode desktop host aggregate for DSH, Codex, WorkBuddy, Cursor, and Doubao.",
+  "description": "beautiCode desktop backgrounds and diagnostics for DSH, Codex, WorkBuddy, Cursor, Doubao and Doubao Work.",
   "type": "module",
   "bin": {
     "beauticode-desktop": "./bin/beauticode-desktop.mjs"

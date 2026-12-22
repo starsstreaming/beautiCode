@@ -44,8 +44,10 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run typecheck
-      - run: npm test
       - run: npm run build
+      - run: npm test
+      - name: Verify offline installation and Doctor in the native npm package
+        run: node --test scripts/test-packed-desktop.mjs
       - name: Parse JavaScript entry points
         run: |
           node --check apps/tray/session-host.mjs

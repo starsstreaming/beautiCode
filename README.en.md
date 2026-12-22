@@ -45,6 +45,7 @@ Imported content can be saved as named themes and switched at any time; video th
 | **WorkBuddy** | Official CDP switch + background injection daemon | Windows / macOS | ✅ Supported |
 | **Cursor** | Desktop CDP daemon | Windows | ✅ Supported (baseline 3.18.9) |
 | **Doubao** | Desktop CDP daemon | Windows | ✅ Supported (baseline 2.29.12) |
+| **[Doubao Work](docs/host-adapter-doubaowork.md)** | Independent `doubaowork` adapter, attach only | Windows | In source and the test package. Missing from stable 1.0.1 |
 
 beautiCode does not modify any client's installation files or publish patches on behalf of vendors—DSH uses the official plugin interface, while desktop clients use injection through a local debugging port on `127.0.0.1`. It can be cleanly uninstalled at any time.
 
@@ -112,10 +113,13 @@ After installing the plugin, open DSH **Settings**. A **Background** entry appea
 ```sh
 beauticode-desktop all status
 beauticode-desktop all health
-beauticode-desktop <dsh|codex|workbuddy|cursor|doubao> <install|status|uninstall|health>
+beauticode-desktop <dsh|codex|workbuddy|cursor|doubao|doubaowork> <install|status|uninstall|health>
+beauticode-desktop doctor --host workbuddy
+beauticode-desktop doctor --json
+beauticode-desktop doctor --markdown > doctor.md
 ```
 
-`status` / `health` are read-only; `install` skips clients that are not installed. To uninstall an individual integration, use its host command, for example `beauticode-desktop cursor uninstall`.
+Check `--help` first. Stable 1.0.1 does not include Doctor. [Doctor](packages/beauticode-desktop/README.md#doctor), `status` and `health` are read-only. `all install` skips missing clients. To remove one integration, run its host command, for example `beauticode-desktop cursor uninstall`.
 
 ## Security boundaries
 

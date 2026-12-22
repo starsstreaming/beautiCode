@@ -45,6 +45,7 @@ beautiCode 是一个本地动态皮肤工具：把图片、视频或带氛围特
 | **WorkBuddy** | 官方 CDP 开关 + 守护注入 | Windows / macOS | ✅ 支持 |
 | **Cursor** | 桌面 CDP 守护 | Windows | ✅ 支持（基线 3.18.9） |
 | **豆包** | 桌面 CDP 守护 | Windows | ✅ 支持（基线 2.29.12） |
+| **[豆包工作](docs/host-adapter-doubaowork.md)** | 独立的 `doubaowork` 适配，只接入已开启 CDP 的窗口 | Windows | 源码和测试包支持，稳定版 1.0.1 未包含 |
 
 beautiCode 不会修改任何客户端的安装文件，也不替厂商发布补丁——DSH 走官方插件接口，桌面客户端走 `127.0.0.1` 本机调试端口注入，可随时干净卸载。
 
@@ -112,10 +113,14 @@ dsh web
 ```sh
 beauticode-desktop all status
 beauticode-desktop all health
-beauticode-desktop <dsh|codex|workbuddy|cursor|doubao> <install|status|uninstall|health>
+beauticode-desktop <dsh|codex|workbuddy|cursor|doubao|doubaowork> <install|status|uninstall|health>
+beauticode-desktop doctor --host workbuddy
+beauticode-desktop doctor --json
+beauticode-desktop doctor --markdown > doctor.md
 ```
 
-`status` / `health` 为只读；`install` 会跳过未安装的客户端；单独卸载用宿主命令，例如 `beauticode-desktop cursor uninstall`。
+先用 `--help` 确认当前包包含 Doctor。稳定版 1.0.1 不提供此命令。新版的 [Doctor 排障指南](docs/doctor.md) 说明了诊断码、脱敏和退出码。
+`status`、`health` 和 `doctor` 均为只读。`all install` 会跳过未安装的客户端。单独卸载可用 `beauticode-desktop cursor uninstall`。
 
 ## 安全边界
 

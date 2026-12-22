@@ -172,10 +172,10 @@ export async function stageDesktopAggregate(destRoot = defaultStageDir(), opts =
   if (linux) {
     manifest.os = ["linux"];
     manifest.cpu = ["x64"];
-    delete manifest.scripts?.test;
   } else {
     manifest.os = ["win32"];
   }
+  delete manifest.scripts?.test;
   await fsp.writeFile(path.join(destRoot, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   for (const name of ["README.md", "LICENSE"]) {
     const source = name === "LICENSE" ? path.join(repoRoot, name) : path.join(packageRoot, name);
@@ -213,7 +213,8 @@ async function main() {
     return;
   }
   const dest = await stageDesktopAggregate();
-  process.stdout.write(`Staged beauticode-desktop@0.1.0-test.12 at ${dest}\n`);
+  const { version } = JSON.parse(await fsp.readFile(path.join(dest, "package.json"), "utf8"));
+  process.stdout.write(`Staged beauticode-desktop@${version} at ${dest}\n`);
 }
 
 const launchedDirectly =

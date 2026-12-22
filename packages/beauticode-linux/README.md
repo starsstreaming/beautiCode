@@ -25,6 +25,8 @@ npm install -g beauticode-linux --foreground-scripts
 beauticode-linux all install        # guardians + "(背景)" launcher entries for all clients
 beauticode-linux codex install      # or one client: codex | cursor | workbuddy
 beauticode-linux all status
+beauticode-linux doctor --host cursor --json
+beauticode-linux doctor --markdown > doctor.md
 beauticode-linux cursor health      # CDP, host page and 背景 entry check
 beauticode-linux codex uninstall    # per client; removes only beautiCode-owned files
 ```

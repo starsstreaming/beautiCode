@@ -20,7 +20,11 @@ try {
     process.stdout.write(`${helpText("beauticode-linux", "linux")}\n`);
     process.exit(0);
   }
-  if (command.kind === "all") {
+  if (command.kind === "doctor") {
+    const report = await cli.runDoctor(command.host);
+    process.stdout.write(cli.formatDoctor(report, command.format) + "\n");
+    process.exitCode = cli.doctorExitCode(report);
+  } else if (command.kind === "all") {
     const result = command.command === "status" ? getAllStatus()
       : command.command === "health" ? await runAllHealth()
         : runAllInstall();
