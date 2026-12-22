@@ -185,6 +185,8 @@ browserTest('WorkBuddy restores legacy theme sources with the saved wallpaper af
       { id: 'wb-local', name: 'Local wallpaper', path: path.join(dir, 'skin.png'), type: 'image' },
       {
         id: 'wb-catalog', name: 'Catalog wallpaper', path: wallpaper, type: 'image',
+        favorite: true, tags: ['夜景', '工作'], savedAt: '2026-02-01T00:00:00Z',
+        lastUsedAt: '2026-02-02T09:30:00Z',
         provenance: {
           source: 'hnnulwh', sourceSkinId: 'skin-abcdefgh',
           sourceVersion: 'version:2', onlineAvailable: false,
