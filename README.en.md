@@ -69,6 +69,82 @@ Pick a file with the system's native file picker and give it a name (1–80 char
 
 Save the current background as a theme, switch themes at any time, or delete them. Video playback positions are saved per theme, so switching back resumes where you left off.
 
+### Theme Manager 2.0 (candidate)
+
+Only the `beauticode-desktop` desktop aggregate package includes the new `themes` and `doctor --ui` CLI commands. `beauticode-linux`, standalone `beauticode-dsh`, and stable `1.0.1` do not include them.
+
+#### Build and try locally offline (Windows PowerShell)
+
+Requires Node.js 22 or 24. Run these commands from the repository root. Building from source requires devDependencies from `package-lock.json` (such as `typescript` and `@types/node` from the npm registry), so an offline machine with an empty cache cannot run `npm ci` directly. Keep online build-cache preparation separate from offline packing and offline tarball installation. These steps avoid global installation, do not install `latest` from npm, and modify no desktop wiring, guardians, or live host data.
+
+**Step 1 — Build prerequisite (run once while online): prepare the npm build cache**
+
+Create a brand-new npm cache directory and populate it with the lockfile dependencies (without running lifecycle scripts). For an air-gapped build machine, copy the repository together with `$npmCache`.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$npmCache = Join-Path $env:TEMP ("beauticode-npm-cache-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $npmCache | Out-Null
+npm ci --ignore-scripts --cache $npmCache
+if ($LASTEXITCODE -ne 0) { throw "npm ci cache preparation failed (exit $LASTEXITCODE)" }
+```
+
+**Step 2 — Offline build and pack (uses the prepared `$npmCache`, no network required)**
+
+In a new shell or on the offline machine, set `$npmCache` to the directory prepared in step 1 first. Start from a separate clean checkout; this step refuses an existing `.\artifacts\desktop-aggregate` staging directory instead of removing it, and every native command checks `$LASTEXITCODE` immediately so a build failure stops before packing stale artifacts.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if (-not $npmCache -or -not (Test-Path -LiteralPath $npmCache -PathType Container)) {
+  throw 'Set $npmCache to the pre-populated npm cache directory from step 1 first.'
+}
+npm ci --offline --ignore-scripts --cache $npmCache
+if ($LASTEXITCODE -ne 0) { throw "Offline npm ci failed (exit $LASTEXITCODE)" }
+if (Test-Path -LiteralPath .\artifacts\desktop-aggregate) {
+  throw 'Use a clean, separate checkout with no existing artifacts/desktop-aggregate directory.'
+}
+npm run desktop:pack
+if ($LASTEXITCODE -ne 0) { throw "desktop:pack failed (exit $LASTEXITCODE)" }
+$packDir = Join-Path $env:TEMP ("beauticode-pack-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $packDir | Out-Null
+npm pack .\artifacts\desktop-aggregate --ignore-scripts --pack-destination $packDir
+if ($LASTEXITCODE -ne 0) { throw "npm pack failed (exit $LASTEXITCODE)" }
+$tarballs = @(Get-ChildItem -LiteralPath $packDir -Filter "beauticode-desktop-*.tgz")
+if ($tarballs.Count -ne 1) { throw "Expected 1 tarball in $packDir, found $($tarballs.Count)" }
+$tarball = $tarballs[0].FullName
+```
+
+**Step 3 — Offline tarball install and verification (independent of the build cache, no network required)**
+
+The packed `beauticode-desktop-*.tgz` has no external runtime dependencies. Given `$tarball` (or if you already have a verified tarball, set `$tarball` and run only this step), install into a brand-new prefix with its own empty cache and isolated `--root` store.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if (-not $tarball -or -not (Test-Path -LiteralPath $tarball -PathType Leaf)) {
+  throw 'Set $tarball to the packed beauticode-desktop-*.tgz file first.'
+}
+$demoDir = Join-Path $env:TEMP ("beauticode-demo-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $demoDir | Out-Null
+$prefix = Join-Path $demoDir "prefix"
+$store = Join-Path $demoDir "store"
+$installCache = Join-Path $demoDir "install-cache"
+New-Item -ItemType Directory -Path $prefix, $store, $installCache | Out-Null
+New-Item -ItemType File -Path (Join-Path $prefix "package.json") -Value '{"private":true}' | Out-Null
+npm install --prefix $prefix --offline --ignore-scripts --no-audit --no-fund --cache $installCache $tarball
+if ($LASTEXITCODE -ne 0) { throw "Offline tarball install failed (exit $LASTEXITCODE)" }
+$cli = Join-Path $prefix "node_modules\.bin\beauticode-desktop.cmd"
+& $cli themes --help
+if ($LASTEXITCODE -ne 0) { throw "themes --help failed (exit $LASTEXITCODE)" }
+& $cli themes list --root $store
+if ($LASTEXITCODE -ne 0) { throw "themes list failed (exit $LASTEXITCODE)" }
+```
+
+For tests, use a separate isolated `--root <local-absolute-path>` directory. When managing a live store with your local verified executable, run `<cli> themes manage --host codex` and open the private loopback URL in your browser to search, favorite, tag, batch-edit, and preview saved themes. Run `<cli> doctor --ui` to open the read-only dashboard. Adding `--host <host>` changes only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed.
+
+There is no general `stop` command. Before editing live data, close the target client, do not manually delete PID files, and do not manually kill processes. `dsh` uses a plugin and has no guardian. Only the five hosts that support guardian startup wiring (`codex`, `workbuddy`, `cursor`, `doubao`, `doubaowork`) stop their managed guardian via `<host> uninstall`, which also removes startup wiring, that host's background Start Menu shortcut, and WorkBuddy's managed port environment variable while preserving saved themes and state. **Important for WorkBuddy on Windows**: do not assume `workbuddy uninstall` succeeding (or `wb-runner.pid` being absent) proves the guardian has stopped. `scripts/wb-setup.mjs` treats process-query failures as an empty list, ignores the `taskkill` exit code, and still removes `wb-runner.pid` while reporting completion, whereas the theme manager only checks whether `wb-runner.pid` exists. Before editing live WorkBuddy data, verify via the system process list (inspecting full command lines) that no `wb-cdp-runner.mjs --watchdog` process is running; do not edit live data if one is still active. Restore afterward by running `<host> install` with the same local verified executable and checking `<host> status` (Start Menu shortcuts are recreated by `all install`). Keep a verified [offline backup](ROLLBACK.md) separate from theme exports. Program rollback and data recovery are handled separately and never overwrite existing directories in place.
+
+For Codex and DSH, persistent `snapshots/library-*` backups are created only by saved-library mutations (`edit`, `delete`, confirmed `relink`, confirmed `import`, confirmed `copy`, and confirmed `recover`). `apply` uses only a temporary `snapshots/snap-*` active backup that is removed on success and does not promise undo. Native `state.json` hosts save separate `state-backup-*.json` files. Export includes configuration only unless you pass `--media`. Portable archives work between Codex and DSH. See [compatibility and recovery](docs/theme-manager.md) for the limits on other native stores.
+
 ## Installation
 
 ### Copy this request to your agent (easiest)

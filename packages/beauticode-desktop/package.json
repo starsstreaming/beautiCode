@@ -1,6 +1,6 @@
 {
   "name": "beauticode-desktop",
-  "version": "1.0.2-rc.0",
+  "version": "1.1.0-rc.0",
   "private": false,
   "description": "beautiCode desktop backgrounds and diagnostics for DSH, Codex, WorkBuddy, Cursor, Doubao and Doubao Work.",
   "type": "module",

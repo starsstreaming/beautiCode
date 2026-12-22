@@ -69,6 +69,82 @@ beautiCode 不会修改任何客户端的安装文件，也不替厂商发布补
 
 保存当前背景为主题、随时切换、删除；视频主题按主题记录播放进度，切回来时接着上次的位置播。
 
+### 主题管理器 2.0（候选版）
+
+仅桌面聚合包 `beauticode-desktop` 提供新的 `themes` 与 `doctor --ui` 命令。`beauticode-linux`、独立 `beauticode-dsh` 和稳定版 `1.0.1` 均不包含这两个入口。
+
+#### 从本仓库离线构建并试用（Windows PowerShell）
+
+需要 Node.js 22 或 24，以下命令均在仓库根目录执行。源码构建依赖 `package-lock.json` 中的开发依赖（如 `typescript`、`@types/node`，来自 npm registry），空缓存的断网机器无法直接运行 `npm ci`，因此需将「联网准备构建缓存」与「离线构建打包」以及「离线安装 tarball」分开执行。整个流程不会全局安装，不会从 npm 拉取 `latest`，也不会改动任何桌面启动接线、守护进程或现有宿主数据。
+
+**步骤 1 — 构建前提（联网执行一次）：准备构建依赖缓存**
+
+新建独立的 npm 缓存目录并预填充锁文件依赖（不运行生命周期脚本）。若要在断网机器上构建，请将仓库与 `$npmCache` 目录一并拷贝过去。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$npmCache = Join-Path $env:TEMP ("beauticode-npm-cache-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $npmCache | Out-Null
+npm ci --ignore-scripts --cache $npmCache
+if ($LASTEXITCODE -ne 0) { throw "npm ci cache preparation failed (exit $LASTEXITCODE)" }
+```
+
+**步骤 2 — 离线构建并打包（使用已准备的 `$npmCache`，无需联网）**
+
+在新会话或断网机器上，先将 `$npmCache` 设为步骤 1 准备好的缓存目录。请从独立的干净检出目录开始，若已存在 `.\artifacts\desktop-aggregate` 暂存目录则直接报错拒绝而非删除，并在每个原生命令后立即检查 `$LASTEXITCODE`，任一步失败即终止，避免误打包旧产物。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if (-not $npmCache -or -not (Test-Path -LiteralPath $npmCache -PathType Container)) {
+  throw 'Set $npmCache to the pre-populated npm cache directory from step 1 first.'
+}
+npm ci --offline --ignore-scripts --cache $npmCache
+if ($LASTEXITCODE -ne 0) { throw "Offline npm ci failed (exit $LASTEXITCODE)" }
+if (Test-Path -LiteralPath .\artifacts\desktop-aggregate) {
+  throw 'Use a clean, separate checkout with no existing artifacts/desktop-aggregate directory.'
+}
+npm run desktop:pack
+if ($LASTEXITCODE -ne 0) { throw "desktop:pack failed (exit $LASTEXITCODE)" }
+$packDir = Join-Path $env:TEMP ("beauticode-pack-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $packDir | Out-Null
+npm pack .\artifacts\desktop-aggregate --ignore-scripts --pack-destination $packDir
+if ($LASTEXITCODE -ne 0) { throw "npm pack failed (exit $LASTEXITCODE)" }
+$tarballs = @(Get-ChildItem -LiteralPath $packDir -Filter "beauticode-desktop-*.tgz")
+if ($tarballs.Count -ne 1) { throw "Expected 1 tarball in $packDir, found $($tarballs.Count)" }
+$tarball = $tarballs[0].FullName
+```
+
+**步骤 3 — 离线安装 tarball 并验证（独立于构建缓存，无需联网）**
+
+打包生成的 `beauticode-desktop-*.tgz` 不包含外部运行时依赖。只需提供 `$tarball`（若已直接获得验证过的 tarball，可直接设好 `$tarball` 后运行本步），即可在全新的隔离前缀、独立空缓存与独立 `--root` 目录中离线安装并试跑。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if (-not $tarball -or -not (Test-Path -LiteralPath $tarball -PathType Leaf)) {
+  throw 'Set $tarball to the packed beauticode-desktop-*.tgz file first.'
+}
+$demoDir = Join-Path $env:TEMP ("beauticode-demo-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $demoDir | Out-Null
+$prefix = Join-Path $demoDir "prefix"
+$store = Join-Path $demoDir "store"
+$installCache = Join-Path $demoDir "install-cache"
+New-Item -ItemType Directory -Path $prefix, $store, $installCache | Out-Null
+New-Item -ItemType File -Path (Join-Path $prefix "package.json") -Value '{"private":true}' | Out-Null
+npm install --prefix $prefix --offline --ignore-scripts --no-audit --no-fund --cache $installCache $tarball
+if ($LASTEXITCODE -ne 0) { throw "Offline tarball install failed (exit $LASTEXITCODE)" }
+$cli = Join-Path $prefix "node_modules\.bin\beauticode-desktop.cmd"
+& $cli themes --help
+if ($LASTEXITCODE -ne 0) { throw "themes --help failed (exit $LASTEXITCODE)" }
+& $cli themes list --root $store
+if ($LASTEXITCODE -ne 0) { throw "themes list failed (exit $LASTEXITCODE)" }
+```
+
+在隔离目录验证时，请优先传入独立的 `--root <本机绝对目录>`。确认需要操作实机主题库时，运行 `<本地可执行文件> themes manage --host codex` 并在浏览器中打开终端打印的本机私有地址，可搜索、收藏、管理标签、批量编辑和预览主题。运行 `<本地可执行文件> doctor --ui` 可打开只读诊断页。追加 `--host <宿主>` 只切换下方展示的主题库（默认 `codex`），上方诊断区仍会检查全部六个宿主。
+
+`beauticode-desktop` 没有通用的 `stop` 命令。编辑实机数据前，先退出目标客户端，不要手动删除 PID 文件，也不要手动终止进程。`dsh` 仅使用插件且没有守护进程。仅支持守护启动接线的五个宿主（`codex`、`workbuddy`、`cursor`、`doubao`、`doubaowork`）可通过 `<host> uninstall` 停止受管守护，但该操作同时会移除启动接线、对应背景版开始菜单快捷方式以及 WorkBuddy 的受管端口环境变量，同时保留已保存主题与状态。特别注意：在 Windows 上，`workbuddy uninstall` 成功或 `wb-runner.pid` 不存在**不能**证明 WorkBuddy 守护已停止（`scripts/wb-setup.mjs` 会将进程查询失败当作空列表并忽略 `taskkill` 退出码，随后仍删除 `wb-runner.pid` 并报告完成，而主题管理器仅检测该 PID 文件是否存在）。编辑 WorkBuddy 实机数据前，必须通过系统进程列表（查看完整命令行）确认已没有任何 `wb-cdp-runner.mjs --watchdog` 进程在运行；若该进程仍在运行，请勿编辑实机数据。编辑完成后，请使用同一个本地已验证可执行文件运行 `<host> install` 恢复启动接线与守护，并运行 `<host> status` 核对状态（背景版快捷方式由 `all install` 重建）。修改前请先按[回退指南](ROLLBACK.md)创建并校验离线灾备副本。程序回退和数据恢复分开执行，不会原地覆盖现有目录，灾备副本也不可当作主题包分享。
+
+对于 Codex 和 DSH，持久快照 `snapshots/library-*` 仅在保存库变更（`edit`、`delete`、已确认的 `relink`、`import`、`copy` 与 `recover`）时创建。`apply` 只使用临时活动备份 `snapshots/snap-*`，成功后自动删除，不承诺撤销。原生 `state.json` 宿主的 `state-backup-*.json` 备份与上述机制相互独立。主题导出默认只包含配置。需要导出媒体时，必须显式传入 `--media`。更多兼容性和升级细节见[宿主兼容性与升级说明](docs/theme-manager.md)。
+
 ## 安装
 
 ### 直接复制发给你的Agent（最省事）
