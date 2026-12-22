@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.8';
+export const BACKGROUND_BAR_VERSION = 'v10.9';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -50,7 +50,6 @@ ${observeWallpaperReadiness.toString()}
 var list = document.querySelector('.conversation-list');
 var tabs = list && list.querySelector('.conversation-list-tabs');
 if (!list || !tabs) return 'no-list-found';
-stageEl();
 
 // ── 幂等守卫（版本感知）：「存在」不等于「健康」——旧代 payload 装的按钮，
 //    闭包里攥着已被新版重装删掉的节点引用（点它 = 对空气开关，实测踩过）。
@@ -59,9 +58,15 @@ var verAlive = document.documentElement.getAttribute('data-bc-bg-ver');
 var entryAlive = document.getElementById(BC + '-entry');
 var panelAlive = document.getElementById(BC + '-panel');
 if (window.__bcBackgroundDemoInstalled && verAlive === BUILD && entryAlive && panelAlive) {
+  window.__bcEnsureWallpaperStage();
   return 'already-installed';
 }
-if (window.__bcCancelPendingMedia) window.__bcCancelPendingMedia();
+if (window.__bcDisposeBar) window.__bcDisposeBar(true);
+else if (window.__bcCancelPendingMedia) window.__bcCancelPendingMedia();
+var barEvents = new AbortController(), focusTimer, settlingTimer, ownedStage;
+window.__bcEnsureWallpaperStage = stageEl;
+var retainedVideo = stageEl().querySelector('video.bc-media');
+if (retainedVideo && !retainedVideo.__bcStopEnergy) retainedVideo.__bcStopEnergy = bindSmartEnergy(retainedVideo);
 window.__bcBackgroundDemoInstalled = true;
 
 // 全拆：入口/面板/样式（含重复安装产生的多份同 id 节点）；舞台与媒体保留
@@ -424,7 +429,8 @@ function requestThemeName(file) {
   nameError.textContent = '';
   nameDialog.hidden = false;
   closePop();
-  setTimeout(function () { nameInput.focus(); nameInput.select(); }, 0);
+  clearTimeout(focusTimer);
+  focusTimer = setTimeout(function () { nameInput.focus(); nameInput.select(); }, 0);
 }
 function confirmThemeName() {
   var name = String(nameInput.value || '').trim();
@@ -511,8 +517,9 @@ document.addEventListener('mousedown', function (ev) {
   if (!ev.target.closest('[class*="artifact-slot-panel__card"]')) return;
   var d = document.documentElement;
   d.setAttribute('data-bc-panel-settling', '1');
-  setTimeout(function () { d.removeAttribute('data-bc-panel-settling'); }, 600);
-});
+  clearTimeout(settlingTimer);
+  settlingTimer = setTimeout(function () { d.removeAttribute('data-bc-panel-settling'); }, 600);
+}, { signal: barEvents.signal });
 
 // ── 舞台 + 媒体层（契约 poster-first 协议） ─────────────────────────
 document.documentElement.setAttribute('data-bc-active', 'true');
@@ -520,8 +527,19 @@ document.documentElement.setAttribute('data-bc-active', 'true');
 //（恢复写进幽灵节点 = 看起来"没生效"，实测踩过），绝不缓存元素引用
 function stageEl() {
   var stage = ensureBackgroundStage(document);
+  if (ownedStage && ownedStage !== stage) releaseStage(false);
+  ownedStage = stage;
   if (!stage.__bcWallpaperObserver) stage.__bcWallpaperObserver = observeWallpaperReadiness(stage);
   return stage;
+}
+function releaseStage(keepMedia) {
+  if (!ownedStage) return;
+  var observer = ownedStage.__bcWallpaperObserver;
+  if (observer?.dispose) observer.dispose();
+  else observer?.disconnect();
+  delete ownedStage.__bcWallpaperObserver;
+  if (!keepMedia) ownedStage.querySelectorAll('img.bc-media,video.bc-media').forEach(releaseMedia);
+  ownedStage = null;
 }
 function media(tag) {
   var st = stageEl();
@@ -535,10 +553,88 @@ function media(tag) {
   return el;
 }
 var mediaGeneration = 0, pendingMedia = new Set();
+// Standalone renderer payloads share this policy (checked by smart-energy.test.js).
+function bindSmartEnergy(video, resume = () => video.play()) {
+  if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
+  let disposed = false, away = false, battery, pausedHere = false;
+  let retry, attempts = 0, resuming = false;
+  function interrupted() {
+    resuming = false;
+    if (disposed || !video.paused || video.error || video.ended) return;
+    pausedHere = true;
+    if (!retry && attempts < 2) {
+      attempts++;
+      retry = setTimeout(() => { retry = null; sync(); }, 500 * attempts);
+    }
+  }
+  function sync() {
+    if (disposed || video.isConnected === false) return;
+    const low = battery?.charging === false && battery.level <= 0.2;
+    if (away || document.hidden || document.visibilityState === "hidden" || low) {
+      if (!video.paused && !video.ended) {
+        pausedHere = true;
+        video.pause();
+      }
+    } else if (pausedHere && !resuming) {
+      pausedHere = false;
+      if (video.paused && !video.ended && !video.error) {
+        resuming = true;
+        try {
+          Promise.resolve(resume()).then(() => {
+            resuming = false;
+            attempts = 0;
+            if (pausedHere) sync();
+          }, interrupted);
+        } catch { interrupted(); }
+      }
+    }
+  }
+  const hide = () => { away = true; sync(); };
+  const show = () => { away = false; sync(); };
+  const view = document.defaultView;
+  view?.addEventListener("pagehide", hide);
+  view?.addEventListener("pageshow", show);
+  document.addEventListener?.("visibilitychange", sync);
+  video.addEventListener("play", sync);
+  sync();
+  try {
+    globalThis.navigator?.getBattery?.().then(manager => {
+      if (disposed) return;
+      battery = manager;
+      battery.addEventListener("chargingchange", sync);
+      battery.addEventListener("levelchange", sync);
+      sync();
+    }).catch(() => {});
+  } catch {}
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (retry) clearTimeout(retry);
+    view?.removeEventListener("pagehide", hide);
+    view?.removeEventListener("pageshow", show);
+    document.removeEventListener?.("visibilitychange", sync);
+    video.removeEventListener("play", sync);
+    battery?.removeEventListener?.("chargingchange", sync);
+    battery?.removeEventListener?.("levelchange", sync);
+  };
+}
 function cancelPendingMedia() { mediaGeneration++; pendingMedia.forEach(function(cancel) { cancel(); }); pendingMedia.clear(); }
 window.__bcCancelPendingMedia = cancelPendingMedia;
+window.__bcDisposeBar = function (keepMedia) {
+  if (barEvents.signal.aborted) return;
+  barEvents.abort();
+  clearTimeout(focusTimer);
+  clearTimeout(settlingTimer);
+  document.documentElement.removeAttribute('data-bc-panel-settling');
+  cancelPendingMedia();
+  releaseStage(keepMedia && ownedStage?.isConnected);
+};
 function releaseMedia(el) {
-  if (el.tagName === 'VIDEO') { el.pause(); el.removeAttribute('src'); el.load(); }
+  if (el.tagName === 'VIDEO') {
+    el.__bcStopEnergy?.();
+    el.__bcStopReady?.();
+    el.pause(); el.removeAttribute('src'); el.load();
+  }
   var url = el.dataset && el.dataset.blobUrl;
   if (url) { URL.revokeObjectURL(url); delete el.dataset.blobUrl; }
   el.remove();
@@ -559,16 +655,25 @@ function markMedia(kind) {
 }
 function markVideoReady(el) {
   var generation = mediaGeneration;
-  var mark = function () { if (generation === mediaGeneration && el.isConnected) document.documentElement.setAttribute('data-bc-video-ready', 'true'); };
+  var mark = function () {
+    el.__bcStopReady?.();
+    if (generation === mediaGeneration && el.isConnected) document.documentElement.setAttribute('data-bc-video-ready', 'true');
+  };
   if (el.readyState >= 2) mark();
   else {
     el.addEventListener('loadeddata', mark, { once: true });
     el.addEventListener('playing', mark, { once: true });
+    el.__bcStopReady = function () {
+      el.removeEventListener('loadeddata', mark);
+      el.removeEventListener('playing', mark);
+      delete el.__bcStopReady;
+    };
   }
 }
 
 
-var muted = true;
+var muted = retainedVideo ? retainedVideo.muted : true;
+retainedVideo = null;
 // 用户要求：所有注释性小文字（状态条）一律不展示 —— 守护回填也静默
 function msg() {}
 function filePathToUrl(p) {
@@ -595,10 +700,11 @@ function applyMediaUrl(url, kind, wallpaper) {
     v.muted = true; v.loop = true; v.playsInline = true; v.src = url;
     markVideoReady(v);
     var pr = v.play();
+    v.__bcStopEnergy = bindSmartEnergy(v, async () => { await v.play(); v.muted = muted; });
     if (pr && pr.then) {
       // 静音先启动（muted autoplay 永远放行）；播放成功后若用户开了声音再取消静音
       pr.then(function () { if (muted === false) v.muted = false; })
-        .catch(function () { msg('视频被自动播放策略拦了，点一下页面任意处再试。'); });
+        .catch(function (error) { if (error?.name !== 'AbortError') msg('视频被自动播放策略拦了，点一下页面任意处再试。'); });
     }
     msg('已应用视频背景（' + (muted ? '静音' : '有声') + '）。');
   } else {
@@ -770,13 +876,13 @@ document.addEventListener('mousedown', function (ev) {
   if (pop.style.display !== 'block') return;
   if (pop.contains(ev.target) || btn.contains(ev.target)) return;
   closePop();
-});
+}, { signal: barEvents.signal });
 document.addEventListener('keydown', function (ev) {
   if (ev.key === 'Escape' && !nameDialog.hidden) { cancelThemeName(); return; }
   if (ev.key === 'Escape' && !savedDialog.hidden) { closeSavedThemes(); return; }
   if (ev.key === 'Escape' && !gal.hidden) { gal.hidden = true; return; }
   if (ev.key === 'Escape' && pop.style.display === 'block') closePop();
-});
+}, { signal: barEvents.signal });
 
 pop.addEventListener('click', function (ev) {
   var el = ev.target.closest('[data-act]');
@@ -854,6 +960,7 @@ function applyUserMedia(p, url, kind, commit) {
         if (kind === 'video') {
           markVideoReady(el);
           el.play().then(function () { el.muted = muted; }).catch(function () {});
+          el.__bcStopEnergy = bindSmartEnergy(el, async () => { await el.play(); el.muted = muted; });
         }
         old.forEach(releaseMedia);
         if (previous && previous !== p && typeof window.__bcRecordBackgroundSwitch === 'function') {
@@ -896,9 +1003,14 @@ return 'ok';
  */
 export const BACKGROUND_BAR_CLEANUP: string =
   `(() => {
-if (window.__bcCancelPendingMedia) window.__bcCancelPendingMedia();
+if (window.__bcDisposeBar) window.__bcDisposeBar(false);
+else if (window.__bcCancelPendingMedia) window.__bcCancelPendingMedia();
 document.querySelectorAll('#beauticode-bg-stage img.bc-media,#beauticode-bg-stage video.bc-media').forEach(function(n){if(n.tagName==='VIDEO'){n.pause();n.removeAttribute('src');n.load()}if(n.dataset.blobUrl)URL.revokeObjectURL(n.dataset.blobUrl);n.remove()});
 delete window.__bcCancelPendingMedia;
+delete window.__bcDisposeBar;
+delete window.__bcEnsureWallpaperStage;
+delete window.__bcRestoreState;
+delete window.__bcPersistGet;
 const root = document.querySelectorAll('[data-bc-injected="${BACKGROUND_BAR_STYLE_ID}"]');
 root.forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
 delete window.__bcBackgroundDemoInstalled;

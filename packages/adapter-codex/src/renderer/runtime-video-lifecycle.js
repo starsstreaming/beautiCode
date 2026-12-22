@@ -91,6 +91,9 @@
     const retryTransientVideo = () => {
         if (!isCurrent() || videoFailed || !getVideo() || !getVideo().src)
             return false;
+        // A late stall/abort must not undo a manual or energy pause.
+        if (videoReady && getVideo().paused && !getVideo().error)
+            return true;
         if (retryCount >= MAX_RETRY)
             return false;
         // Hidden Chromium suspends media — do not burn the finite retry budget.
@@ -107,6 +110,8 @@
         retryTimer = setTimeout(() => {
             retryTimer = null;
             if (!isCurrent() || videoFailed || !getVideo() || !getVideo().src)
+                return;
+            if (videoReady && getVideo().paused)
                 return;
             if (isDocHidden()) {
                 pendingPlay = true;
@@ -148,7 +153,7 @@
             getVideo().style.opacity = "";
         }
         catch (_) { }
-        Promise.resolve(getVideo().play?.())
+        return Promise.resolve(getVideo().play?.())
             .then(() => {
             if (!isCurrent() || videoFailed)
                 return;
@@ -170,6 +175,8 @@
             .catch((err) => {
             if (!isCurrent())
                 return;
+            // Let the policy that paused this ready video own bounded retries.
+            if (videoReady && getVideo()?.paused && !getVideo().error) throw err;
             if (isTransientVideoError(err, getVideo()) && retryTransientVideo())
                 return;
             // Do not fail a previously-ready video on a single resume blip.

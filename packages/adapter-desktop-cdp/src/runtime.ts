@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.22";
+export const DESKTOP_BACKGROUND_VERSION = "v1.23";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
@@ -224,13 +224,78 @@ window.__bcDesktopPersistGet=function(){return JSON.stringify(PERSIST)};
 var pendingBackgroundSwitches=[];
 window.__bcDesktopTakeBackgroundSwitches=function(){return pendingBackgroundSwitches.splice(0)};
 var mediaGeneration=0, pendingMedia=new Set(), disposed=false;
+// Standalone renderer payloads share this policy (checked by smart-energy.test.js).
+function bindSmartEnergy(video, resume = () => video.play()) {
+  if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
+  let disposed = false, away = false, battery, pausedHere = false;
+  let retry, attempts = 0, resuming = false;
+  function interrupted() {
+    resuming = false;
+    if (disposed || !video.paused || video.error || video.ended) return;
+    pausedHere = true;
+    if (!retry && attempts < 2) {
+      attempts++;
+      retry = setTimeout(() => { retry = null; sync(); }, 500 * attempts);
+    }
+  }
+  function sync() {
+    if (disposed || video.isConnected === false) return;
+    const low = battery?.charging === false && battery.level <= 0.2;
+    if (away || document.hidden || document.visibilityState === "hidden" || low) {
+      if (!video.paused && !video.ended) {
+        pausedHere = true;
+        video.pause();
+      }
+    } else if (pausedHere && !resuming) {
+      pausedHere = false;
+      if (video.paused && !video.ended && !video.error) {
+        resuming = true;
+        try {
+          Promise.resolve(resume()).then(() => {
+            resuming = false;
+            attempts = 0;
+            if (pausedHere) sync();
+          }, interrupted);
+        } catch { interrupted(); }
+      }
+    }
+  }
+  const hide = () => { away = true; sync(); };
+  const show = () => { away = false; sync(); };
+  const view = document.defaultView;
+  view?.addEventListener("pagehide", hide);
+  view?.addEventListener("pageshow", show);
+  document.addEventListener?.("visibilitychange", sync);
+  video.addEventListener("play", sync);
+  sync();
+  try {
+    globalThis.navigator?.getBattery?.().then(manager => {
+      if (disposed) return;
+      battery = manager;
+      battery.addEventListener("chargingchange", sync);
+      battery.addEventListener("levelchange", sync);
+      sync();
+    }).catch(() => {});
+  } catch {}
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (retry) clearTimeout(retry);
+    view?.removeEventListener("pagehide", hide);
+    view?.removeEventListener("pageshow", show);
+    document.removeEventListener?.("visibilitychange", sync);
+    video.removeEventListener("play", sync);
+    battery?.removeEventListener?.("chargingchange", sync);
+    battery?.removeEventListener?.("levelchange", sync);
+  };
+}
 function mediaVideo(el){
   if(el.tagName==='VIDEO')return el;
   try{return el.tagName==='IFRAME'&&el.contentDocument?el.contentDocument.querySelector('video'):null}catch(e){return null}
 }
 function releaseMedia(el){
   var video=mediaVideo(el);
-  if(video){video.pause();video.removeAttribute('src');video.load()}
+  if(video){video.__bcStopEnergy?.();video.pause();video.removeAttribute('src');video.load()}
   var url=el.dataset.blobUrl;
   if(url){
     try{var urls=el.tagName==='IFRAME'?el.contentWindow&&el.contentWindow.URL:URL;if(urls)urls.revokeObjectURL(url)}catch(e){}
@@ -245,7 +310,12 @@ function invalidateMedia(){
   window.__bcDesktopPendingFile=null;
 }
 function clearMedia(){invalidateMedia();stage.querySelectorAll('.bc-media').forEach(releaseMedia);root.removeAttribute('data-bc-active');root.removeAttribute('data-bc-media')}
-window.__bcDesktopDispose=function(){disposed=true;clearMedia();aborter.abort();window.__bcDesktopApplyResult={};delete window.__bcDesktopPendingFile};
+window.__bcDesktopDispose=function(){
+  if(disposed)return;
+  disposed=true;
+  if(varsFrame!==null)cancelAnimationFrame(varsFrame);
+  clearMedia();aborter.abort();window.__bcDesktopApplyResult={};delete window.__bcDesktopPendingFile;
+};
 function receipt(id,result){if(disposed)return;var results=window.__bcDesktopApplyResult;results[id]=result;var keys=Object.keys(results);while(keys.length>64)delete results[keys.shift()]}
 function setVars(){root.style.setProperty('--bc-scrim-val',String(Math.max(0,Math.min(100,+PERSIST.dim||0))/100));root.style.setProperty('--bc-bg-blur',(Math.max(0,Math.min(100,+PERSIST.blur||0))*.09).toFixed(2)+'px');root.style.setProperty('--bc-surface-alpha-pct',(100-Math.max(0,Math.min(100,+PERSIST.alpha||0)))+'%');var b=Math.max(0,Math.min(100,+PERSIST.blur||0));if(b>0)root.setAttribute('data-bc-blur-user','');else root.removeAttribute('data-bc-blur-user')}
 // Repainting the whole scrim/surface layer on every pointer sample makes a drag
@@ -410,7 +480,11 @@ async function applyFile(file,meta){
   old.forEach(releaseMedia);
   root.setAttribute('data-bc-active','true');root.setAttribute('data-bc-media',kind);
   var video=mediaVideo(el);
-  if(video){video.muted=PERSIST.muted;video.play().catch(function(){})}
+  if(video){
+    video.muted=PERSIST.muted;
+    video.play().catch(function(){});
+    video.__bcStopEnergy=bindSmartEnergy(video);
+  }
   var storedType=settingsMode&&kind==='image'&&meta.themeType==='scene'?'scene':kind;
   var storedPath=meta.themePath||meta.path;
   var previousPath=old.length?PERSIST.wallpaper:null;

@@ -7,7 +7,13 @@
     const lifecycle = createVideoLifecycle({ isCurrent, isDocHidden, getVideo: () => videoEl,
         hasHandoff: () => Boolean(getHandoff()?.ready), onChange: setAttrs, onReady: releaseHandoff, controls, toChineseMediaError });
     const detachVideoListeners = bundle => bundle?.dispose();
-    const createVideoElement = stage => { const bound = createVideoElementBinding({ stage, getHandoff, isCurrent, isDocHidden, lifecycle, controls, revoke }); videoListeners = bound; videoEl = bound.video; return videoEl; };
+    const createVideoElement = stage => {
+        if (videoEl) teardownVideo();
+        const bound = createVideoElementBinding({ stage, getHandoff, isCurrent, isDocHidden, lifecycle, controls, revoke });
+        videoListeners = bound;
+        videoEl = bound.video;
+        return videoEl;
+    };
     const teardownVideo = (opts) => {
         lifecycle.dispose();
         // During handoff, leave the handed-out node alone — new generation owns it.

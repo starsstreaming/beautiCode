@@ -26,5 +26,10 @@ export function observeWallpaperReadiness(stage: HTMLElement): MutationObserver 
   const observer = new MutationObserver(refresh);
   observer.observe(stage, { childList: true });
   refresh();
-  return observer;
+  return Object.assign(observer, {
+    dispose() {
+      observer.disconnect();
+      for (const event of ["load", "loadeddata", "error", "emptied"]) stage.removeEventListener(event, refresh, true);
+    },
+  });
 }
