@@ -73,11 +73,31 @@ Save the current background as a theme, switch themes at any time, or delete the
 
 Only the `beauticode-desktop` desktop aggregate package includes the new `themes` and `doctor --ui` CLI commands. `beauticode-linux`, standalone `beauticode-dsh`, and stable `1.0.1` do not include them.
 
-Run `beauticode-desktop themes manage --host codex` and open the private loopback URL in your browser. There you can search, favorite, tag, batch-edit, and preview saved themes. Run `beauticode-desktop doctor --ui` to open the read-only dashboard. Adding `--host <host>` changes only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed.
+#### Build and try locally offline (Windows PowerShell)
 
-Before editing, close the host and stop its guardian. Keep a verified [offline backup](ROLLBACK.md) separate from theme exports. Program rollback and data recovery are handled separately and never overwrite existing directories in place.
+Requires Node.js 22 or 24. Run these commands from the repository root. They avoid global installation, do not install `latest` from npm, and modify no desktop wiring, guardians, or live host data.
 
-Export includes configuration only unless you pass `--media`. Portable archives work between Codex and DSH. See [compatibility and recovery](docs/theme-manager.md) for the limits on other native stores.
+```powershell
+npm ci --ignore-scripts
+npm run desktop:pack
+$tmp = Join-Path $env:TEMP ("beauticode-demo-" + [guid]::NewGuid().ToString("N"))
+$packDir = Join-Path $tmp "pack"
+$prefix = Join-Path $tmp "prefix"
+$store = Join-Path $tmp "store"
+New-Item -ItemType Directory -Path $packDir, $prefix, $store | Out-Null
+npm pack ./artifacts/desktop-aggregate --ignore-scripts --pack-destination $packDir
+$tarball = (Get-ChildItem -LiteralPath $packDir -Filter "beauticode-desktop-*.tgz" | Select-Object -First 1).FullName
+npm install --prefix $prefix --offline --ignore-scripts --no-audit --no-fund $tarball
+$cli = Join-Path $prefix "node_modules\.bin\beauticode-desktop.cmd"
+& $cli themes --help
+& $cli themes list --root $store
+```
+
+For tests, use a separate isolated `--root <local-absolute-path>` directory. When managing a live store with your local verified executable, run `<cli> themes manage --host codex` and open the private loopback URL in your browser to search, favorite, tag, batch-edit, and preview saved themes. Run `<cli> doctor --ui` to open the read-only dashboard. Adding `--host <host>` changes only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed.
+
+There is no general `stop` command. Before editing live data, close the target client, do not manually delete PID files, and do not manually kill processes. `dsh` uses a plugin and has no guardian. Only the five hosts that support guardian startup wiring (`codex`, `workbuddy`, `cursor`, `doubao`, `doubaowork`) stop their managed guardian via `<host> uninstall`, which also removes startup wiring, that host's background Start Menu shortcut, and WorkBuddy's managed port environment variable while preserving saved themes and state. Restore afterward by running `<host> install` with the same local verified executable and checking `<host> status` (Start Menu shortcuts are recreated by `all install`). Keep a verified [offline backup](ROLLBACK.md) separate from theme exports. Program rollback and data recovery are handled separately and never overwrite existing directories in place.
+
+For Codex and DSH, persistent `snapshots/library-*` backups are created only by saved-library mutations (`edit`, `delete`, confirmed `relink`, confirmed `import`, confirmed `copy`, and confirmed `recover`). `apply` uses only a temporary `snapshots/snap-*` active backup that is removed on success and does not promise undo. Native `state.json` hosts save separate `state-backup-*.json` files. Export includes configuration only unless you pass `--media`. Portable archives work between Codex and DSH. See [compatibility and recovery](docs/theme-manager.md) for the limits on other native stores.
 
 ## Installation
 

@@ -104,17 +104,48 @@ confirm rendered media. Even `OK` covers only measured visibility and known back
 
 Only this `beauticode-desktop` aggregate package includes the `themes` and `doctor --ui` CLI commands. `beauticode-linux`, standalone `beauticode-dsh`, and stable `1.0.1` do not include them.
 
-Run `beauticode-desktop themes --help` to see all supported commands (`manage`, `list`, `edit`, `apply`, `delete`, `relink`, `export`, `import`, `copy`, `recover`). Run `beauticode-desktop themes manage --host codex` or `beauticode-desktop doctor --ui [--host <host>]` to start a private loopback page. Keep the printed URL local and press Ctrl+C to stop the server. In `doctor --ui`, `--ui` must immediately follow `doctor`. `--host` selects only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed. Doctor never applies a repair.
+### Build and verify offline from the PR repository (Windows PowerShell)
 
-Before changing any data, follow these preparation steps.
+Requires Node.js 22 or 24. Run these commands from the repository root to pack and test the local candidate without global installation or installing `latest`. This demo modifies no desktop wiring, guardians, shortcuts, or live host data.
 
-1. Close the target client and stop its guardian.
-2. Create and verify a separate offline backup, kept apart from theme exports.
-3. Keep program rollback and data recovery separate. Neither step overwrites existing directories in place.
+```powershell
+npm ci --ignore-scripts
+npm run desktop:pack
+$tmp = Join-Path $env:TEMP ("beauticode-demo-" + [guid]::NewGuid().ToString("N"))
+$packDir = Join-Path $tmp "pack"
+$prefix = Join-Path $tmp "prefix"
+$store = Join-Path $tmp "store"
+New-Item -ItemType Directory -Path $packDir, $prefix, $store | Out-Null
+npm pack ./artifacts/desktop-aggregate --ignore-scripts --pack-destination $packDir
+$tarball = (Get-ChildItem -LiteralPath $packDir -Filter "beauticode-desktop-*.tgz" | Select-Object -First 1).FullName
+npm install --prefix $prefix --offline --ignore-scripts --no-audit --no-fund $tarball
+$cli = Join-Path $prefix "node_modules\.bin\beauticode-desktop.cmd"
+& $cli themes --help
+& $cli themes list --root $store
+```
+
+Run `<cli> themes --help` to see all supported commands (`manage`, `list`, `edit`, `apply`, `delete`, `relink`, `export`, `import`, `copy`, `recover`). Run `<cli> themes manage --host codex` or `<cli> doctor --ui [--host <host>]` to start a private loopback page. Keep the printed URL local and press Ctrl+C to stop the server. In `doctor --ui`, `--ui` must immediately follow `doctor`. `--host` selects only which host's theme library is shown (default `codex`), while all six hosts are still diagnosed. Doctor never applies a repair.
+
+### Avoiding guardian conflicts and preparing live edits
+
+For tests and trials, always prefer a separate isolated `--root <local-absolute-path>` directory so live host data and guardians stay untouched.
+
+Before changing live host data, follow these steps.
+
+1. Close the target client.
+2. Ensure no guardian is running for that host. There is no general `stop` command, and you must not manually delete PID files (`wb-runner.pid` or `runner.pid`) or manually kill processes.
+3. Create and verify a separate offline backup, kept apart from theme exports.
+4. Keep program rollback and data recovery separate. Neither step overwrites existing directories in place.
+
+Guardian lifecycle scope varies by host. `dsh` uses a Cordis plugin and has no guardian, so closing DeepSeek Harness is enough (do not run `dsh uninstall` to pause a guardian). Only the five hosts that support guardian startup wiring (`codex`, `workbuddy`, `cursor`, `doubao`, `doubaowork`) stop their managed guardian via `<host> uninstall`. Running `<host> uninstall` on one of those hosts also removes beautiCode's startup wiring (Codex's scheduled task or Run entry, WorkBuddy's startup VBS and managed `WORKBUDDY_REMOTE_DEBUGGING_PORT` user environment variable, or the desktop host's startup VBS) and removes that host's beautiCode background Start Menu shortcut, while preserving saved themes and host state. After finishing live edits, restore startup wiring and restart the guardian by running `<host> install` with the same local verified `beauticode-desktop` executable, then confirm with `<host> status` (and `<host> health` if needed). Per-host `<host> install` restores startup wiring and the guardian without recreating Start Menu shortcuts, which are created by `all install`.
+
+### Snapshots, backups, and host limits
 
 Codex and DSH support configuration backups, portable archives, cross-host `copy --media`, and snapshot `recover`. Export saves settings only by default. Pass `--media` explicitly to include media files. Always review the preview for imports, relinks, and root mappings before adding `--confirm`.
 
-Native `state.json` clients (`workbuddy`, `cursor`, `doubao`, `doubaowork`) reject edits whenever a guardian PID record (`wb-runner.pid` or `runner.pid`) is present. Reopen the client after saving edits so changes take effect. Automatic snapshots (`snapshots/library-*` and `state-backup-*.json`) use disk space and remain on disk until you remove them.
+For Codex and DSH, persistent `snapshots/library-*` backups are created only by saved-library mutations (`mutateLibrary` operations such as `edit`, `delete`, confirmed `relink`, confirmed `import`, confirmed `copy`, and confirmed `recover`), and `themes recover` restores deleted saved themes from them. Codex and DSH `apply` uses only a temporary `snapshots/snap-*` active backup that is removed on success and provides no undo.
+
+Native `state.json` clients (`workbuddy`, `cursor`, `doubao`, `doubaowork`) reject edits whenever a guardian PID record (`wb-runner.pid` or `runner.pid`) is present and separately write `state-backup-*.json` before writes. Reopen the client after saving edits so changes take effect. Persistent `snapshots/library-*` and `state-backup-*.json` files use disk space and remain on disk until you remove them.
 
 See the [upgrade guide](https://github.com/starsstreaming/beautiCode/blob/main/docs/theme-manager.md) and [recovery instructions](https://github.com/starsstreaming/beautiCode/blob/main/ROLLBACK.md).
 

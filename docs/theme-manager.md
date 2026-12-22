@@ -2,9 +2,9 @@
 
 本文仅适用于桌面聚合包 `beauticode-desktop` 中包含 `themes --help` 与 `doctor --ui` 的候选版本。`beauticode-linux`、独立 `beauticode-dsh` 与稳定版 `1.0.1` 均不含这两个命令行入口。新版沿用现有目录和 v1 格式。
 
-升级前请按顺序完成灾备准备。
+升级前请按顺序完成灾备准备。测试或试用阶段请优先使用独立的 `--root <本机绝对目录>`，避免触碰实机数据或启动接线。
 
-1. 退出对应客户端，并停止它的守护进程。
+1. 退出对应客户端，并按下方「避免与守护并发写入」确认该宿主没有受管守护运行。
 2. 按[回退手册](../ROLLBACK.md)使用 `scripts/rollback.mjs`，为每个宿主数据目录创建离线灾备副本，并校验 `--sha256` 清单哈希。
 3. 将灾备副本离线保存。副本可能包含宿主令牌和私有状态，不可当作主题包分享。
 4. 单独保留外部引用的原图、视频及原路径。媒体引用仍依赖原文件，灾备副本不会复制这些外部文件。
@@ -33,6 +33,15 @@ beauticode-desktop doctor --ui --host codex
 | Cursor（`cursor`）、豆包（`doubao`）、豆包工作（`doubaowork`） | 各自 `hosts/<宿主>` 目录中的 `state.json` | 能力同上，检测到 `runner.pid` 会拒绝写入。动态场景（`scene`）项目需回到原客户端管理。`beauticode-linux` 不含本 CLI，Linux 也不提供豆包或豆包工作客户端 |
 
 旧宿主不与管理器共用写锁。操作期间请保持宿主和守护离线，不要同时在旧窗口中修改设置。管理器只更新持久化数据，重开客户端后生效。
+
+### 避免与守护并发写入
+
+`beauticode-desktop` 没有通用的 `stop` 命令。请勿手动删除 `wb-runner.pid` 或 `runner.pid`，也不要手动终止进程。
+
+- 测试或演练请使用独立的 `--root <本机绝对目录>`，无需停用任何实机守护，也不会改动桌面启动接线。
+- 编辑实机数据前，先退出目标客户端。`dsh` 仅通过插件接入，没有后台守护，直接退出 DeepSeek Harness 即可，不要为了停用守护而运行 `dsh uninstall`。
+- 仅支持守护启动接线的五个宿主（`codex`、`workbuddy`、`cursor`、`doubao`、`doubaowork`）在守护运行时需使用 `<host> uninstall` 停止受管守护。该操作不是单纯暂停，它会同时移除启动接线（Codex 的计划任务或 Run 键、WorkBuddy 的启动 VBS 及受管 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 用户环境变量、Cursor/豆包/豆包工作的启动 VBS）与对应宿主的 beautiCode 背景版开始菜单快捷方式，但保留已保存主题与宿主数据。
+- 编辑完成后，请使用同一个本地已验证 `beauticode-desktop` 可执行文件运行 `<host> install` 恢复启动接线并重启守护，再运行 `<host> status`（必要时辅以 `<host> health`）核对状态。单宿主 `<host> install` 只恢复该宿主的启动接线与守护，不会重建背景版开始菜单快捷方式，快捷方式由 `all install` 创建。
 
 历史数据缺少可靠身份时，管理器不会猜测当前主题。列表体积统计以托管媒体为主，本地引用不会生成额外托管副本。各宿主的透明度、音量等私有设置由原宿主保留，跨宿主复制不会迁移这些设置。
 
@@ -94,9 +103,11 @@ beauticode-desktop themes recover --host codex
 beauticode-desktop themes recover --host codex --snapshot SNAPSHOT_NAME --id THEME_ID
 ```
 
-对于 Codex 和 DSH，先运行命令预览快照内容，确认后再追加 `--confirm`。本机 `snapshots/library-*` 中的已删除项会按原 ID 恢复，已有项一律保留。该命令只适用于本机受信任的快照。
+对于 Codex 和 DSH，持久快照 `snapshots/library-*` 仅在保存库变更（`mutateLibrary` 操作，包括 `edit`、`delete`、已确认的 `relink`、已确认的 `import`、已确认的 `copy` 与已确认的 `recover`）前创建。先运行 `themes recover` 预览快照内容，确认后再追加 `--confirm`。本机 `snapshots/library-*` 中的已删除项会按原 ID 恢复，已有项一律保留。该命令只适用于本机受信任的快照。
 
-其他原生 `state.json` 宿主不支持 `recover`，需要从修改前自动生成的 `state-backup-*.json` 中手动恢复。
+Codex 和 DSH 的 `apply` 不会创建持久的 `snapshots/library-*` 快照。它只在切换当前背景前建立临时活动备份 `snapshots/snap-*` 用于失败回滚，成功后即刻删除，且不提供 `apply` 撤销承诺。
+
+其他原生 `state.json` 宿主（`workbuddy`、`cursor`、`doubao`、`doubaowork`）的备份机制相互独立，不支持 `recover`，写入前会自动生成 `state-backup-*.json`，需要按以下步骤手动恢复。
 
 1. 先将当前的 `state.json` 另存一份备份。
 2. 打开对应的 `state-backup-*.json`，核对需要找回的条目。

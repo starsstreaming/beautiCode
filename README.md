@@ -73,11 +73,31 @@ beautiCode 不会修改任何客户端的安装文件，也不替厂商发布补
 
 仅桌面聚合包 `beauticode-desktop` 提供新的 `themes` 与 `doctor --ui` 命令。`beauticode-linux`、独立 `beauticode-dsh` 和稳定版 `1.0.1` 均不包含这两个入口。
 
-运行 `beauticode-desktop themes manage --host codex`，在浏览器中打开终端打印的本机私有地址。你可以在页面中搜索、收藏、管理标签、批量编辑和预览主题。运行 `beauticode-desktop doctor --ui` 可打开只读诊断页。追加 `--host <宿主>` 只切换下方展示的主题库（默认 `codex`），上方诊断区仍会检查全部六个宿主。
+#### 从本仓库离线构建并试用（Windows PowerShell）
 
-修改主题库前，先退出对应客户端并停止守护进程。再按[回退指南](ROLLBACK.md)创建并校验离线灾备副本。程序回退和数据恢复分开执行，不会原地覆盖现有目录，灾备副本也不可当作主题包分享。
+需要 Node.js 22 或 24。以下命令在仓库根目录执行，不会全局安装，也不会从 npm 拉取 `latest`，且不会改动任何桌面启动接线、守护进程或现有宿主数据。
 
-主题导出默认只包含配置。需要导出媒体时，必须显式传入 `--media`。更多兼容性和升级细节见[宿主兼容性与升级说明](docs/theme-manager.md)。
+```powershell
+npm ci --ignore-scripts
+npm run desktop:pack
+$tmp = Join-Path $env:TEMP ("beauticode-demo-" + [guid]::NewGuid().ToString("N"))
+$packDir = Join-Path $tmp "pack"
+$prefix = Join-Path $tmp "prefix"
+$store = Join-Path $tmp "store"
+New-Item -ItemType Directory -Path $packDir, $prefix, $store | Out-Null
+npm pack ./artifacts/desktop-aggregate --ignore-scripts --pack-destination $packDir
+$tarball = (Get-ChildItem -LiteralPath $packDir -Filter "beauticode-desktop-*.tgz" | Select-Object -First 1).FullName
+npm install --prefix $prefix --offline --ignore-scripts --no-audit --no-fund $tarball
+$cli = Join-Path $prefix "node_modules\.bin\beauticode-desktop.cmd"
+& $cli themes --help
+& $cli themes list --root $store
+```
+
+在隔离目录验证时，请优先传入独立的 `--root <本机绝对目录>`。确认需要操作实机主题库时，运行 `<本地可执行文件> themes manage --host codex` 并在浏览器中打开终端打印的本机私有地址，可搜索、收藏、管理标签、批量编辑和预览主题。运行 `<本地可执行文件> doctor --ui` 可打开只读诊断页。追加 `--host <宿主>` 只切换下方展示的主题库（默认 `codex`），上方诊断区仍会检查全部六个宿主。
+
+`beauticode-desktop` 没有通用的 `stop` 命令。编辑实机数据前，先退出目标客户端，不要手动删除 PID 文件，也不要手动终止进程。`dsh` 仅使用插件且没有守护进程。仅支持守护启动接线的五个宿主（`codex`、`workbuddy`、`cursor`、`doubao`、`doubaowork`）可通过 `<host> uninstall` 停止受管守护，但该操作同时会移除启动接线、对应背景版开始菜单快捷方式以及 WorkBuddy 的受管端口环境变量，同时保留已保存主题与状态。编辑完成后，请使用同一个本地已验证可执行文件运行 `<host> install` 恢复启动接线与守护，并运行 `<host> status` 核对状态（背景版快捷方式由 `all install` 重建）。修改前请先按[回退指南](ROLLBACK.md)创建并校验离线灾备副本。程序回退和数据恢复分开执行，不会原地覆盖现有目录，灾备副本也不可当作主题包分享。
+
+对于 Codex 和 DSH，持久快照 `snapshots/library-*` 仅在保存库变更（`edit`、`delete`、已确认的 `relink`、`import`、`copy` 与 `recover`）时创建。`apply` 只使用临时活动备份 `snapshots/snap-*`，成功后自动删除，不承诺撤销。原生 `state.json` 宿主的 `state-backup-*.json` 备份与上述机制相互独立。主题导出默认只包含配置。需要导出媒体时，必须显式传入 `--media`。更多兼容性和升级细节见[宿主兼容性与升级说明](docs/theme-manager.md)。
 
 ## 安装
 
