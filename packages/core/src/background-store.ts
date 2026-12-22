@@ -44,6 +44,7 @@ import {
   type BundledThemeSpec,
 } from "./bundled-gallery.js";
 import { acquireFileLock } from "./file-lock.js";
+import { pendingLibrary } from "./library-transaction.js";
 
 export interface BackgroundSnapshot {
   id: string;
@@ -87,7 +88,7 @@ function emptyManifest(generation = 0): BackgroundManifest {
   };
 }
 
-function isManifest(value: unknown): value is BackgroundManifest {
+export function isManifest(value: unknown): value is BackgroundManifest {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
   if (v.schema !== SCHEMA_ID) return false;
@@ -143,7 +144,7 @@ export class BackgroundStore {
   readonly #runtimeSessionName = `session-${process.pid}-${crypto.randomUUID()}`;
   #runtimeVideoCache = new Map<number, string>();
   #writeChain: Promise<unknown> = Promise.resolve();
-  #writeContext = new AsyncLocalStorage<boolean>();
+  #writeContext = new AsyncLocalStorage<{ active: boolean }>();
 
   constructor(opts: BackgroundStoreOptions = {}) {
     this.paths = resolveDataPaths(opts.root);
@@ -154,7 +155,16 @@ export class BackgroundStore {
   }
 
   async init(): Promise<void> {
-    await ensureDataLayout(this.paths);
+    const missing = async (file: string) => fs.lstat(file).then(() => false, (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return true;
+      throw error;
+    });
+    if (await missing(this.paths.savedDir) || await missing(path.join(this.paths.root, ".beauticode-root.json")) ||
+        await pendingLibrary(this.paths)) {
+      await this.#withWriteLock(() => ensureDataLayout(this.paths, true));
+    } else {
+      await ensureDataLayout(this.paths);
+    }
     const markerFresh = await this.#isCommitMarkerFresh();
     // A fresh marker always belongs to a live transaction. Readers and
     // re-entrant writer calls must leave its journal/staging tree untouched;
@@ -164,11 +174,14 @@ export class BackgroundStore {
     }
     await this.#recoverInterruptedCommit();
     await fs.mkdir(this.paths.activeDir, { recursive: true });
+    if (!(await fs.lstat(this.paths.activeDir)).isDirectory()) throw new Error("Unsafe active directory.");
     const manifestPath = path.join(this.paths.activeDir, MANIFEST_NAME);
     try {
       await fs.access(manifestPath);
     } catch {
-      await this.#writeJsonAtomic(manifestPath, emptyManifest(0));
+      await this.#withWriteLock(async () => {
+        if (await missing(manifestPath)) await this.#writeJsonAtomic(manifestPath, emptyManifest(0));
+      });
     }
   }
 
@@ -205,8 +218,12 @@ export class BackgroundStore {
     const dir = path.dirname(filePath);
     await fs.mkdir(dir, { recursive: true });
     const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    await fs.rename(tmp, filePath);
+    try {
+      await fs.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { flag: "wx", flush: true });
+      await fs.rename(tmp, filePath);
+    } finally {
+      await fs.rm(tmp, { force: true });
+    }
   }
 
   #journalPath(): string {
@@ -337,15 +354,17 @@ export class BackgroundStore {
    * (upstream tray recursion / dueling writers lesson).
    */
   async #withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.#writeContext.getStore()) return fn();
+    if (this.#writeContext.getStore()?.active) return fn();
     const guarded = async (): Promise<T> => {
       const lease = await acquireFileLock(
         path.join(this.paths.root, "store.lock"),
         { purpose: "beautiCode store mutation" },
       );
+      const context = { active: true };
       try {
-        return await this.#writeContext.run(true, fn);
+        return await this.#writeContext.run(context, fn);
       } finally {
+        context.active = false;
         await lease.release();
       }
     };
@@ -675,6 +694,8 @@ export class BackgroundStore {
           schema: SCHEMA_ID,
           generation,
           background,
+          ...(input.type !== "clear" && input.savedThemeId && isSafeThemeId(input.savedThemeId)
+            ? { savedThemeId: input.savedThemeId } : {}),
           updatedAt: nowIso(),
         };
         await this.#writeJsonAtomic(
@@ -895,6 +916,8 @@ export class BackgroundStore {
           name: trimmed,
           type: manifest.background.type,
           savedAt: nowIso(),
+          savedGeneration: manifest.generation,
+          activeUpdatedAt: manifest.updatedAt,
           ...(manifest.background.provenance
             ? { provenance: manifest.background.provenance }
             : {}),
@@ -1103,6 +1126,7 @@ export class BackgroundStore {
       const input: Extract<ApplyInput, { type: "image" }> = {
         type: "image",
         imagePath: bundled.imagePath,
+        savedThemeId: id,
       };
       const effects = normalizeBackgroundEffects(bundled.effects);
       if (effects) input.effects = effects;
@@ -1136,6 +1160,8 @@ export class BackgroundStore {
         type: "image",
         imagePath,
         source: sourceMode,
+        savedThemeId: id,
+        ...(parsed.background.provenance ? { provenance: parsed.background.provenance } : {}),
       };
       const effects = normalizeBackgroundEffects(parsed.background.effects);
       if (effects) input.effects = effects;
@@ -1162,6 +1188,8 @@ export class BackgroundStore {
       imagePath,
       videoPath,
       source: sourceMode,
+      savedThemeId: id,
+      ...(parsed.background.provenance ? { provenance: parsed.background.provenance } : {}),
     };
     if (videoPositionSec != null && videoPositionSec > 0) {
       input.startAt = videoPositionSec;
@@ -1188,6 +1216,7 @@ export class BackgroundStore {
         const input: Extract<ApplyInput, { type: "image" }> = {
           type: "image",
           imagePath: bundled.imagePath,
+          savedThemeId: id,
         };
         const effects = normalizeBackgroundEffects(bundled.effects);
         if (effects) input.effects = effects;
@@ -1220,6 +1249,7 @@ export class BackgroundStore {
       const restored: BackgroundManifest = {
         schema: SCHEMA_ID,
         generation: previous.generation + 1,
+        savedThemeId: id,
         background: { ...parsed.background },
         updatedAt: nowIso(),
       };
@@ -1370,6 +1400,8 @@ export class BackgroundStore {
 }
 
 export interface SavedThemeMeta {
+  savedGeneration?: number;
+  activeUpdatedAt?: string;
   id: string;
   name: string;
   type: "image" | "video";

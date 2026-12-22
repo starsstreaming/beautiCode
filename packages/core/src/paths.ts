@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { pendingLibrary, recoverLibrary } from "./library-transaction.js";
 import {
   ACTIVE_DIR_NAME,
   MANIFEST_NAME,
@@ -84,6 +85,7 @@ export async function migrateLegacyDataRoot(
   if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
     throw new Error("Legacy beautiCode data root must be a real directory.");
   }
+  if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Recover the legacy library before migrating.");
   let destinationEntries: string[] = [];
   try {
     const destinationStat = await fs.lstat(destinationRoot);
@@ -107,9 +109,22 @@ export async function migrateLegacyDataRoot(
     }
   }
   if (available.length === 0) return false;
-  await fs.mkdir(destinationRoot, { recursive: true });
-  for (const entry of available) {
-    await copyLegacyTree(path.join(sourceRoot, entry), path.join(destinationRoot, entry));
+  const parent = path.dirname(destinationRoot);
+  await fs.mkdir(parent, { recursive: true });
+  const staging = await fs.mkdtemp(path.join(parent, ".migration-"));
+  try {
+    for (const entry of available) {
+      await copyLegacyTree(path.join(sourceRoot, entry), path.join(staging, entry));
+    }
+    if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Legacy library changed.");
+    try {
+      await fs.rmdir(destinationRoot); // Only an empty destination may be replaced.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    await fs.rename(staging, destinationRoot);
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
   }
   return true;
 }
@@ -135,7 +150,7 @@ export function resolveDataPaths(root: string = defaultDataRoot()): DataPaths {
   };
 }
 
-export async function ensureDataLayout(paths: DataPaths): Promise<void> {
+export async function ensureDataLayout(paths: DataPaths, locked = false): Promise<void> {
   let rootExists = true;
   try {
     const stat = await fs.lstat(paths.root);
@@ -155,6 +170,8 @@ export async function ensureDataLayout(paths: DataPaths): Promise<void> {
   const markerPath = path.join(paths.root, DATA_ROOT_MARKER_NAME);
   let markerValid = false;
   try {
+    const stat = await fs.lstat(markerPath);
+    if (!stat.isFile() || stat.size > 8192) throw new Error("Invalid data-root marker.");
     const raw = await fs.readFile(markerPath, "utf8");
     const marker = JSON.parse(raw) as { schema?: unknown };
     markerValid = marker?.schema === DATA_ROOT_SCHEMA;
@@ -170,6 +187,7 @@ export async function ensureDataLayout(paths: DataPaths): Promise<void> {
   }
 
   if (!markerValid) {
+    if (!locked || await pendingLibrary(paths)) throw new Error("Missing library ownership marker.");
     const entries = rootExists ? await fs.readdir(paths.root) : [];
     const allowedLegacyEntry = (entry: string): boolean =>
       entry === ACTIVE_DIR_NAME ||
@@ -181,6 +199,7 @@ export async function ensureDataLayout(paths: DataPaths): Promise<void> {
       entry === "engine-launcher.log" ||
       entry === "injector.lock" ||
       entry === "store.lock" ||
+      /^\.root-[0-9a-f-]{36}\.tmp$/.test(entry) ||
       entry === "dsh-control.json" ||
       entry === "session-host.json" ||
       entry === "tray-claim.json" ||
@@ -217,14 +236,16 @@ export async function ensureDataLayout(paths: DataPaths): Promise<void> {
       null,
       2,
     )}\n`;
+    const temporary = path.join(paths.root, ".root-" + crypto.randomUUID() + ".tmp");
     try {
-      const handle = await fs.open(markerPath, "wx", 0o600);
+      const handle = await fs.open(temporary, "wx", 0o600);
       try {
         await handle.writeFile(marker, "utf8");
         await handle.sync();
       } finally {
         await handle.close();
       }
+      await fs.rename(temporary, markerPath);
     } catch (error) {
       const code =
         error && typeof error === "object" && "code" in error
@@ -236,13 +257,20 @@ export async function ensureDataLayout(paths: DataPaths): Promise<void> {
       if (existing?.schema !== DATA_ROOT_SCHEMA) {
         throw new Error("beautiCode data-root ownership marker is invalid.");
       }
+    } finally {
+      await fs.rm(temporary, { force: true });
     }
   }
 
-  await fs.mkdir(paths.stagingDir, { recursive: true });
-  await fs.mkdir(paths.snapshotsDir, { recursive: true });
-  await fs.mkdir(paths.savedDir, { recursive: true });
-  await fs.mkdir(paths.runtimeMediaDir, { recursive: true });
+  for (const dir of [paths.stagingDir, paths.snapshotsDir, paths.runtimeMediaDir]) {
+    await fs.mkdir(dir, { recursive: true });
+    if (!(await fs.lstat(dir)).isDirectory()) throw new Error("Unsafe library directory.");
+  }
+  if (locked) {
+    await recoverLibrary(paths);
+    await fs.mkdir(paths.savedDir, { recursive: true });
+  }
+  if (!(await fs.lstat(paths.savedDir)).isDirectory()) throw new Error("Unsafe saved directory.");
 }
 
 /** True iff `candidate` is equal to or strictly inside `root`. */

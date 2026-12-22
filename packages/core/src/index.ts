@@ -18,6 +18,7 @@ export * from "./error-message.js";
 export * from "./media-health.js";
 export * from "./gallery-operations.js";
 export * from "./background-store.js";
+export { mutateLibrary } from "./library-transaction.js";
 export * from "./bundled-gallery.js";
 export * from "./apply-transaction.js";
 export * from "./process-liveness.js";
