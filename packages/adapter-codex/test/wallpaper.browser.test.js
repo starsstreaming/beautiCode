@@ -106,31 +106,11 @@ browserTest("native content shells clear only route plates while reading cards s
 });
 browserTest("real video decode, handoff, mute, seek and fish mode survive modularisation", async (t) => {
     const { page, inject } = await fixture(t);
-    const data = await page.evaluate(async () => {
-        const canvas = document.createElement("canvas");
-        canvas.width = 16;
-        canvas.height = 16;
-        canvas.style.cssText = "position:fixed;top:0;left:0;z-index:2147483647";
-        document.body.append(canvas);
-        const stream = canvas.captureStream(0), recorder = new MediaRecorder(stream, { mimeType: "video/webm" }), parts = [];
-        recorder.ondataavailable = e => parts.push(e.data);
-        const done = new Promise(resolve => recorder.onstop = resolve);
-        recorder.start();
-        const ctx = canvas.getContext("2d");
-        for (let i = 0; i < 8; i++) {
-            ctx.fillStyle = i % 2 ? "#936" : "#69c";
-            ctx.fillRect(0, 0, 16, 16);
-            stream.getVideoTracks()[0].requestFrame();
-            await new Promise(r => setTimeout(r, 100));
-        }
-        recorder.stop();
-        await done;
-        for (const track of stream.getTracks())
-            track.stop();
-        canvas.remove();
-        return await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(new Blob(parts, { type: "video/webm" })); });
-    });
-    assert.ok(data.length > 100, "recorder must emit media bytes");
+    // A headless canvas recorder can emit just a WebM header when no paint is scheduled.
+    // Eight synthetic frames: ffmpeg -f lavfi -i testsrc2=s=32x32:r=10:d=0.8 -c:v libvpx -threads 1 -flags:v +bitexact -fflags +bitexact -an pattern.webm
+    const encoded = await fs.readFile(new URL("./fixtures/moving-pattern.webm.base64", import.meta.url), "utf8");
+    const data = "data:video/webm;base64," + encoded.replace(/\s+/g, "");
+    assert.ok(data.length > 100, "fixture must contain media bytes");
     const decode = await page.evaluate(async (data) => { const v = document.createElement("video"); v.muted = true; v.src = data; try {
         await v.play();
         return { ready: v.readyState, bytes: data.length };
