@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { HOSTS, getHostStatus, parseCommand, runDoctor } from "../src/index.mjs";
+import { classifyDoctor, createDoctor, doctorExitCode, formatDoctor } from "../src/doctor.mjs";
+import { inspectDoctorFiles } from "../src/doctor-files.mjs";
+import { inspectMedia } from "../src/doctor-media.mjs";
+
+const visible = {
+  supported: true, detected: true, bundleReady: true, configured: true,
+  state: "presentation-unverified", guardian: "running", client: "running", cdp: "connected",
+  entry: true, stage: true, style: true, anchor: true, selected: true,
+  media: true, mediaVisible: true, occluded: false, unverifiable: false,
+  theme: "present", runtime: "matched",
+};
+
+test("Doctor only accepts one known host and one output format", () => {
+  for (const host of HOSTS) {
+    assert.deepEqual(parseCommand(["doctor", "--json", "--host", host]), { kind: "doctor", format: "json", host });
+  }
+  for (const args of [["--host"], ["--host", "all"], ["--host", "codex", "--host", "dsh"],
+    ["--markdown", "--json"], ["--json", "--json"], ["--fix"]]) {
+    assert.throws(() => parseCommand(["doctor", ...args]), /doctor/);
+  }
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/beauticode-desktop.mjs", import.meta.url)),
+    "doctor", "--host", "secret-client"], { encoding: "utf8", windowsHide: true });
+  assert.equal(result.status, 2);
+  assert.doesNotMatch(result.stderr, /secret-client/);
+});
+
+test("evidence precedence distinguishes unavailable, failed, cleared and unverified backgrounds", () => {
+  for (const [patch, code] of [
+    [{}, "OK"], [{ theme: "absent" }, "UNVERIFIED"], [{ supported: false }, "UNSUPPORTED"], [{ detected: false }, "NOT_INSTALLED"],
+    [{ configured: false }, "NOT_CONFIGURED"], [{ bundleReady: false }, "RUNTIME_MISSING"],
+    [{ runtime: "missing" }, "RUNTIME_MISSING"], [{ runtime: "invalid" }, "CONFIG_INVALID"],
+    [{ runtime: "different" }, "RUNTIME_DIFFERENT"], [{ state: "conflict" }, "CONFIG_INVALID"],
+    [{ theme: "invalid" }, "CONFIG_INVALID"], [{ theme: "missing" }, "MEDIA_MISSING"],
+    [{ theme: "invalid-media" }, "MEDIA_FAILED"], [{ state: "media-not-ready" }, "MEDIA_FAILED"],
+    [{ client: "closed" }, "NOT_RUNNING"], [{ guardian: "not-running" }, "GUARDIAN_FAILED"],
+    [{ state: "host-ui-updated" }, "UI_CHANGED"], [{ style: false }, "INJECTION_FAILED"],
+    [{ state: "cdp-missing" }, "STARTING"], [{ client: "ambiguous" }, "UNVERIFIED"],
+    [{ selected: false }, "RESTORE_FAILED"], [{ mediaVisible: false }, "OCCLUDED"],
+    [{ occluded: true }, "OCCLUDED"], [{ selected: false, theme: "cleared", occluded: true }, "CLEARED"],
+    [{ selected: false, theme: "absent" }, "NO_BACKGROUND"],
+    [{ cdp: "wrong-host", theme: "cleared", selected: false }, "UNVERIFIED"],
+    [{ media: false, unverifiable: true, mediaVisible: false }, "UNVERIFIED"],
+    [{ state: "ready", media: null }, "UNVERIFIED"], [{ state: "probe-timeout" }, "UNVERIFIED"],
+    [{ state: "plugin-wired", guardian: "not-applicable" }, "UNVERIFIED"],
+  ]) assert.equal(classifyDoctor({ ...visible, ...patch }), code, JSON.stringify(patch));
+});
+
+test("a failed probe cannot suppress other hosts or leak arbitrary diagnostic content", async () => {
+  const secret = "Cookie=private-token C:/Users/Someone/My Movie.mp4";
+  const doctor = createDoctor({
+    hosts: ["codex", "workbuddy"], defaultOptions: () => ({ platform: "win32", home: os.tmpdir(), env: {} }),
+    detectHostAvailability: () => ({ available: true }),
+    getHostStatus: () => ({ installed: true, runtimeReady: true, missingRuntime: [] }),
+    runHostHealth: async host => {
+      if (host === "codex") throw new Error(secret);
+      return { ...visible, state: secret, opaqueSelectors: [secret], reason: secret, entry: secret, client: secret };
+    },
+  });
+  const report = await doctor();
+  assert.deepEqual(report.hosts.map(r => r.evidence.state), ["probe-failed", "unknown"]);
+  assert.equal(report.hosts[1].evidence.opaqueSelectorCount, 1);
+  for (const format of ["json", "text", "markdown"]) {
+    const result = formatDoctor(report, format);
+    assert.doesNotMatch(result, /Cookie|private-token|Someone|Movie|\x1b/);
+    assert.match(result, /workbuddy/);
+  }
+  assert.equal(doctorExitCode(report), 1);
+});
+
+test("WorkBuddy diagnosis tracks runtime drift, clear, file moves and bad config without writing state", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc 私人 空格-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { LOCALAPPDATA: home, APPDATA: home, XDG_CONFIG_HOME: home };
+  const runtimeRoot = path.join(home, "bundle");
+  const directory = path.join(home, "beautiCode", "runtime", "workbuddy");
+  const version = "v-1734861600123-48192-a1b2c3d4";
+  const entrypoint = "scripts/wb-cdp-runner.mjs";
+  function write(file, body) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  }
+  const pointer = path.join(directory, "current.json");
+  write(pointer, JSON.stringify({ schema: "beauticode.runtime/v1", host: "workbuddy", version, entrypoint }));
+  const current = path.join(directory, "versions", version);
+  for (const name of [entrypoint, "packages/core/dist/media-health.js", "packages/adapter-workbuddy/dist/index.js",
+    "packages/adapter-workbuddy/dist/contract.js"]) {
+    write(path.join(current, name), "same");
+    write(path.join(runtimeRoot, "workbuddy", name), "same");
+  }
+  const file = path.join(home, "personal image.png");
+  const bar = "packages/adapter-workbuddy/dist/background-bar.js";
+  write(path.join(current, bar), "export const BACKGROUND_BAR_VERSION = 'v10.8';");
+  write(path.join(runtimeRoot, "workbuddy", bar), "export const BACKGROUND_BAR_VERSION = 'v10.8';");
+  const state = path.join(home, "beauticode", "state.json");
+  write(file, "fixture");
+  write(state, JSON.stringify({ wallpaper: file, activeThemeId: "sensitive" }));
+  let health = visible;
+  const probe = () => runDoctor("workbuddy", {
+    home, env, runtimeRoot, platform: process.platform === "win32" ? "win32" : "linux",
+    exists: () => true,
+    spawnSync: (_, args) => {
+      assert.deepEqual(args.slice(1), ["status", "--machine-status"]);
+      return { status: 0, stdout: JSON.stringify({ running: true, health }) };
+    },
+  });
+  const first = await probe();
+  assert.equal(first.hosts[0].code, "OK");
+  assert.equal(first.hosts[0].evidence.runtimeVersion, "v10.8");
+  assert.equal(doctorExitCode(first), 0);
+  assert.doesNotMatch(JSON.stringify(first), /personal|sensitive|私人|48192|a1b2c3d4/);
+  write(path.join(current, entrypoint), "different");
+  assert.equal((await probe()).hosts[0].code, "RUNTIME_DIFFERENT");
+  write(path.join(current, entrypoint), "same");
+  fs.renameSync(file, file + ".moved");
+  assert.equal((await probe()).hosts[0].code, "MEDIA_MISSING");
+  health = { ...visible, state: "no-background", selected: false, media: false, mediaVisible: false };
+  write(state, JSON.stringify({ cleared: true, wallpaper: file }));
+  assert.equal((await probe()).hosts[0].code, "CLEARED");
+  write(state, "{");
+  assert.equal((await probe()).hosts[0].code, "CONFIG_INVALID");
+  assert.equal(fs.readFileSync(state, "utf8"), "{");
+  write(state, "{}");
+  write(pointer, JSON.stringify({ version: "../private" }));
+  assert.equal((await probe()).hosts[0].code, "CONFIG_INVALID");
+});
+
+test("unsupported and unconfigured clients do not spawn setup or install commands", async () => {
+  let calls = 0;
+  const options = { platform: "linux", home: "/empty", env: {}, exists: () => true,
+    spawnSync: () => { calls++; throw new Error("must not spawn"); } };
+  const result = await runDoctor("doubaowork", options);
+  assert.equal(result.hosts[0].code, "UNSUPPORTED");
+  assert.equal(calls, 0);
+  const noClient = await runDoctor("cursor", { ...options, exists: file => file.includes("runtime") });
+  assert.equal(noClient.hosts[0].code, "NOT_INSTALLED");
+  assert.equal(calls, 0);
+});
+
+test("core active manifests distinguish local, managed and absent themes without initializing storage", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-active-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const options = { home, env: { LOCALAPPDATA: home, XDG_DATA_HOME: home }, platform: process.platform };
+  const dir = path.join(home, "beautiCode", "hosts", "codex", "active");
+  const inspect = () => inspectDoctorFiles("codex", options).theme;
+  assert.equal(inspect(), "absent");
+  assert.deepEqual(fs.readdirSync(home), []);
+  fs.mkdirSync(dir, { recursive: true });
+  const save = background => fs.writeFileSync(path.join(dir, "background.json"),
+    JSON.stringify({ schema: "beauticode.background/v1", background }));
+  save(null);
+  assert.equal(inspect(), "empty");
+  save({ type: "video", source: { kind: "local", path: path.join(home, "gone.mp4") } });
+  assert.equal(inspect(), "missing");
+  save({ type: "image", source: { kind: "managed", file: "../private" } });
+  assert.equal(inspect(), "invalid");
+  save({ type: "image", image: "fixture.png" });
+  fs.writeFileSync(path.join(dir, "fixture.png"), "fixture");
+  assert.equal(inspect(), "present");
+});
+
+test("Codex installation and Doctor follow the installer when DSH overrides its root", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-roots-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { LOCALAPPDATA: home, BEAUTICODE_DATA_ROOT: path.join(home, "dsh-data") };
+  const options = { platform: "win32", home, env };
+  const plugin = path.join(home, "beautiCode", "codex-plugin");
+  fs.mkdirSync(plugin, { recursive: true });
+  fs.writeFileSync(path.join(plugin, "codex-watchdog.mjs"), "// fixture");
+  fs.writeFileSync(path.join(plugin, "current.json"), "{");
+  assert.equal(getHostStatus("codex", options).installed, true);
+  assert.equal(inspectDoctorFiles("codex", options).runtime, "invalid");
+  assert.equal(fs.existsSync(env.BEAUTICODE_DATA_ROOT), false);
+});
+
+test("media metadata checks reject redirected parents, timeouts and descriptor-only evidence", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-check-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, "target");
+  const link = path.join(home, "alias");
+  fs.mkdirSync(dir);
+  fs.symlinkSync(dir, link, process.platform === "win32" ? "junction" : "dir");
+  const descriptor = path.join(dir, "project.json");
+  fs.writeFileSync(descriptor, "{}");
+  assert.equal(inspectMedia(descriptor, process.platform), "unknown");
+  assert.equal(inspectMedia(path.join(link, "absent.png"), process.platform), "unknown");
+  for (const file of ["//remote/share/file", "relative.png", "file:///private", "\\\\server\\share\\image"]) {
+    assert.equal(inspectMedia(file, process.platform, () => assert.fail("unexpected probe")), "unknown");
+  }
+  let called = false;
+  assert.equal(inspectMedia(path.join(dir, "private.jpg"), process.platform, (_, args, opts) => {
+    called = true;
+    assert.doesNotMatch(args.join(" "), /private\.jpg/);
+    assert.ok(opts.timeout > 0 && opts.timeout <= 4000);
+    return { error: { code: "ETIMEDOUT" } };
+  }), "unknown");
+  assert.equal(called, true);
+});
+
+test("Linux theme roots follow the Codex store and the DSH bridge separately", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-xdg-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { XDG_DATA_HOME: path.join(home, "data") };
+  for (const [host, base] of [["codex", path.join(env.XDG_DATA_HOME, "beautiCode")], ["dsh", path.join(home, ".beauticode")]]) {
+    const dir = path.join(base, "hosts", host, "active");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "background.json"), JSON.stringify({ schema: "beauticode.background/v1", background: null }));
+    const vars = host === "codex" ? { ...env, LOCALAPPDATA: path.join(home, "launcher") } : env;
+    assert.equal(inspectDoctorFiles(host, { platform: "linux", home, env: vars }).theme, "empty");
+  }
+});

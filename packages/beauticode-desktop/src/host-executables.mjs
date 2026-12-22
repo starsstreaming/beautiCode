@@ -5,6 +5,14 @@ function xdgDir(env, key, home, fallback) {
   return value && path.isAbsolute(value) ? value : path.join(home, ...fallback);
 }
 
+/** Match pluginHome() in integrations/codex-desktop/cli.js, including override precedence. */
+export function codexPluginHome({ env, platform, home }) {
+  const local = env.LOCALAPPDATA || env.BEAUTICODE_DATA_ROOT;
+  if (local) return path.join(local, "beautiCode", "codex-plugin");
+  if (platform === "linux") return path.join(xdgDir(env, "XDG_DATA_HOME", home, [".local", "share"]), "beautiCode", "codex-plugin");
+  return path.join(home, ".beauticode", "codex-plugin");
+}
+
 function windowsExecutableCandidates(host, env, home) {
   const local = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const programFiles = env.ProgramFiles || "C:\\Program Files";

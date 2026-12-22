@@ -11,7 +11,9 @@ const root = path.resolve(here, "..");
 test("desktop source workspace can be installed for cross-platform validation", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   assert.equal(manifest.name, "beauticode-desktop");
-  assert.equal(manifest.version, "0.1.0-test.12");
+  const lock = JSON.parse(fs.readFileSync(path.join(root, "../../package-lock.json"), "utf8"));
+  assert.equal(manifest.version, lock.packages["packages/beauticode-desktop"].version);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
   assert.equal(manifest.private, false);
   assert.equal(manifest.os, undefined);
   assert.equal(manifest.bin["beauticode-desktop"], "./bin/beauticode-desktop.mjs");

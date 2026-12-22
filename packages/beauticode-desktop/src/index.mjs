@@ -1,12 +1,14 @@
 import os from "node:os";
 import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
-import { linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
+import { codexPluginHome, linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { queryWindowsInstallRecords, resolveRegisteredExecutable } from "./windows-host-install.mjs";
 import { createHealthRunner } from "./health.mjs";
+import { createDoctor } from "./doctor.mjs";
+export { formatDoctor, doctorExitCode } from "./doctor.mjs";
 import { installHostQuickShortcut, removeLinuxQuickShortcut, removeWindowsQuickShortcut } from "./quick-shortcuts.mjs";
 
 export { resolveRegisteredExecutable, writeVerifiedExecutableRecord } from "./windows-host-install.mjs";
@@ -131,6 +133,20 @@ export function parseCommand(argv) {
     return { kind: "help" };
   }
   const host = args[0].toLowerCase();
+  if (host === "doctor") {
+    const result = { kind: "doctor", host: null, format: "text" };
+    for (let i = 1; i < args.length; i++) {
+      const option = args[i];
+      if (option === "--host" && !result.host && HOSTS.includes(args[i + 1])) {
+        result.host = args[++i];
+      } else if (["--json", "--markdown"].includes(option) && result.format === "text") {
+        result.format = option.slice(2);
+      } else {
+        throw new Error("用法：doctor [--host <dsh|codex|workbuddy|cursor|doubao|doubaowork>] [--json|--markdown]");
+      }
+    }
+    return result;
+  }
   if (host === "all") {
     const command = (args[1] || "").toLowerCase();
     if (command !== "install" && command !== "status" && command !== "health") throw new Error("all 仅支持 install、status 或 health。");
@@ -148,6 +164,7 @@ export function helpText(cliName = "beauticode-desktop", platform = process.plat
   const lines = [
     `用法：${cliName} <dsh|codex|workbuddy|cursor|doubao|doubaowork> <install|status|uninstall|health>`,
     `      ${cliName} all <install|status|health>`,
+    `      ${cliName} doctor [--host <宿主>] [--json|--markdown]  只读脱敏诊断`,
     "",
     "宿主：dsh、codex、workbuddy、cursor、doubao、doubaowork",
     "命令：install 安装后台接线；status 检查守护；health 检查宿主、CDP 与背景入口；uninstall 卸载后台接线",
@@ -180,7 +197,6 @@ function defaultOptions(options = {}) {
 
 function installationMarkers(host, options) {
   const { home, env, platform } = options;
-  const localAppData = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const appData = env.APPDATA || path.join(home, "AppData", "Roaming");
   if (host === "dsh") {
     const dshHome = env.DSH_HOME || path.join(home, ".dsh");
@@ -191,10 +207,7 @@ function installationMarkers(host, options) {
     ];
   }
   if (host === "codex") {
-    const root = env.BEAUTICODE_DATA_ROOT || (platform === "linux"
-      ? env.LOCALAPPDATA || xdgDir(env, "XDG_DATA_HOME", home, [".local", "share"])
-      : localAppData);
-    return [path.join(root, "beautiCode", "codex-plugin", "codex-watchdog.mjs")];
+    return [path.join(codexPluginHome(options), "codex-watchdog.mjs")];
   }
   if (host === "workbuddy") {
     if (platform === "win32") return [canonicalStartupMarker("wb", env, home)];
@@ -498,3 +511,4 @@ const health = createHealthRunner({
 });
 export const runHostHealth = health.runHostHealth;
 export const runAllHealth = health.runAllHealth;
+export const runDoctor = createDoctor({ hosts: HOSTS, defaultOptions, getHostStatus, detectHostAvailability, runHostHealth });

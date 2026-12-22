@@ -46,7 +46,7 @@ shortcuts. It does not start the desktop clients. Use `all status` and
 
 The command prepares supported clients already installed on the PC and creates
 `beautiCode Codex (背景)`, `beautiCode WorkBuddy (背景)`, `beautiCode Cursor (背景)`
-and `beautiCode Doubao (背景)` shortcuts in the current user's Start Menu for
+`beautiCode Doubao (背景)` and `beautiCode DoubaoWork (背景)` shortcuts in the current user's Start Menu for
 installed hosts. Open one of these shortcuts to pass CDP at the first launch.
 The installer does not start clients or change their original icons or binaries.
 Node.js >=22 is required.
@@ -57,6 +57,7 @@ beauticode-desktop codex install|status|uninstall|health
 beauticode-desktop workbuddy install|status|uninstall|health
 beauticode-desktop cursor install|status|uninstall|health
 beauticode-desktop doubao install|status|uninstall|health
+beauticode-desktop doubaowork install|status|uninstall|health
 beauticode-desktop all install|status|health
 ```
 
@@ -78,6 +79,28 @@ your session; close that client normally and open its background shortcut.
 paths that detection cannot find, or to uninstall a host individually. Cursor
 can also be discovered from a verified Windows uninstall registration (for
 example, a non-default `D:\cursor` install).
+
+Doubao Work uses its own Windows registration, `DoubaoWork.exe`, state and shortcut.
+Its guardian only attaches to a compatible session. It does not restart the client.
+If you installed a new package, check its help and run the relevant host's
+`install` when ready to refresh an older local runtime.
+
+## Doctor
+
+Run `beauticode-desktop doctor` for all hosts or add `--host doubaowork` to focus on one.
+Choose `--json` for automation or `--markdown > doctor.md` for an issue attachment.
+Doctor only reads local state and existing health probes. It does not start, stop or
+repair clients, send reports, or include paths, media names, raw errors or page contents.
+Review the file before sharing. Stable 1.0.1 and test.22 predate this command.
+
+Exit 0 means every selected host returned `OK`, `CLEARED` or `NO_BACKGROUND`.
+Exit 1 means at least one result needs attention or could not be verified, including
+absent hosts. Exit 2 indicates incorrect arguments or a CLI error. Each JSON host
+includes a stable code, reason, advice, action and update flags, and limited evidence.
+An entry check alone (Codex), plugin wiring (DSH), or an opaque iframe cannot
+confirm rendered media. Even `OK` covers only measured visibility and known backdrops.
+
+## Health
 
 `all health` is a read-only live snapshot. It reports installation and
 guardian state, whether the host is open, loopback CDP connectivity, the host

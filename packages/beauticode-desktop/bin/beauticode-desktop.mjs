@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { getAllStatus, helpText, parseCommand, runAllHealth, runAllInstall, runHostCommand, runHostHealth, statusText } from "../src/index.mjs";
+import { doctorExitCode, formatDoctor, getAllStatus, helpText, parseCommand, runAllHealth, runAllInstall, runDoctor, runHostCommand, runHostHealth, statusText } from "../src/index.mjs";
 
 try {
   const command = parseCommand(process.argv.slice(2));
@@ -7,7 +7,11 @@ try {
     process.stdout.write(`${helpText()}\n`);
     process.exit(0);
   }
-  if (command.kind === "all") {
+  if (command.kind === "doctor") {
+    const report = await runDoctor(command.host);
+    process.stdout.write(formatDoctor(report, command.format) + "\n");
+    process.exitCode = doctorExitCode(report);
+  } else if (command.kind === "all") {
     const result = command.command === "status" ? getAllStatus()
       : command.command === "health" ? await runAllHealth()
         : runAllInstall();
