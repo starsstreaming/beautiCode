@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运行诊断 · beautiCode</title>
+<link rel="stylesheet" href="./doctor.css">
+<script defer src="./doctor.js"></script>
+</head>
+<body>
+<main>
+<header><div><div class="brand">beautiCode / Doctor</div><h1>运行诊断</h1></div>
+<nav><button id="copy" disabled>复制脱敏报告</button><button id="refresh">重新检测</button></nav></header>
+<p role="status" id="status">正在读取运行状态…</p>
+<section aria-labelledby="title"><h2 id="title">客户端</h2>
+<div id="hosts" aria-live="polite"></div></section>
+<section aria-labelledby="themes"><h2 id="themes">主题与媒体</h2><div id="library"></div></section>
+<footer>仅检查本机状态。复制的报告不含主题名、媒体路径、会话或账户信息。修复命令默认只显示预览。</footer>
+</main>
+</body>
+</html>
