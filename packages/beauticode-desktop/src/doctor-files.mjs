@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
-import { xdgDir } from "./host-executables.mjs";
+import { codexPluginHome, xdgDir } from "./host-executables.mjs";
 
 function readObject(file) {
   try {
@@ -89,7 +89,7 @@ export function inspectDoctorFiles(host, options) {
     return {
       runtimeVersion: /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) ? version : null,
       runtime: version ? "plugin" : "unknown",
-      theme: inspectActive(path.join(env.BEAUTICODE_DATA_ROOT || base, "hosts", host), platform),
+      theme: inspectActive(path.join(env.BEAUTICODE_DATA_ROOT || (env.LOCALAPPDATA ? base : path.join(home, ".beauticode")), "hosts", host), platform),
     };
   }
   const codex = host === "codex";
@@ -98,7 +98,7 @@ export function inspectDoctorFiles(host, options) {
   const hostDir = path.join(base, "hosts", host);
   const theme = codex ? inspectActive(hostDir, platform) : inspectTheme(wb ? path.join(config, "beauticode") : hostDir, platform);
   const name = codex ? "codex-plugin" : host;
-  const directory = codex ? path.join(env.BEAUTICODE_DATA_ROOT || local, "beautiCode", name) : path.join(base, "runtime", name);
+  const directory = codex ? codexPluginHome(options) : path.join(base, "runtime", name);
   const pointer = readObject(path.join(directory, "current.json"));
   const entry = codex ? "codex-watchdog.mjs" : wb ? "scripts/wb-cdp-runner.mjs" : "scripts/desktop-cdp-runner.mjs";
   if (pointer === "absent") return { theme, runtime: "missing", runtimeVersion: null };

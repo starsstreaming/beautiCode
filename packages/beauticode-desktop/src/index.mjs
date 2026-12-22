@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
-import { linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
+import { codexPluginHome, linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -197,7 +197,6 @@ function defaultOptions(options = {}) {
 
 function installationMarkers(host, options) {
   const { home, env, platform } = options;
-  const localAppData = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const appData = env.APPDATA || path.join(home, "AppData", "Roaming");
   if (host === "dsh") {
     const dshHome = env.DSH_HOME || path.join(home, ".dsh");
@@ -208,10 +207,7 @@ function installationMarkers(host, options) {
     ];
   }
   if (host === "codex") {
-    const root = env.BEAUTICODE_DATA_ROOT || (platform === "linux"
-      ? env.LOCALAPPDATA || xdgDir(env, "XDG_DATA_HOME", home, [".local", "share"])
-      : localAppData);
-    return [path.join(root, "beautiCode", "codex-plugin", "codex-watchdog.mjs")];
+    return [path.join(codexPluginHome(options), "codex-watchdog.mjs")];
   }
   if (host === "workbuddy") {
     if (platform === "win32") return [canonicalStartupMarker("wb", env, home)];

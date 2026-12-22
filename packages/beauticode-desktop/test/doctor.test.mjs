@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { HOSTS, parseCommand, runDoctor } from "../src/index.mjs";
+import { HOSTS, getHostStatus, parseCommand, runDoctor } from "../src/index.mjs";
 import { classifyDoctor, createDoctor, doctorExitCode, formatDoctor } from "../src/doctor.mjs";
 import { inspectDoctorFiles } from "../src/doctor-files.mjs";
 
@@ -160,4 +160,18 @@ test("core active manifests distinguish local, managed and absent themes without
   save({ type: "image", image: "fixture.png" });
   fs.writeFileSync(path.join(dir, "fixture.png"), "fixture");
   assert.equal(inspect(), "present");
+});
+
+test("Codex installation and Doctor follow the installer when DSH overrides its root", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-roots-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { LOCALAPPDATA: home, BEAUTICODE_DATA_ROOT: path.join(home, "dsh-data") };
+  const options = { platform: "win32", home, env };
+  const plugin = path.join(home, "beautiCode", "codex-plugin");
+  fs.mkdirSync(plugin, { recursive: true });
+  fs.writeFileSync(path.join(plugin, "codex-watchdog.mjs"), "// fixture");
+  fs.writeFileSync(path.join(plugin, "current.json"), "{");
+  assert.equal(getHostStatus("codex", options).installed, true);
+  assert.equal(inspectDoctorFiles("codex", options).runtime, "invalid");
+  assert.equal(fs.existsSync(env.BEAUTICODE_DATA_ROOT), false);
 });
