@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>主题管理器 2.0 · beautiCode</title>
+  <link rel="stylesheet" href="./manager.css">
+</head>
+<body>
+  <a class="skip-link" href="#theme-list">跳到主题列表</a>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">bc</span>
+      <div>
+        <h1>主题管理器 2.0</h1>
+        <p class="subtitle">管理本地图片与视频壁纸，支持批量操作、收藏与缺失媒体修复</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="host-label" class="host-pill" data-role="host">宿主加载中</span>
+      <a class="link-button" href="./doctor.html">打开诊断 Doctor</a>
+      <button id="refresh-button" class="button" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+  <div id="status-message" class="status-line" role="status" aria-live="polite"></div>
+
+  <section class="toolbar" aria-label="筛选与批量操作">
+    <div class="toolbar-row">
+      <div class="field search-field">
+        <label for="search-input">搜索主题</label>
+        <input id="search-input" type="search" placeholder="名称、标签或宿主" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="filter-type">类型</label>
+        <select id="filter-type">
+          <option value="all">全部类型</option>
+          <option value="image">图片</option>
+          <option value="video">视频</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="filter-tag">标签</label>
+        <select id="filter-tag"><option value="">全部标签</option></select>
+      </div>
+      <div class="field">
+        <label for="filter-status">状态</label>
+        <select id="filter-status">
+          <option value="all">全部主题</option>
+          <option value="favorite">仅收藏</option>
+          <option value="recent">最近使用</option>
+          <option value="missing">缺失媒体</option>
+          <option value="current">当前启用</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="sort-select">排序</label>
+        <select id="sort-select">
+          <option value="saved-desc">保存时间（新到旧）</option>
+          <option value="saved-asc">保存时间（旧到新）</option>
+          <option value="used-desc">最近使用</option>
+          <option value="name-asc">名称（A-Z）</option>
+          <option value="name-desc">名称（Z-A）</option>
+          <option value="bytes-desc">体积（大到小）</option>
+          <option value="bytes-asc">体积（小到大）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="toolbar-row batch-row">
+      <label class="select-all">
+        <input id="select-all" type="checkbox">
+        <span>全选当前结果</span>
+      </label>
+      <span id="selection-count" class="selection-count">未选择主题</span>
+      <div class="batch-actions" role="group" aria-label="批量操作">
+        <button id="batch-apply" class="button button-primary" type="button" disabled>启用所选</button>
+        <button id="batch-favorite" class="button" type="button" disabled>添加收藏</button>
+        <button id="batch-unfavorite" class="button" type="button" disabled>取消收藏</button>
+        <button id="batch-tag" class="button" type="button" disabled>编辑标签</button>
+        <button id="batch-rename" class="button" type="button" disabled>批量重命名</button>
+        <button id="batch-delete" class="button button-danger" type="button" disabled>删除所选</button>
+      </div>
+    </div>
+    <details id="batch-panel" class="batch-panel">
+      <summary id="batch-panel-title">批量编辑</summary>
+      <form id="batch-form" class="batch-form">
+        <div class="field">
+          <label for="batch-name-input">名称前缀（可选，按顺序编号）</label>
+          <input id="batch-name-input" type="text" placeholder="例如：工作台">
+        </div>
+        <div class="field">
+          <label for="batch-tags-input">标签（逗号或空格分隔）</label>
+          <input id="batch-tags-input" type="text" placeholder="例如：工作, 夜色">
+        </div>
+        <div class="batch-form-actions">
+          <button id="batch-save" class="button button-primary" type="submit">保存批量修改</button>
+          <button id="batch-cancel" class="button" type="button">取消</button>
+        </div>
+      </form>
+    </details>
+  </section>
+
+  <div class="layout">
+    <main class="content">
+      <section class="panel" aria-labelledby="list-title">
+        <div class="panel-head">
+          <h2 id="list-title">主题列表</h2>
+          <p id="result-summary" class="muted"></p>
+        </div>
+        <div id="theme-list" class="theme-grid" role="list" tabindex="-1"></div>
+        <div id="empty-state" class="empty-state" hidden></div>
+      </section>
+
+      <section id="storage-section" class="panel storage-panel" aria-labelledby="storage-title">
+        <div class="panel-head">
+          <h2 id="storage-title">存储明细</h2>
+          <p class="muted">按类型、标签和单主题大小统计本地占用，数据来自主题库</p>
+        </div>
+        <div class="storage-grid">
+          <div class="storage-card"><span>主题总数</span><strong id="storage-total">0</strong></div>
+          <div class="storage-card"><span>总占用</span><strong id="storage-bytes">0 B</strong></div>
+          <div class="storage-card"><span>图片 / 视频</span><strong id="storage-types">0 / 0</strong></div>
+          <div class="storage-card"><span>缺失媒体</span><strong id="storage-missing">0</strong></div>
+        </div>
+        <div class="storage-bars">
+          <div><span>图片</span><progress id="bar-image" max="100" value="0"></progress><span id="storage-image-bytes">0 B</span></div>
+          <div><span>视频</span><progress id="bar-video" max="100" value="0"></progress><span id="storage-video-bytes">0 B</span></div>
+        </div>
+        <h3>标签占用</h3>
+        <ul id="storage-tags" class="storage-tags"></ul>
+        <h3>最大主题</h3>
+        <ol id="storage-largest" class="storage-largest"></ol>
+      </section>
+    </main>
+
+    <aside id="detail-panel" class="detail-panel" aria-labelledby="detail-title" aria-live="polite">
+      <div class="detail-empty">
+        <h2 id="detail-title">主题详情</h2>
+        <p class="muted">选择一个主题以查看预览、编辑信息或执行操作。</p>
+      </div>
+    </aside>
+  </div>
+
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
+    <form method="dialog" class="dialog-form">
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-message"></p>
+      <p id="confirm-note" class="muted"></p>
+      <div class="dialog-actions">
+        <button id="confirm-cancel" class="button" type="button">取消</button>
+        <button id="confirm-ok" class="button button-danger" type="button">确认</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="./manager.js"></script>
+</body>
+</html>
