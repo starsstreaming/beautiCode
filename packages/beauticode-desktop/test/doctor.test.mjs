@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { HOSTS, getHostStatus, parseCommand, runDoctor } from "../src/index.mjs";
 import { classifyDoctor, createDoctor, doctorExitCode, formatDoctor } from "../src/doctor.mjs";
 import { inspectDoctorFiles } from "../src/doctor-files.mjs";
+import { inspectMedia } from "../src/doctor-media.mjs";
 
 const visible = {
   supported: true, detected: true, bundleReady: true, configured: true,
@@ -132,18 +133,21 @@ test("WorkBuddy diagnosis tracks runtime drift, clear, file moves and bad config
 });
 
 test("unsupported and unconfigured clients do not spawn setup or install commands", async () => {
+  let calls = 0;
   const options = { platform: "linux", home: "/empty", env: {}, exists: () => true,
-    spawnSync: () => { throw new Error("must not spawn"); } };
+    spawnSync: () => { calls++; throw new Error("must not spawn"); } };
   const result = await runDoctor("doubaowork", options);
   assert.equal(result.hosts[0].code, "UNSUPPORTED");
+  assert.equal(calls, 0);
   const noClient = await runDoctor("cursor", { ...options, exists: file => file.includes("runtime") });
   assert.equal(noClient.hosts[0].code, "NOT_INSTALLED");
+  assert.equal(calls, 0);
 });
 
 test("core active manifests distinguish local, managed and absent themes without initializing storage", t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-active-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const options = { home, env: { LOCALAPPDATA: home }, platform: process.platform };
+  const options = { home, env: { LOCALAPPDATA: home, XDG_DATA_HOME: home }, platform: process.platform };
   const dir = path.join(home, "beautiCode", "hosts", "codex", "active");
   const inspect = () => inspectDoctorFiles("codex", options).theme;
   assert.equal(inspect(), "absent");
@@ -174,4 +178,41 @@ test("Codex installation and Doctor follow the installer when DSH overrides its 
   assert.equal(getHostStatus("codex", options).installed, true);
   assert.equal(inspectDoctorFiles("codex", options).runtime, "invalid");
   assert.equal(fs.existsSync(env.BEAUTICODE_DATA_ROOT), false);
+});
+
+test("media metadata checks reject redirected parents, timeouts and descriptor-only evidence", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-check-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, "target");
+  const link = path.join(home, "alias");
+  fs.mkdirSync(dir);
+  fs.symlinkSync(dir, link, process.platform === "win32" ? "junction" : "dir");
+  const descriptor = path.join(dir, "project.json");
+  fs.writeFileSync(descriptor, "{}");
+  assert.equal(inspectMedia(descriptor, process.platform), "unknown");
+  assert.equal(inspectMedia(path.join(link, "absent.png"), process.platform), "unknown");
+  for (const file of ["//remote/share/file", "relative.png", "file:///private", "\\\\server\\share\\image"]) {
+    assert.equal(inspectMedia(file, process.platform, () => assert.fail("unexpected probe")), "unknown");
+  }
+  let called = false;
+  assert.equal(inspectMedia(path.join(dir, "private.jpg"), process.platform, (_, args, opts) => {
+    called = true;
+    assert.doesNotMatch(args.join(" "), /private\.jpg/);
+    assert.ok(opts.timeout > 0 && opts.timeout <= 4000);
+    return { error: { code: "ETIMEDOUT" } };
+  }), "unknown");
+  assert.equal(called, true);
+});
+
+test("Linux theme roots follow the Codex store and the DSH bridge separately", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-xdg-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { XDG_DATA_HOME: path.join(home, "data") };
+  for (const [host, base] of [["codex", path.join(env.XDG_DATA_HOME, "beautiCode")], ["dsh", path.join(home, ".beauticode")]]) {
+    const dir = path.join(base, "hosts", host, "active");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "background.json"), JSON.stringify({ schema: "beauticode.background/v1", background: null }));
+    const vars = host === "codex" ? { ...env, LOCALAPPDATA: path.join(home, "launcher") } : env;
+    assert.equal(inspectDoctorFiles(host, { platform: "linux", home, env: vars }).theme, "empty");
+  }
 });

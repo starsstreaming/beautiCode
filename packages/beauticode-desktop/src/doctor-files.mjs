@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
 import { codexPluginHome, xdgDir } from "./host-executables.mjs";
+import { inspectMedia } from "./doctor-media.mjs";
 
 function readObject(file) {
   try {
@@ -11,20 +12,6 @@ function readObject(file) {
     return value && typeof value === "object" && !Array.isArray(value) ? value : "invalid";
   } catch (error) {
     return error.code === "ENOENT" ? "absent" : "invalid";
-  }
-}
-
-function inspectMedia(file, platform) {
-  if (typeof file !== "string" || !file || file.includes("\0")) return "invalid";
-  // Never probe UNC, device, URL or relative paths supplied by saved state.
-  if (platform === "win32" ? !/^[a-z]:[\\/]/i.test(file) : !/^\/[^/]/.test(file)) return "unknown";
-  if (platform === "win32" && /[\\/](?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$|[\\/])/i.test(file)) return "unknown";
-  try {
-    const info = fs.lstatSync(file);
-    if (info.isSymbolicLink()) return "unknown";
-    return info.isFile() && info.size > 0 ? "present" : "invalid-media";
-  } catch (error) {
-    return ["ENOENT", "ENOTDIR"].includes(error.code) ? "missing" : "unknown";
   }
 }
 
@@ -95,7 +82,9 @@ export function inspectDoctorFiles(host, options) {
   const codex = host === "codex";
   const wb = host === "workbuddy";
   const config = linux ? xdgDir(env, "XDG_CONFIG_HOME", home, [".config"]) : env.APPDATA || path.join(home, "AppData", "Roaming");
-  const hostDir = path.join(base, "hosts", host);
+  // The Codex session uses core's XDG store on Linux even with a Windows-style launcher override.
+  const store = codex && linux ? path.join(env.XDG_DATA_HOME ?? path.join(home, ".local", "share"), "beautiCode") : base;
+  const hostDir = path.join(store, "hosts", host);
   const theme = codex ? inspectActive(hostDir, platform) : inspectTheme(wb ? path.join(config, "beauticode") : hostDir, platform);
   const name = codex ? "codex-plugin" : host;
   const directory = codex ? codexPluginHome(options) : path.join(base, "runtime", name);
