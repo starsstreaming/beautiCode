@@ -1075,13 +1075,16 @@ export class BackgroundStore {
         }
         const updatedAt = Date.parse(meta.videoPositionUpdatedAt ?? "");
         if (guard.sampledAt !== undefined &&
-            (!Number.isFinite(guard.sampledAt) || updatedAt > guard.sampledAt)) {
+            (!Number.isSafeInteger(guard.sampledAt) || guard.sampledAt < 0 ||
+             guard.sampledAt > 8.64e15 || updatedAt > guard.sampledAt)) {
           return { ok: false, positionSec: null, stale: "sample", error: "Playback sample superseded." };
         }
       }
       const prev = normalizeVideoPositionSec(meta.videoPositionSec);
-      // Skip identical position (same ms) to avoid thrashing the disk every poll.
-      if (prev != null && prev === pos) {
+      // A guarded equal position can be a later seek or loop. Keep its
+      // sample watermark so an earlier, different sample cannot undo it.
+      if (prev != null && prev === pos && (guard?.sampledAt === undefined ||
+          Date.parse(meta.videoPositionUpdatedAt ?? "") === guard.sampledAt)) {
         return { ok: true, positionSec: pos };
       }
       const next: SavedThemeMeta = {
@@ -1089,7 +1092,7 @@ export class BackgroundStore {
         id: typeof meta.id === "string" ? meta.id : id,
         type: "video",
         videoPositionSec: pos,
-        videoPositionUpdatedAt: nowIso(),
+        videoPositionUpdatedAt: guard?.sampledAt === undefined ? nowIso() : new Date(guard.sampledAt).toISOString(),
       };
       await this.#writeJsonAtomic(path.join(dir, SAVED_META_NAME), next);
       return { ok: true, positionSec: pos };

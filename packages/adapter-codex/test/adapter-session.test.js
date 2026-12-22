@@ -221,6 +221,22 @@ test("Codex drains a pending theme deletion before releasing the session lock", 
   assert.equal(session.releaseLock, null);
 });
 
+test("a queued switch reserves ownership before immediate delete, save and reapply", async t => {
+  const { session, a } = await themeFixture(t);
+  const { theme } = await session.applyAndSaveTheme(a, "First");
+  const applying = session.useSavedTheme(theme.id);
+  const busy = session.isBusy;
+  const [result, deletion, save, reapply] = await Promise.allSettled([
+    applying, session.deleteSavedTheme(theme.id), session.saveCurrentTheme("Second"), session.reapply(),
+  ]);
+  assert.equal(busy, true);
+  assert.equal(result.value.ok, true);
+  assert.match(deletion.reason.message, /already in progress/);
+  assert.match(save.reason.message, /already in progress/);
+  assert.equal(reapply.value.ok, false);
+  assert.equal(session.isBusy, false);
+});
+
 test("Codex serializes window selections and keeps the last valid switch", async (t) => {
   const { session, a, b } = await themeFixture(t);
   const first = await session.applyAndSaveTheme(a, "First");

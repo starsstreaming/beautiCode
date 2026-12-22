@@ -113,6 +113,7 @@ export class BeautiSession implements HostSession {
   /** The console shows both kinds of selection. Only videos receive progress writes. */
   private activeTheme: (Pick<SavedThemeInfo, "id" | "type"> & { generation: number }) | null = null;
   private readonly enqueueSwitch = createSerialTaskQueue();
+  private pendingSwitches = 0;
   private switchOrder = 0;
   private committedSwitch = 0;
   private savingTheme = false;
@@ -158,7 +159,7 @@ export class BeautiSession implements HostSession {
   }
 
   get isBusy(): boolean {
-    return this.userBusy;
+    return this.userBusy || this.pendingSwitches > 0;
   }
 
   get isOpen(): boolean {
@@ -327,6 +328,7 @@ export class BeautiSession implements HostSession {
     apply: () => Promise<ApplyResult & { theme?: SavedThemeInfo }>,
     order = ++this.switchOrder,
   ): Promise<ApplyResult & { theme?: SavedThemeInfo }> {
+    this.pendingSwitches++;
     return this.#trackOperation(this.enqueueSwitch(async () => {
       if (order < this.committedSwitch) {
         return { ok: false as const, error: "已切换到更新的背景。", rolledBack: false };
@@ -334,7 +336,7 @@ export class BeautiSession implements HostSession {
       const result = await apply();
       if (result.ok) this.committedSwitch = order;
       return result;
-    }));
+    }).finally(() => { this.pendingSwitches--; }));
   }
 
   /** Reserve the request order before downloading, without blocking other windows. */
@@ -615,7 +617,7 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    if (this.userBusy) {
+    if (this.isBusy) {
       return {
         ok: false,
         error: "Another background apply is already in progress.",
@@ -670,7 +672,7 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    if (this.userBusy) throw new CdpError("Another background apply is already in progress.");
+    if (this.isBusy) throw new CdpError("Another background apply is already in progress.");
     this.userBusy = true;
     try {
       return await this.store.withExclusiveMutation(async () => {
@@ -720,7 +722,7 @@ export class BeautiSession implements HostSession {
     if (this.closed || !this.releaseLock) {
       throw new CdpError("Session is not started");
     }
-    if (this.userBusy) throw new CdpError("Another background apply is already in progress.");
+    if (this.isBusy) throw new CdpError("Another background apply is already in progress.");
     this.userBusy = true;
     try {
       const id = String(themeId ?? "").trim();
@@ -876,7 +878,7 @@ export class BeautiSession implements HostSession {
     // Skip while a user apply is running, or if a previous watch tick is open.
     // Never hold userBusy here — that made tray image/video switches fail with
     // "already in progress" and forced multi-retry.
-    if (this.closed || this.userBusy || this.watchBusy || !this.releaseLock) {
+    if (this.closed || this.isBusy || this.watchBusy || !this.releaseLock) {
       return;
     }
     this.watchBusy = true;
@@ -960,7 +962,7 @@ export class BeautiSession implements HostSession {
       theme?.type !== "video" ||
       !this.host ||
       this.progressWriteInFlight ||
-      this.userBusy
+      this.isBusy
     ) {
       return;
     }
@@ -971,7 +973,7 @@ export class BeautiSession implements HostSession {
     this.progressWriteInFlight = true;
     try {
       const pos = await this.host.getPlaybackPosition();
-      if (this.activeTheme !== theme || this.userBusy || !pos.ok || !pos.hasVideo) return;
+      if (this.activeTheme !== theme || this.isBusy || !pos.ok || !pos.hasVideo) return;
       let t = Number(pos.currentTime);
       if (!Number.isFinite(t) || t < 0) return;
       // Near end: store 0 so next restore starts cleanly (product: invalid → 0).

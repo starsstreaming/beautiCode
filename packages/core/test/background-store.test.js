@@ -813,6 +813,13 @@ test("playback from a stale window cannot replace a newer position or generation
   assert.equal(late.stale, "sample");
   assert.equal(await second.getSavedThemeVideoPosition(id), 35);
 
+  // A later sample that revisits the same position must still advance ownership.
+  const sampledAt = Date.now() + 10;
+  assert.equal((await second.updateSavedThemeVideoPosition(id, 35, { ...guard, sampledAt })).ok, true);
+  const older = await first.updateSavedThemeVideoPosition(id, 40, { ...guard, sampledAt: sampledAt - 1 });
+  assert.equal(older.stale, "sample");
+  assert.equal(await second.getSavedThemeVideoPosition(id), 35);
+
   // Reselecting the same video creates a new owner, even after an intentional seek back.
   const { manifest } = await second.useSavedTheme(id);
   const current = { expectedGeneration: manifest.generation };
