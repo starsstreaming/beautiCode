@@ -36,3 +36,79 @@ test("a closed desktop client reports waiting-for-launch while its guardian is r
   assert.equal(result.client, "closed");
   assert.equal(result.state, "waiting-for-launch");
 });
+
+test("WorkBuddy aggregate health reads status.health and rejects stale ready evidence", async () => {
+  const health = createHealthRunner({
+    hosts: ["workbuddy"], defaultOptions: (value) => value,
+    getHostStatus: () => ({ installed: true }),
+  });
+  const evidence = {
+    selected: true, media: true, mediaVisible: true, occluded: true,
+    opaqueSelectors: [".layout-window-frame__body"], state: "ready",
+  };
+  for (const [overrides, expected] of [
+    [{}, "injected-but-occluded"],
+    [{ occluded: false }, "presentation-unverified"],
+    [{ occluded: false, mediaVisible: false }, "injected-but-occluded"],
+    [{ occluded: false, media: false }, "media-not-ready"],
+    [{ occluded: false, media: false, unverifiable: true }, "presentation-unverified"],
+    [{ occluded: false, selected: false, media: false }, "no-background"],
+  ]) {
+    const statusHealth = { ...evidence, ...overrides };
+    const result = await health.runHostHealth("workbuddy", {
+      platform: "win32", runtimeRoot: ".",
+      spawnSync: () => ({ status: 0, stdout: JSON.stringify({ running: true, health: statusHealth }) }),
+    });
+    assert.equal(result.state, expected);
+    assert.equal(result.occluded, statusHealth.occluded);
+    assert.deepEqual(result.opaqueSelectors, statusHealth.opaqueSelectors);
+  }
+});
+
+test("aggregate health preserves installation, guardian and client precedence over media", async () => {
+  const health = createHealthRunner({
+    hosts: ["workbuddy"], defaultOptions: (value) => value,
+    getHostStatus: () => ({ installed: false }),
+  });
+  const options = {
+    platform: "win32", runtimeRoot: ".",
+    spawnSync: () => ({ status: 0, stdout: JSON.stringify({
+      running: false, health: { client: "closed", selected: false, occluded: true, state: "ready" },
+    }) }),
+  };
+  assert.equal((await health.runHostHealth("workbuddy", options)).state, "not-installed");
+  const installed = createHealthRunner({
+    hosts: ["workbuddy"], defaultOptions: (value) => value,
+    getHostStatus: () => ({ installed: true }),
+  });
+  assert.equal((await installed.runHostHealth("workbuddy", options)).state, "guardian-not-ready");
+  assert.equal((await installed.runHostHealth("workbuddy", {
+    ...options,
+    spawnSync: () => ({ status: 0, stdout: JSON.stringify({ running: true, health: { client: "closed", selected: false, state: "ready" } }) }),
+  })).state, "waiting-for-launch");
+  for (const stdout of ["null", "[]", "{}", "42", '"ready"']) {
+    assert.equal((await installed.runHostHealth("workbuddy", {
+      ...options, spawnSync: () => ({ status: 0, stdout }),
+    })).state, "probe-invalid-response");
+  }
+});
+
+test("all health isolates timeouts and preserves unknown fields from legacy WorkBuddy", async () => {
+  const runner = createHealthRunner({
+    hosts: ["doubaowork", "workbuddy"], defaultOptions: value => value,
+    getHostStatus: () => ({ installed: true }),
+  });
+  const result = await runner.runAllHealth({
+    platform: "win32", runtimeRoot: ".",
+    spawnSync: (_, args, options) => {
+      assert.ok(options.timeout > 0);
+      if (args.includes("doubaowork")) return { error: { code: "ETIMEDOUT" } };
+      assert.deepEqual(args.slice(1), ["status", "--machine-status"]);
+      return { status: 0, stdout: JSON.stringify({ running: true, health: { state: "ready" } }) };
+    },
+  });
+  assert.deepEqual(result.hosts.map(row => row.state), ["probe-timeout", "presentation-unverified"]);
+  for (const key of ["selected", "media", "mediaVisible", "occluded", "opaqueSelectors", "unverifiable"]) {
+    assert.equal(result.hosts[1][key], null);
+  }
+});

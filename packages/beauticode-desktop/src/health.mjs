@@ -1,6 +1,14 @@
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
+// Older setups only verified injection. Missing media fields cannot prove visibility.
+function legacyMediaState(value) {
+  if (value.selected === false) return "no-background";
+  if (value.media === false && value.unverifiable !== true) return "media-not-ready";
+  if (value.mediaVisible === false || value.occluded === true) return "injected-but-occluded";
+  return "presentation-unverified";
+}
+
 /** Read-only host diagnostics, wired to the aggregate's install and runtime boundaries. */
 export function createHealthRunner(deps) {
   function runJsonProbe(script, args, options) {
@@ -10,6 +18,7 @@ export function createHealthRunner(deps) {
         env: { ...process.env, ...(options.env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" },
         encoding: "utf8", windowsHide: true, timeout: 8_000, maxBuffer: 1024 * 1024,
       });
+      if (result.error?.code === "ETIMEDOUT") return { ok: false, reason: "probe-timeout" };
       if (result.error || result.status !== 0) return { ok: false, reason: "probe-failed" };
       return JSON.parse(String(result.stdout || ""));
     } catch {
@@ -58,13 +67,16 @@ export function createHealthRunner(deps) {
       ? ["status", "--machine-status"]
       : ["--host", host, "status"];
     const status = runJsonProbe(script, args, { ...options, runtimeRoot });
-    if (status.ok === false) return { host, installation: installation.installed ? "installed" : "missing", guardian: "unknown", state: status.reason };
-    const health = host === "workbuddy" ? status.health : status.cdp;
+    if (typeof status?.running !== "boolean" || status.ok === false) {
+      return { host, installation: installation.installed ? "installed" : "missing", guardian: "unknown", state: status?.reason || "probe-invalid-response" };
+    }
+    const health = host === "workbuddy" ? status.health ?? status.cdp : status.cdp;
     const guardian = status.running === true ? "running" : "not-running";
     const client = health?.client || status.cdp?.client || (status.cdp?.connected ? "running" : "closed-or-unknown");
     const state = !installation.installed ? "not-installed"
       : guardian !== "running" ? "guardian-not-ready"
       : client === "closed" ? "waiting-for-launch"
+      : health?.state === "ready" ? legacyMediaState(health)
       : health?.state || status.cdp?.state || "not-checked";
     return {
       host,

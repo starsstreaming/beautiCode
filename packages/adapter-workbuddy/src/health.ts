@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { discoverWorkBuddyCdp, readBoundedJson, DEFAULT_WORKBUDDY_CDP_PORTS, WORKBUDDY_CDP_ENV_KEY } from "./discovery.js";
 import { listWorkBuddyProcesses } from "./launch.js";
-import { assertLoopbackDebuggerUrl, pickWorkBuddyTarget, type WorkBuddyTarget } from "./target.js";
+import { assertLoopbackDebuggerUrl, isWorkBuddyPageUrl, type WorkBuddyTarget } from "./target.js";
 
 export interface WorkBuddyUiHealthSnapshot extends MediaHealthEvidence {
   host: "workbuddy";
@@ -18,7 +18,7 @@ export interface WorkBuddyUiHealthSnapshot extends MediaHealthEvidence {
   entry: boolean | null;
   style: boolean | null;
   stage: boolean | null;
-  state: ReturnType<typeof mediaHealthState> | "ready" | "waiting-for-launch" | "cdp-missing" | "host-ui-updated" | "entry-missing" | "partial-injection" | "probe-failed";
+  state: ReturnType<typeof mediaHealthState> | "ready" | "waiting-for-launch" | "cdp-missing" | "host-ui-updated" | "entry-missing" | "partial-injection" | "probe-failed" | "host-ambiguous";
 }
 
 type WorkBuddyUiProbe = MediaHealthEvidence & Pick<WorkBuddyUiHealthSnapshot, "anchor" | "entry" | "style" | "stage">;
@@ -150,9 +150,14 @@ export async function inspectWorkBuddyUiHealth(preferredPort?: number): Promise<
         targets.push(target);
       }
     }
-    const target = pickWorkBuddyTarget(targets);
-    if (!target) throw new Error("WorkBuddy target missing.");
-    const ui = await evaluatePage(target, endpoint.port);
+    const pages = targets.filter(t => t.type === "page" && isWorkBuddyPageUrl(t.url));
+    if (!pages.length) throw new Error("WorkBuddy target missing.");
+    // CDP list order cannot establish which window the user is viewing.
+    if (pages.length > 1) return {
+      ...identity, client: "ambiguous", cdp: "connected", port: endpoint.port,
+      anchor: null, entry: null, style: null, stage: null, state: "host-ambiguous",
+    };
+    const ui = await evaluatePage(pages[0]!, endpoint.port);
     const state = !ui.anchor ? "host-ui-updated" : !ui.entry ? "entry-missing" : !ui.style || !ui.stage ? "partial-injection" : mediaHealthState(ui);
     return { ...identity, client: client === "closed" ? "unknown" : client, cdp: "connected", port: endpoint.port, ...ui, state };
   } catch {

@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createXdgAutostartAdapter } from './xdg-autostart.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { writeVerifiedExecutableRecord } from '../packages/beauticode-desktop/src/windows-host-install.mjs';
+import { resolveRegisteredExecutable, writeVerifiedExecutableRecord } from '../packages/beauticode-desktop/src/windows-host-install.mjs';
 import {
   isManagedDesktopRunner,
   startDesktopGuardian,
@@ -229,8 +229,14 @@ async function readCdpStatus() {
   try {
     const shared = await import(pathToFileURL(path.join(REPO, 'packages', 'adapter-desktop-cdp', 'dist', 'index.js')).href);
     const adapter = await import(pathToFileURL(path.join(REPO, 'packages', `adapter-${args.host}`, 'dist', 'index.js')).href);
-    const spec = args.host === 'cursor' ? adapter.CURSOR_CDP_SPEC
+    let spec = args.host === 'cursor' ? adapter.CURSOR_CDP_SPEC
       : args.host === 'doubaowork' ? adapter.DOUBAOWORK_CDP_SPEC : adapter.DOUBAO_CDP_SPEC;
+    const executable = !IS_LINUX && resolveRegisteredExecutable(args.host);
+    if (executable) {
+      spec = { ...spec, executableCandidates: [executable, ...spec.executableCandidates.filter(
+        candidate => candidate.toLowerCase() !== executable.toLowerCase(),
+      )] };
+    }
     const processes = await shared.listDesktopProcesses(spec);
     const diagnosis = await shared.inspectDesktopUiHealth(spec);
     let executableFingerprint = null;
@@ -264,7 +270,12 @@ async function readCdpStatus() {
       opaqueSelectors: diagnosis.opaqueSelectors ?? null,
     };
   } catch {
-    return { connected: false, port: null, state: 'probe-failed', anchor: null, anchorTextMatches: null, entry: null, style: null, stage: null };
+    return {
+      client: 'unknown', processCount: null, clientGeneration: null, executableFingerprint: null,
+      connected: false, port: null, state: 'probe-failed', anchor: null, anchorTextMatches: null,
+      entry: null, style: null, stage: null, selected: null, unverifiable: null,
+      media: null, mediaVisible: null, occluded: null, opaqueSelectors: null,
+    };
   }
 }
 

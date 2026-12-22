@@ -5,7 +5,16 @@ export function buildMediaHealthProbe(backdropSelectors: readonly string[]): str
     const node=stage&&stage.querySelector('img.bc-media,video.bc-media,iframe.bc-media');
     const selected=!!node;
     const media=!!node&&(node.tagName==='IMG'?node.complete&&node.naturalWidth>0:node.tagName==='VIDEO'?node.readyState>=2&&node.videoWidth>0:false);
-    const visible=(el)=>{const s=getComputedStyle(el),r=el.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)>0&&r.width>0&&r.height>0};
+    const visible=(el)=>{
+      const r=el.getBoundingClientRect();
+      if(r.width<=0||r.height<=0||r.right<=0||r.bottom<=0||r.left>=innerWidth||r.top>=innerHeight)return false;
+      if(getComputedStyle(el).visibility!=='visible')return false;
+      for(let parent=el;parent;parent=parent.parentElement){
+        const style=getComputedStyle(parent);
+        if(style.display==='none'||Number(style.opacity)===0||style.contentVisibility==='hidden')return false;
+      }
+      return true;
+    };
     const alpha=(value)=>{
       if(value==='transparent')return 0;
       const slash=value.match(/\\/\\s*([\\d.]+)(%)?\\s*\\)$/);
