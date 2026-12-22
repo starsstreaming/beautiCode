@@ -353,6 +353,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
   // profile pays decoder/GPU/audio init inside the first import's verify
   // deadline. One muted playback of the bundled frame pays that cost early.
   // Everything is best-effort: a warmup failure must never affect the page.
+  let finishWarmup;
   function warmUpMediaStack() {
     try {
       const mount = document.documentElement;
@@ -365,6 +366,9 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         if (cleaned) return;
         cleaned = true;
         clearTimeout(timer);
+        finishWarmup = null;
+        video.removeEventListener?.("ended", cleanup);
+        video.removeEventListener?.("error", cleanup);
         try {
           video.removeAttribute("src");
           video.load();
@@ -373,6 +377,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         mount.dataset.bcMediaWarmup = "done";
       };
       const timer = setTimeout(cleanup, 15_000);
+      finishWarmup = cleanup;
       video.muted = true;
       video.defaultMuted = true;
       video.playsInline = true;
@@ -442,12 +447,13 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       attributeFilter: ["data-ds-dark-theme"],
     });
   }
-  systemDarkMedia?.addEventListener("change", () => {
+  function onSystemThemeChange() {
     if (desiredModes.tone === "auto") {
       syncDshTheme();
       void acknowledgeMode().catch(() => {});
     }
-  });
+  }
+  systemDarkMedia?.addEventListener("change", onSystemThemeChange);
   syncDshTheme();
 
   function stage() {
@@ -902,18 +908,20 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
   function trackVideoDiagnostics(video) {
     if (!video || typeof video.addEventListener !== "function") return;
     if (videoEventLog.has(video)) return;
-    const log = [];
-    videoEventLog.set(video, log);
+    const log = [], listeners = [];
+    videoEventLog.set(video, { log, listeners });
     for (const name of VIDEO_DIAGNOSTIC_EVENTS) {
-      video.addEventListener(name, () => {
+      const record = () => {
         log.push(`${name}@${Math.round(performance.now())}ms`);
         if (log.length > 14) log.splice(0, log.length - 14);
-      });
+      };
+      video.addEventListener(name, record);
+      listeners.push([name, record]);
     }
   }
 
   function describeVideoDiagnostics(video) {
-    const log = videoEventLog.get(video);
+    const log = videoEventLog.get(video)?.log;
     if (!Array.isArray(log) || log.length === 0) {
       return "媒体事件=无（媒体请求未开始）";
     }
@@ -1294,8 +1302,61 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     }
   }
 
+  // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
+  function bindSmartEnergy(video, resume = () => video.play()) {
+    if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
+    let disposed = false, away = false, battery, pausedHere = false;
+    function sync() {
+      if (disposed || video.isConnected === false) return;
+      const low = battery?.charging === false && battery.level <= 0.2;
+      if (away || document.hidden || document.visibilityState === "hidden" || low) {
+        if (!video.paused && !video.ended) {
+          pausedHere = true;
+          video.pause();
+        }
+      } else if (pausedHere) {
+        pausedHere = false;
+        if (video.paused && !video.ended && !video.error) {
+          try { Promise.resolve(resume()).catch(() => {}); } catch {}
+        }
+      }
+    }
+    const hide = () => { away = true; sync(); };
+    const show = () => { away = false; sync(); };
+    const view = document.defaultView;
+    view?.addEventListener("pagehide", hide);
+    view?.addEventListener("pageshow", show);
+    document.addEventListener?.("visibilitychange", sync);
+    video.addEventListener("play", sync);
+    sync();
+    try {
+      globalThis.navigator?.getBattery?.().then(manager => {
+        if (disposed) return;
+        battery = manager;
+        battery.addEventListener("chargingchange", sync);
+        battery.addEventListener("levelchange", sync);
+        sync();
+      }).catch(() => {});
+    } catch {}
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      view?.removeEventListener("pagehide", hide);
+      view?.removeEventListener("pageshow", show);
+      document.removeEventListener?.("visibilitychange", sync);
+      video.removeEventListener("play", sync);
+      battery?.removeEventListener?.("chargingchange", sync);
+      battery?.removeEventListener?.("levelchange", sync);
+    };
+  }
+
   function disposeVideo(video) {
     if (!(video instanceof HTMLVideoElement)) return;
+    video.__bcStopEnergy?.();
+    for (const [name, record] of videoEventLog.get(video)?.listeners ?? []) {
+      video.removeEventListener?.(name, record);
+    }
+    videoEventLog.delete(video);
     try {
       video.pause();
     } catch {
@@ -1308,6 +1369,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       typeof URL.revokeObjectURL === "function"
     ) {
       URL.revokeObjectURL(objectUrl);
+      delete video.dataset.bcObjectUrl;
     }
     try {
       video.removeAttribute("src");
@@ -1366,7 +1428,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       !(video instanceof HTMLVideoElement) ||
       video.error ||
       video.ended ||
-      video.paused ||
+      (video.paused && slot.dataset.bcVideoReady !== "true") ||
       video.seeking ||
       video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
     ) {
@@ -1511,6 +1573,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     currentSlot = slot;
     committedPayload = payload;
     const video = activeVideo();
+    if (video) video.__bcStopEnergy = bindSmartEnergy(video);
     playbackBlocked = video?.dataset?.bcPlaybackBlocked === "true";
     updateCommittedDom(payload, slot.dataset.bcVideoReady === "true");
     syncGallery(payload);
@@ -1584,8 +1647,8 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
           currentSlot.dataset.bcStartAt = String(nextStartAt);
           await waitForSeek(reusableVideo, signal, remaining());
           await waitForVideo(reusableVideo, signal, remaining());
-          await waitForPresentedFrame(reusableVideo, signal, remaining());
-        } else {
+          if (!reusableVideo.paused) await waitForPresentedFrame(reusableVideo, signal, remaining());
+        } else if (!reusableVideo.paused) {
           await waitForStablePlayback(reusableVideo, signal, Math.min(750, remaining()));
         }
       } catch (error) {
@@ -1662,7 +1725,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       committed = true;
       await acknowledgeRender(payload, true, true, null, { videoReady: false });
       await acknowledgeMode();
-      settleCommittedVideo(video, candidate, payload);
+      if (!signal.aborted && !disposed) settleCommittedVideo(video, candidate, payload);
       return;
     } catch (error) {
       if (candidateVideo && candidateVideo.parentElement !== candidate) {
@@ -1690,6 +1753,21 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     const controller = new AbortController();
     videoSettleController = controller;
     const stillSettling = () => !controller.signal.aborted && mountedCurrentSlot() === slot;
+    // Keep the poster and stop the first-frame watchdog while playback is suspended.
+    // Restart with a fresh budget on play. A newer apply aborts either listener.
+    const watch = video.paused ? "play" : "pause";
+    const restart = () => {
+      if (stillSettling() && video.paused === (watch === "pause")) {
+        settleCommittedVideo(video, slot, payload);
+      }
+    };
+    const detach = () => {
+      video.removeEventListener(watch, restart);
+      controller.signal.removeEventListener("abort", detach);
+    };
+    video.addEventListener(watch, restart);
+    controller.signal.addEventListener("abort", detach, { once: true });
+    if (video.paused) return;
     void (async () => {
       try {
         await waitForVideo(video, controller.signal, VIDEO_SETTLE_TIMEOUT_MS);
@@ -1701,11 +1779,13 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         await waitForVideo(video, controller.signal, VIDEO_SETTLE_TIMEOUT_MS);
         await waitForPresentedFrame(video, controller.signal, VIDEO_SETTLE_TIMEOUT_MS);
         if (!stillSettling()) return;
+        detach();
         slot.dataset.bcVideoReady = "true";
         updateCommittedDom(payload, true);
         playbackBlocked = video.dataset?.bcPlaybackBlocked === "true";
         await acknowledgeRender(payload, true, true, null, { videoReady: true });
       } catch (error) {
+        detach();
         if (isAbortError(error) || controller.signal.aborted || !stillSettling()) return;
         // Keep the committed poster; drop the stalled decoder so a later apply
         // or re-import starts from a clean media element.
@@ -1785,7 +1865,8 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     if (candidate instanceof HTMLVideoElement) candidate.muted = desiredModes.muted;
     if (video instanceof HTMLVideoElement) {
       try {
-        playbackBlocked = await playWithPreference(video);
+        if (video.paused) video.muted = desiredModes.muted;
+        else playbackBlocked = await playWithPreference(video);
       } catch {
         playbackBlocked = desiredModes.muted === false;
       }
@@ -1804,7 +1885,9 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     await acknowledgeMode();
   }
 
+  let disposed = false, events;
   const onEvent = (event) => {
+      if (disposed) return;
       try {
         const payload = JSON.parse(event.data);
         if (payload?.type === "mode") void applyModes(payload).catch(() => {});
@@ -1821,13 +1904,13 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
   };
   const eventsUrl = `/__beauticode/events?clientId=${encodeURIComponent(clientId)}`;
   if (globalThis.__beauticodeTransport) {
-    globalThis.__beauticodeTransport.events(eventsUrl, onEvent);
+    events = globalThis.__beauticodeTransport.events(eventsUrl, onEvent);
   } else {
-    const events = new EventSource(eventsUrl);
+    events = new EventSource(eventsUrl);
     events.onmessage = onEvent;
   }
 
-  setInterval(() => {
+  const heartbeat = setInterval(() => {
     if (
       !committedPayload ||
       activePayload !== committedPayload ||
@@ -1868,4 +1951,29 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       }).catch(() => {});
     }
   }, 1_000);
+
+  function disposeBridge(event) {
+    if (event?.persisted || disposed) return;
+    disposed = true;
+    window.removeEventListener?.("pagehide", disposeBridge);
+    clearInterval(heartbeat);
+    events?.close?.();
+    applyController?.abort();
+    videoSettleController?.abort();
+    finishWarmup?.();
+    themeObserver.disconnect?.();
+    systemDarkMedia?.removeEventListener?.("change", onSystemThemeChange);
+    discardCandidates();
+    disposeSlot(currentSlot);
+    currentSlot = null;
+    committedPayload = null;
+    restoreCommittedDom();
+    style.remove?.();
+    document.documentElement.removeAttribute("data-bc-fish");
+    document.documentElement.removeAttribute("data-bc-pending-generation");
+    delete window.__beauticodeBridgeLoaded;
+    delete window.__beauticodeDisposeBridge;
+  }
+  window.__beauticodeDisposeBridge = disposeBridge;
+  window.addEventListener?.("pagehide", disposeBridge);
 })();

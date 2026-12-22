@@ -91,6 +91,9 @@
     const retryTransientVideo = () => {
         if (!isCurrent() || videoFailed || !getVideo() || !getVideo().src)
             return false;
+        // A late stall/abort must not undo a manual or energy pause.
+        if (videoReady && getVideo().paused && !getVideo().error)
+            return true;
         if (retryCount >= MAX_RETRY)
             return false;
         // Hidden Chromium suspends media — do not burn the finite retry budget.
@@ -107,6 +110,8 @@
         retryTimer = setTimeout(() => {
             retryTimer = null;
             if (!isCurrent() || videoFailed || !getVideo() || !getVideo().src)
+                return;
+            if (videoReady && getVideo().paused)
                 return;
             if (isDocHidden()) {
                 pendingPlay = true;

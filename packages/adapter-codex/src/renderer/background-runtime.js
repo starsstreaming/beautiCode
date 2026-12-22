@@ -103,6 +103,8 @@
             // Only preserve a playable frame. Empty pending shells must be dropped
             // so cold blob re-attach does not stack two <video> nodes.
             if (ho && ho.video && ho.ready) {
+                // Keep the frame, but never leave a second decoder running after unbinding.
+                ho.video.pause?.();
                 handedOffVideo = {
                     stage: ho.stage || null,
                     video: ho.video,

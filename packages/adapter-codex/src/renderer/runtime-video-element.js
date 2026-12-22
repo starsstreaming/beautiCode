@@ -1,5 +1,52 @@
 /* Private state belongs to this module; callers receive operations and read-only views. */
 (({ stage, getHandoff, isCurrent, isDocHidden, lifecycle, controls, revoke }) => {
+    // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
+    function bindSmartEnergy(video, resume = () => video.play()) {
+      if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
+      let disposed = false, away = false, battery, pausedHere = false;
+      function sync() {
+        if (disposed || video.isConnected === false) return;
+        const low = battery?.charging === false && battery.level <= 0.2;
+        if (away || document.hidden || document.visibilityState === "hidden" || low) {
+          if (!video.paused && !video.ended) {
+            pausedHere = true;
+            video.pause();
+          }
+        } else if (pausedHere) {
+          pausedHere = false;
+          if (video.paused && !video.ended && !video.error) {
+            try { Promise.resolve(resume()).catch(() => {}); } catch {}
+          }
+        }
+      }
+      const hide = () => { away = true; sync(); };
+      const show = () => { away = false; sync(); };
+      const view = document.defaultView;
+      view?.addEventListener("pagehide", hide);
+      view?.addEventListener("pageshow", show);
+      document.addEventListener?.("visibilitychange", sync);
+      video.addEventListener("play", sync);
+      sync();
+      try {
+        globalThis.navigator?.getBattery?.().then(manager => {
+          if (disposed) return;
+          battery = manager;
+          battery.addEventListener("chargingchange", sync);
+          battery.addEventListener("levelchange", sync);
+          sync();
+        }).catch(() => {});
+      } catch {}
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        view?.removeEventListener("pagehide", hide);
+        view?.removeEventListener("pageshow", show);
+        document.removeEventListener?.("visibilitychange", sync);
+        video.removeEventListener("play", sync);
+        battery?.removeEventListener?.("chargingchange", sync);
+        battery?.removeEventListener?.("levelchange", sync);
+      };
+    }
     const handoff = getHandoff();
     // Keep at most one handed-off previous video; purge every other child
     // except the poster img we manage separately. Two playable nodes
@@ -138,11 +185,11 @@
     for (const [evt, fn] of Object.entries(handlers)) {
         video.addEventListener(evt, fn);
     }
-    document.addEventListener("visibilitychange", lifecycle.onVisibility);
     stage.appendChild(video);
+    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility);
     return { video, dispose() {
+            stopEnergy?.();
             for (const [event, handler] of Object.entries(handlers))
                 video.removeEventListener(event, handler);
-            document.removeEventListener("visibilitychange", lifecycle.onVisibility);
         } };
 })
