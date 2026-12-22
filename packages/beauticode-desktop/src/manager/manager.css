@@ -190,7 +190,7 @@ h3 { font-size: 13px; margin: 18px 0 8px; color: var(--muted); }
   .tag { background: #dae9ff; color: #163f78; }
   .banner:not(.error):not(.success), .relink-box { background: #fff5dc; color: #684410; border-color: #d5b673; }
   .relink-box code { background: #fffcf1; }
-  .card-preview .preview-fallback, .badge { color: #e3ecf9; }
+  .card-preview .preview-fallback, .detail-preview .preview-fallback, .badge { color: #e3ecf9; }
   .badge.current { color: #91f6b2; border-color: #91f6b2; }
 }
 @media (max-width: 620px) {
