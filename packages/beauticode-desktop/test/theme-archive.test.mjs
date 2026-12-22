@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { BackgroundStore, MAX_IMAGE_BYTES } from "../src/theme-core.mjs";
+import { exportThemes, importThemes } from "../src/theme-archive.mjs";
+
+const png = Buffer.from(
+  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+  "hex",
+);
+const read = async file => JSON.parse(await fs.readFile(file, "utf8"));
+const write = (file, value) => fs.writeFile(file, JSON.stringify(value));
+const saved = (store, id, file) => path.join(store.paths.savedDir, id, file);
+
+async function fixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-archive-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = new BackgroundStore({ root: path.join(root, "source") });
+  const target = new BackgroundStore({ root: path.join(root, "target") });
+  const directory = path.join(root, "archive");
+  const imagePath = path.join(root, "private-picture.png");
+  const videoPath = path.join(root, "private-video.mov");
+  await fs.writeFile(imagePath, png);
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex"));
+  const save = async (name, input = {}) => {
+    await source.commitImport({ type: "image", imagePath, ...input });
+    return (await source.saveCurrentTheme(name, { videoPositionSec: 12.75 })).id;
+  };
+  return { root, source, target, directory, imagePath, videoPath, save };
+}
+
+async function rehash(directory, id, name) {
+  const file = path.join(directory, "manifest.json");
+  const index = await read(file);
+  const bytes = await fs.readFile(path.join(directory, "themes", id, name));
+  index.themes.find(item => item.id === id).files[name] = createHash("sha256").update(bytes).digest("hex");
+  await write(file, index);
+}
+
+test("partial export and import preserve core effects and only approved metadata", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  const id = await save("雨景", { effects: { preset: "gallery" } });
+  await save("Other");
+  const file = saved(source, id, "theme.json");
+  const meta = await read(file);
+  const extra = { favorite: true, tags: ["雨", "night"], lastUsedAt: meta.savedAt };
+  await write(file, { ...meta, ...extra, token: "PRIVATE", provenance: { secret: "PRIVATE" } });
+  const bgFile = saved(source, id, "background.json");
+  const bg = await read(bgFile);
+  bg.background.effects.secret = "PRIVATE";
+  await write(bgFile, bg);
+  await fs.writeFile(saved(source, id, "credentials.txt"), "PRIVATE");
+
+  const result = await exportThemes(source, { directory, ids: [id] });
+  assert.equal(result.exported, 1);
+  assert.deepEqual(await fs.readdir(path.join(directory, "themes")), [id]);
+  const dir = path.join(directory, "themes", id);
+  assert.deepEqual((await fs.readdir(dir)).sort(), ["background.json", "poster.png", "theme.json"]);
+  const { savedGeneration, activeUpdatedAt, ...portable } = meta;
+  assert.equal(typeof savedGeneration, "number");
+  assert.equal(typeof activeUpdatedAt, "string");
+  assert.deepEqual(await read(path.join(dir, "theme.json")), { ...portable, ...extra });
+  assert.doesNotMatch(await fs.readFile(path.join(dir, "background.json"), "utf8"), /PRIVATE/);
+
+  const preview = await importThemes(target, { directory });
+  assert.equal(preview.preview, true);
+  assert.equal(preview.planned, 1);
+  assert.equal(preview.imported, 0);
+  await assert.rejects(fs.stat(target.paths.root), { code: "ENOENT" });
+  const done = await importThemes(target, { directory, confirm: true });
+  assert.equal(done.imported, 1);
+  assert.doesNotMatch(JSON.stringify([preview, result, done]), /PRIVATE|雨景|bc-archive-/);
+  assert.deepEqual(await read(saved(target, id, "theme.json")), { ...portable, ...extra });
+  const { input } = await target.loadSavedTheme(id);
+  assert.equal(input.effects.preset, "gallery");
+  assert.deepEqual(await fs.readFile(input.imagePath), png);
+});
+
+test("catalog provenance survives a portable round trip without unknown fields", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  const provenance = { source: "hnnulwh", sourceSkinId: "skin-abcdefgh", sourceVersion: "1.2.0", onlineAvailable: false };
+  const id = await save("Gallery", { provenance: { ...provenance, private: "not-portable" } });
+  await exportThemes(source, { directory, media: true });
+  await importThemes(target, { directory, confirm: true });
+  assert.deepEqual((await target.loadSavedTheme(id)).input.provenance, provenance);
+  assert.deepEqual((await target.listSavedThemes())[0].provenance, provenance);
+});
+
+test("local primaries require opt-in and become self-contained managed files", async t => {
+  const { root, source, target, directory, save, imagePath, videoPath } = await fixture(t);
+  const image = await save("Local", { source: "local" });
+  const video = await save("Video", { type: "video", videoPath, source: "local" });
+  const skipped = await exportThemes(source, { directory: path.join(root, "default") });
+  assert.equal(skipped.skipped, 2);
+  assert.equal(skipped.exported, 0);
+  assert.equal((await exportThemes(source, { directory, media: true })).exported, 2);
+  await fs.unlink(imagePath);
+  await fs.unlink(videoPath);
+  for (const id of [image, video]) {
+    const bg = await read(path.join(directory, "themes", id, "background.json"));
+    assert.equal(bg.background.source, undefined);
+    assert.doesNotMatch(JSON.stringify(bg), /private-|bc-archive-/);
+  }
+  const done = await importThemes(target, { directory, ids: [video], confirm: true });
+  assert.equal(done.imported, 1);
+  assert.deepEqual(await fs.readdir(target.paths.savedDir), [video]);
+  const { input, videoPositionSec } = await target.loadSavedTheme(video);
+  assert.equal(input.source, "managed");
+  assert.equal(videoPositionSec, 12.75);
+  assert.equal(path.dirname(input.videoPath), path.join(target.paths.savedDir, video));
+  assert.deepEqual(await fs.readFile(input.imagePath), png);
+});
+
+test("confirmation rechecks conflicts, keeps, copies and replaces without editing old files", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  const id = await save("Incoming");
+  await exportThemes(source, { directory });
+  assert.equal((await importThemes(target, { directory })).items[0].conflict, false);
+  await target.init();
+  await fs.cp(path.join(source.paths.savedDir, id), path.join(target.paths.savedDir, id), { recursive: true });
+  const file = saved(target, id, "theme.json");
+  await write(file, { ...await read(file), name: "Original" });
+  const options = { directory, confirm: true };
+  const keep = await importThemes(target, options);
+  assert.equal(keep.skipped, 1);
+  assert.equal(keep.items[0].conflict, true);
+  assert.equal((await read(file)).name, "Original");
+  const preview = await importThemes(target, { directory, mode: "copy" });
+  const copy = await importThemes(target, { ...options, mode: "copy" });
+  assert.deepEqual(copy.items, preview.items);
+  const copyId = copy.items[0].targetId;
+  assert.notEqual(copyId, id);
+  assert.equal((await read(saved(target, copyId, "theme.json"))).id, copyId);
+  assert.equal((await read(file)).name, "Original");
+  const replace = await importThemes(target, { ...options, mode: "replace" });
+  assert.equal(replace.items[0].action, "replace");
+  assert.equal((await read(file)).name, "Incoming");
+  assert.equal((await target.listSavedThemes()).length, 2);
+});
+
+test("duplicate media is detected across ids, distinct effects remain separate", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  await save("First");
+  await save("Second");
+  await save("Rain", { effects: { preset: "internal" } });
+  await exportThemes(source, { directory });
+  const result = await importThemes(target, { directory, confirm: true });
+  assert.equal(result.imported, 2);
+  assert.equal(result.items.filter(item => item.duplicate).length, 1);
+  assert.equal(result.skipped, 1);
+});
+
+test("malformed selections, links, traversal and unsafe destinations fail closed", async t => {
+  const { root, source, target, directory, save } = await fixture(t);
+  const id = await save("Test");
+  for (const ids of [["../outside"], ["..\\outside"], ["NUL.txt"], [id, id], ["unknown"]]) {
+    await assert.rejects(exportThemes(source, { directory, ids }));
+  }
+  await assert.rejects(exportThemes(source, { directory: path.join(source.paths.savedDir, "copy") }));
+  await exportThemes(source, { directory });
+  await assert.rejects(exportThemes(source, { directory }));
+  const link = path.join(root, "alias");
+  await fs.symlink(directory, link, "junction");
+  await assert.rejects(importThemes(target, { directory: link }));
+  await assert.rejects(exportThemes(source, { directory: path.join(link, "child") }));
+  await assert.rejects(importThemes(target, { directory, mode: "merge" }));
+  await assert.rejects(importThemes(target, { directory, confirm: "true" }));
+  const poster = path.join(directory, "themes", id, "poster.png");
+  await fs.link(poster, path.join(root, "second.png"));
+  await assert.rejects(importThemes(target, { directory, confirm: true }));
+  await assert.rejects(fs.stat(target.paths.root), { code: "ENOENT" });
+});
+
+test("tampering, unsafe references, invalid media and oversize files fail before mutation", async t => {
+  const { source, target, directory, save, imagePath } = await fixture(t);
+  const id = await save("Test");
+  await exportThemes(source, { directory });
+  const dir = path.join(directory, "themes", id);
+  const file = path.join(dir, "background.json");
+  const original = await read(file);
+  const reject = () => assert.rejects(importThemes(target, { directory, confirm: true }),
+    error => !/private-picture|bc-archive-/.test(error.message));
+  for (const background of [
+    { type: "image", image: "../poster.png" },
+    { type: "image", image: imagePath },
+    { type: "image", source: { kind: "local", path: imagePath } },
+  ]) {
+    await write(file, { ...original, background });
+    await rehash(directory, id, "background.json");
+    await reject();
+  }
+  await write(file, original);
+  await rehash(directory, id, "background.json");
+  const poster = path.join(dir, "poster.png");
+  await fs.appendFile(poster, "changed");
+  await reject();
+  await fs.writeFile(poster, "not a png");
+  await rehash(directory, id, "poster.png");
+  await reject();
+  await fs.truncate(poster, MAX_IMAGE_BYTES + 1);
+  await reject();
+  await assert.rejects(fs.stat(target.paths.root), { code: "ENOENT" });
+});
+
+test("index version, repeated ids, entry count and JSON size are bounded", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  await save("Test");
+  await exportThemes(source, { directory });
+  const file = path.join(directory, "manifest.json");
+  const index = await read(file);
+  const [entry] = index.themes;
+  for (const patch of [
+    { version: 2 }, { themes: [entry, entry] }, { themes: [{ ...entry, id: "../other" }] },
+    { themes: Array.from({ length: 101 }, (_, i) => ({ ...entry, id: "id-" + i })) },
+    { extra: "x".repeat(256 * 1024) },
+  ]) {
+    await write(file, { ...index, ...patch });
+    await assert.rejects(importThemes(target, { directory }));
+  }
+});
+
+test("even rehashed metadata cannot add credentials, trusted provenance or source paths", async t => {
+  const { source, target, directory, save, imagePath } = await fixture(t);
+  const id = await save("Example");
+  await exportThemes(source, { directory });
+  const file = path.join(directory, "themes", id, "theme.json");
+  const expected = await read(file);
+  await write(file, { ...expected, token: "PRIVATE", path: imagePath, provenance: { source: "hnnulwh" } });
+  await rehash(directory, id, "theme.json");
+  const result = await importThemes(target, { directory, confirm: true });
+  assert.equal(result.imported, 1);
+  assert.deepEqual(await read(saved(target, id, "theme.json")), expected);
+});
+
+test("transaction quota failure preserves the saved library", async t => {
+  const { source, target, directory, save, imagePath } = await fixture(t);
+  const id = await save("Incoming", { effects: { preset: "gallery" } });
+  await exportThemes(source, { directory });
+  target.maxSavedThemes = 1;
+  await target.commitImport({ type: "image", imagePath });
+  const original = await target.saveCurrentTheme("Original");
+  const before = await fs.readFile(saved(target, original.id, "theme.json"));
+  await assert.rejects(importThemes(target, { directory, confirm: true }));
+  assert.deepEqual(await fs.readdir(target.paths.savedDir), [original.id]);
+  assert.deepEqual(await fs.readFile(saved(target, original.id, "theme.json")), before);
+  await assert.rejects(fs.stat(path.join(target.paths.savedDir, id)), { code: "ENOENT" });
+});
