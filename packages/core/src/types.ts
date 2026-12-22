@@ -86,6 +86,7 @@ export interface BackgroundMedia {
 }
 
 export interface BackgroundManifest {
+  savedThemeId?: string;
   schema: typeof SCHEMA_ID;
   generation: number;
   background: BackgroundMedia | null;
@@ -119,6 +120,7 @@ export interface ValidatedVideo {
 export type ApplyInput =
   | {
       type: "image";
+      savedThemeId?: string;
       imagePath: string;
       /** local avoids browser/upload and active-media copies; managed is legacy behavior. */
       source?: MediaImportMode;
@@ -127,6 +129,7 @@ export type ApplyInput =
     }
   | {
       type: "video";
+      savedThemeId?: string;
       /** Optional poster. When omitted, active poster is reused or a tiny PNG is staged. */
       imagePath?: string;
       videoPath: string;
