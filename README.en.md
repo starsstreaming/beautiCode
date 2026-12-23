@@ -225,6 +225,8 @@ Tools should help people get work done. But good tools should also let people br
 
 ## Acknowledgements
 
+Special thanks to **OpenAI** for giving me six months of **ChatGPT Pro** so I can keep working on open-source projects.
+
 Some of beautiCode's media processing ideas and implementation experience were informed by and adapted from:
 
 * Codex Dream Skin
@@ -244,3 +246,27 @@ See `docs/` for integration details for each client: [`deepseek-harness.md`](doc
 ## License
 
 MIT
+
+---
+
+## Contributors
+
+Thank you to everyone who has contributed to beautiCode! [View contributions on GitHub](https://github.com/starsstreaming/beautiCode/graphs/contributors)
+
+<table>
+  <tr>
+    <td align="center" width="180"><a href="https://github.com/starsstreaming"><img src="https://avatars.githubusercontent.com/u/232207448?s=144" width="72" height="72" alt=""><br><sub>@starsstreaming</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/cangen185-sudo"><img src="https://avatars.githubusercontent.com/u/234582933?s=144" width="72" height="72" alt=""><br><sub>@cangen185-sudo</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/zforcc"><img src="https://avatars.githubusercontent.com/u/116991753?s=144" width="72" height="72" alt=""><br><sub>@zforcc</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="180"><a href="https://github.com/JackeryTU"><img src="https://avatars.githubusercontent.com/u/243411584?s=144" width="72" height="72" alt=""><br><sub>@JackeryTU</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/lzb354411"><img src="https://avatars.githubusercontent.com/u/114680935?s=144" width="72" height="72" alt=""><br><sub>@lzb354411</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/Knight-of-North"><img src="https://avatars.githubusercontent.com/u/271953697?s=144" width="72" height="72" alt=""><br><sub>@Knight-of-North</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="180"><a href="https://github.com/Siyuan-Zhao770707"><img src="https://avatars.githubusercontent.com/u/223518102?s=144" width="72" height="72" alt=""><br><sub>@Siyuan-Zhao770707</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/Ariestar"><img src="https://avatars.githubusercontent.com/u/47706741?s=144" width="72" height="72" alt=""><br><sub>@Ariestar</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/anupamme"><img src="https://avatars.githubusercontent.com/u/667857?s=144" width="72" height="72" alt=""><br><sub>@anupamme</sub></a></td>
+  </tr>
+</table>
