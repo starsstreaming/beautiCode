@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { changeState, desktopState, inspectState } from "./theme-state.mjs";
+import { changeState, desktopState, inspectState, refreshAfterCommit } from "./theme-state.mjs";
 import { activeGenerationFence, isGenerationFenced } from "./theme-binding.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -227,7 +227,7 @@ export async function changeLibrary(store, host, request, remember = result => r
         }
       });
     }
-    return remember(await inspectLibrary(store, host));
+    return refreshAfterCommit(() => inspectLibrary(store, host), remember);
   });
 }
 

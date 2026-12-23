@@ -56,6 +56,16 @@ export async function inspectState(store, host, checkMedia) {
   return { state, bytes, rows, view: { host, revision, themes } };
 }
 
+// Both stores refresh after their atomic commit. A failed refresh must not
+// turn a successful write into a retryable rejection.
+export async function refreshAfterCommit(inspect, remember) {
+  try {
+    return await remember(await inspect());
+  } catch {
+    return { committed: true, refreshFailed: true };
+  }
+}
+
 // v1 guardian processes do not take the new manager's lock. Never edit their
 // state while registered as active. Compare the on-disk revision again at commit.
 export async function changeState(store, host, checkMedia, change, remember) {
@@ -79,7 +89,7 @@ export async function changeState(store, host, checkMedia, change, remember) {
     await idle();
     if (hash(await fs.readFile(stateFile)) !== initial.view.revision) throw new Error("宿主配置已变化，请刷新。");
     await fs.rename(tmp, stateFile);
-    return remember ? remember(await inspectState(store, host, checkMedia)) : result;
+    return remember ? await refreshAfterCommit(() => inspectState(store, host, checkMedia), remember) : result;
   } finally {
     try { await fs.rm(tmp, { force: true }); } finally { await lock.release(); }
   }

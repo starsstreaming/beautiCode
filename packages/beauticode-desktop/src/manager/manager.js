@@ -48,6 +48,7 @@ const state = {
   batchMode: '',
   requestSequence: 0,
   loading: false,
+  refreshRequired: false,
   confirmResolver: null,
 };
 
@@ -108,7 +109,9 @@ function showLibrary(payload) {
   state.selected = new Set([...state.selected].filter(id => validIds.has(id)));
   if (state.activeId && !validIds.has(state.activeId)) state.activeId = null;
   elements.host.textContent = state.host ? `宿主：${state.host}` : '宿主未指定';
+  state.refreshRequired = false;
   render();
+  showDetail();
 }
 
 async function loadLibrary(options = {}) {
@@ -141,8 +144,21 @@ async function loadLibrary(options = {}) {
   }
 }
 
+function requireRefresh(message) {
+  state.refreshRequired = true;
+  setBanner(message, 'error');
+  setStatus(message, true);
+  closeBatchPanel();
+  lockDetailActions();
+  return false;
+}
+
+function lockDetailActions() {
+  for (const button of document.querySelectorAll('#detail-panel .detail-actions button')) button.disabled = true;
+}
+
 async function changeLibrary(action, ids, patch, options = {}) {
-  if (state.loading) return false;
+  if (state.loading || state.refreshRequired) return false;
   setBusy(true, options.status || '正在提交修改…');
   try {
     const response = await fetch('./change', {
@@ -161,17 +177,23 @@ async function changeLibrary(action, ids, patch, options = {}) {
     } catch {
       payload = null;
     }
-    if (!response.ok || !payload) {
-      throw new Error(payload?.error || `操作失败（HTTP ${response.status}）`);
+    if (payload?.committed && payload.refreshFailed) {
+      return requireRefresh('修改已保存，但列表刷新失败。请刷新查看结果，无需重复提交。');
+    }
+    if (!response.ok && payload?.error) {
+      setBanner(`操作失败：${payload.error}`, 'error');
+      setStatus('操作失败，请检查提示。', true);
+      return false;
+    }
+    if (!response.ok || !Array.isArray(payload?.themes)) {
+      return requireRefresh('提交结果不确定，请先刷新核对。');
     }
     showLibrary(payload);
     setBanner(options.success || '', options.success ? 'success' : '');
     setStatus(options.statusDone || '操作完成');
     return true;
-  } catch (error) {
-    setBanner(`操作失败：${error.message}`, 'error');
-    setStatus('修改未提交，请刷新后重试。', true);
-    return false;
+  } catch {
+    return requireRefresh('提交结果不确定，请先刷新核对。');
   } finally {
     setBusy(false);
   }
@@ -235,6 +257,7 @@ function showDetail() {
   const theme = state.themes.find(item => item.id === state.activeId);
   const scope = { host: state.host, customRoot: state.customRoot };
   renderDetail(theme, scope, { changeLibrary, applyThemes, deleteThemes, setStatus });
+  if (state.refreshRequired) lockDetailActions();
 }
 
 function render() {
@@ -256,7 +279,6 @@ function render() {
     : '没有符合当前筛选条件的主题，请调整搜索或筛选条件。';
   syncSelectionControls(cards);
   renderStorage(state.themes, selectDetail);
-  showDetail();
 }
 
 function syncSelectionControls(cards) {
@@ -267,12 +289,13 @@ function syncSelectionControls(cards) {
   const count = state.selected.size;
   elements.selectionCount.textContent = count ? `已选择 ${count} 个主题` : '未选择主题';
   for (const button of [elements.batchApply, elements.batchFavorite, elements.batchUnfavorite, elements.batchTag, elements.batchRename, elements.batchDelete]) {
-    button.disabled = count === 0 || state.loading;
+    button.disabled = count === 0 || state.loading || state.refreshRequired;
   }
   elements.batchApply.disabled ||= count !== 1 || state.themes.some(t => state.selected.has(t.id) && t.missing);
 }
 
 function selectDetail(id) {
+  if (state.activeId === id) return;
   state.activeId = id;
   for (const card of elements.list.querySelectorAll('.theme-card')) {
     card.classList.toggle('selected', state.selected.has(card.dataset.id));

@@ -127,3 +127,113 @@ test("custom-root repair commands cannot silently modify the default library", {
   assert.equal(JSON.parse(await fs.readFile(path.join(root, "state.json"))).themes[0].path, file);
   assert.equal(await fs.readFile(path.join(live, "state.json"), "utf8"), state);
 });
+
+test("manager preserves detail drafts and distinguishes post-commit read failure in browser", { skip: !mod }, async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "bc-repro-"));
+  const store = openLibrary("workbuddy", temp);
+  await fs.writeFile(store.stateFile, JSON.stringify({
+    themes: [
+      { id: "a", name: "original", type: "image", tags: ["旧"], path: path.join(temp, "missing-a.png") },
+      { id: "b", name: "second", type: "image", tags: ["二"], path: path.join(temp, "missing-b.png") },
+    ],
+  }));
+  const { chromium } = await import(mod);
+  const browser = await chromium.launch({ headless: true, channel: process.env.BEAUTICODE_BROWSER_CHANNEL || "msedge" });
+  const { server, url } = await serveManager(store, "workbuddy");
+  const origRead = fs.readFile;
+  const origRename = fs.rename;
+  t.after(async () => {
+    fs.readFile = origRead;
+    fs.rename = origRename;
+    await browser.close();
+    server.closeAllConnections?.();
+    server.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  });
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4500);
+  await page.goto(url);
+  await page.locator('.theme-card[data-id="a"] .card-title').click();
+
+  const nameField = page.locator("#detail-name");
+  const tagsField = page.locator("#detail-tags");
+  const favoriteField = page.locator("#detail-favorite");
+  await nameField.fill("draft");
+  await tagsField.fill("草稿, 标签");
+  await favoriteField.check();
+
+  for (const act of [
+    () => page.fill("#search-input", "orig"),
+    () => page.selectOption("#sort-select", "name-asc"),
+    () => page.selectOption("#filter-type", "image"),
+    () => page.check("#select-all"),
+    () => page.fill("#search-input", "no-match"),
+    () => page.fill("#search-input", ""),
+  ]) {
+    await act();
+    assert.equal(await nameField.inputValue(), "draft");
+    assert.equal(await tagsField.inputValue(), "草稿, 标签");
+    assert.equal(await favoriteField.isChecked(), true);
+  }
+
+  // Guard across id
+  await page.locator('.theme-card[data-id="b"] .card-title').click();
+  assert.equal(await nameField.inputValue(), "second");
+  assert.equal(await favoriteField.isChecked(), false);
+
+  // Repro post-commit read failure
+  await page.locator('.theme-card[data-id="a"] .card-title').click();
+  let committed = false;
+  let fault = false;
+  fs.rename = async (...args) => {
+    const res = await origRename(...args);
+    if (args[1] === store.stateFile) committed = true;
+    return res;
+  };
+  fs.readFile = async (...args) => {
+    if (committed && args[0] === store.stateFile && !fault) {
+      fault = true;
+      throw new Error("test post-commit refresh failure");
+    }
+    return origRead(...args);
+  };
+
+  await nameField.fill("persisted");
+  const saveResPromise = page.waitForResponse(r => r.url().endsWith("/change"));
+  const saveButton = page.getByRole("button", { name: "保存信息", exact: true });
+  await saveButton.click();
+  const saveRes = await saveResPromise;
+  assert.equal(saveRes.status(), 200);
+  assert.equal(fault, true);
+  assert.equal(JSON.parse(await origRead(store.stateFile, "utf8")).themes[0].name, "persisted");
+  await page.locator("#banner.error").waitFor();
+  const statusText = await page.textContent("#status-message");
+  const bannerText = await page.textContent("#banner");
+  assert.match(statusText, /已保存/);
+  assert.doesNotMatch(statusText, /未提交/);
+  assert.doesNotMatch(bannerText, /未提交/);
+  assert.equal(await saveButton.isDisabled(), true);
+  assert.equal(await page.locator("#batch-favorite").isDisabled(), true);
+
+  // Recover via refresh
+  await page.locator("#refresh-button").click();
+  await page.waitForFunction(() => !document.querySelector("#refresh-button").disabled && !document.querySelector("#banner.error"));
+  assert.equal(await nameField.inputValue(), "persisted");
+  assert.equal(await saveButton.isDisabled(), false);
+
+  // Guard across revision
+  await nameField.fill("stale-draft");
+  const currentState = JSON.parse(await origRead(store.stateFile, "utf8"));
+  currentState.themes[0].name = "external-revision";
+  await fs.writeFile(store.stateFile, JSON.stringify(currentState));
+  await page.locator("#refresh-button").click();
+  await page.waitForFunction(() => document.getElementById("detail-name")?.value === "external-revision");
+
+  await page.route("**/change", route => route.abort());
+  await nameField.fill("ambiguous");
+  await saveButton.click();
+  await page.waitForFunction(() => document.querySelector("#status-message").textContent.includes("不确定"));
+  assert.equal(await saveButton.isDisabled(), true);
+  assert.equal(await nameField.inputValue(), "ambiguous");
+});
