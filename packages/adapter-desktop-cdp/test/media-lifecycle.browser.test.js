@@ -322,10 +322,14 @@ browserTest('WorkBuddy keeps multibyte themes under 256KiB and preserves existin
   assert.equal(fileURLToPath(await stage.locator('img[data-bc-wallpaper-ready]').getAttribute('src')), imported);
 });
 
-browserTest('WorkBuddy updates a live v10.9 payload without waiting for the sidebar to disappear', async t => {
+browserTest('WorkBuddy replaces a live v10.10 bar before restoring legacy state', async t => {
   const { page, injection } = await workBuddyFixture(t);
-  await page.evaluate(() => document.documentElement.setAttribute('data-bc-bg-ver', 'v10.9'));
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-bc-bg-ver', 'v10.10');
+    delete window.__bcStateReadOnly;
+  });
   assert.equal(await page.evaluate(injection), 'ok');
+  assert.equal(await page.evaluate(() => typeof window.__bcStateReadOnly), 'function');
   assert.equal(await page.evaluate(injection), 'already-installed');
 });
 
