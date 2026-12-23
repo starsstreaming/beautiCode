@@ -278,6 +278,9 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.locator('#banner.error').waitFor();
   assert.match(await page.locator('#banner').innerText(), /本地主题服务暂不可用/);
   await page.locator('#refresh-button').click();
+  // A failed refresh keeps the previous cards visible. Wait until the retry
+  // has rendered its replacement cards before moving keyboard focus.
+  await page.locator('#refresh-button:enabled').waitFor();
   await page.locator('.theme-card').first().waitFor();
   assert.equal(await page.locator('#banner.error').count(), 0);
 
