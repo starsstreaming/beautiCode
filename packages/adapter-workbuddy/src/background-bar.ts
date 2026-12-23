@@ -554,7 +554,7 @@ function media(tag) {
 }
 var mediaGeneration = 0, pendingMedia = new Set();
 // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause) {
+function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause, onPolicyPause) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
   let retry, attempts = 0, resuming = false;
@@ -587,6 +587,7 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUse
       if (!video.paused && !video.ended) {
         pausedHere = true;
         policyPauses++;
+        onPolicyPause?.();
         video.pause();
       }
     } else if ((pausedHere || (!cancelled && pendingStart?.())) && !resuming) {

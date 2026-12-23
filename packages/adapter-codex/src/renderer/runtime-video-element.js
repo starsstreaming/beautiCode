@@ -1,7 +1,7 @@
 /* Private state belongs to this module; callers receive operations and read-only views. */
 (({ stage, getHandoff, isCurrent, isDocHidden, lifecycle, controls, revoke }) => {
     // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-    function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause) {
+    function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause, onPolicyPause) {
       if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
       let disposed = false, away = false, battery, pausedHere = false;
       let retry, attempts = 0, resuming = false;
@@ -34,6 +34,7 @@
           if (!video.paused && !video.ended) {
             pausedHere = true;
             policyPauses++;
+            onPolicyPause?.();
             video.pause();
           }
         } else if ((pausedHere || (!cancelled && pendingStart?.())) && !resuming) {
@@ -243,7 +244,7 @@
             return;
         lifecycle.markUserPaused?.();
     };
-    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility, pendingStart, onUserPause);
+    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility, pendingStart, onUserPause, lifecycle.pauseForPolicy);
     const onReveal = () => { if (pendingStart() && !isDocHidden()) lifecycle.onVisibility(); };
     const onNoEnergyPause = () => { if (!isDocHidden()) onUserPause(); };
     if (!stopEnergy) {

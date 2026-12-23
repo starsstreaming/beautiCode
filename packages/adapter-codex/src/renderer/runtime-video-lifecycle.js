@@ -170,6 +170,7 @@
             getVideo().style.opacity = "";
         }
         catch (_) { }
+        clearRetry();
         const token = ++playToken;
         return Promise.resolve(getVideo().play?.())
             .then(() => {
@@ -213,6 +214,12 @@
         });
     };
     return { markReady, markFailed, markUserPaused, clearUserPaused, isTransientVideoError, retryTransientVideo, onVisibility,
+        pauseForPolicy() {
+            // Invalidate play promises before pause() dispatches AbortError.
+            // The energy policy will resume once the constraint is lifted.
+            playToken += 1;
+            clearRetry();
+        },
         setPending(value) {
             if (value && userPaused) return;
             pendingPlay = Boolean(value);

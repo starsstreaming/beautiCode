@@ -302,6 +302,9 @@
         catch (_) { }
     };
     return { start: startVideo, attach: doAttachVideoFile, createVideoInput, reset: () => lifecycle.reset(),
+        canResume(element) {
+            return isCurrent() && element === videoEl && !lifecycle.failed && !lifecycle.userPaused && !isDocHidden();
+        },
         handoff(stage) { const payload = { stage, video: videoEl, objectUrl: videoObjectUrl, ready: lifecycle.ready && !lifecycle.failed }; videoEl = null; videoObjectUrl = null; return payload; },
         dispose({ handoff = false } = {}) {
             waiter.dispose();
