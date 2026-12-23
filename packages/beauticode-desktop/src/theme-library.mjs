@@ -154,6 +154,13 @@ function select(rows, ids) {
   });
 }
 
+function validateEditSelection(patch, count) {
+  if (count > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
+  if (patch && Object.hasOwn(patch, "names") && (!Array.isArray(patch.names) || patch.names.length !== count)) {
+    throw new Error("名称列表不完整。");
+  }
+}
+
 export async function changeLibrary(store, host, request, remember = result => result.view) {
   if (store.stateFile) return changeState(store, host, checkMedia, async ({ rows, view, state }) => {
     const { revision, action, ids, patch } = request;
@@ -166,6 +173,7 @@ export async function changeLibrary(store, host, request, remember = result => r
       Object.assign(state, { activeThemeId: row.id, wallpaper: row.file, cleared: false });
       row.meta.lastUsedAt = new Date().toISOString();
     } else if (action === "edit") {
+      validateEditSelection(patch, chosen.length);
       chosen.forEach((row, i) => edit(row.meta, patch?.names ? { name: patch.names[i] } : patch));
     } else if (action === "delete") {
       state.themes = state.themes.filter(item => !ids.includes(item.id));
@@ -197,13 +205,12 @@ export async function changeLibrary(store, host, request, remember = result => r
       }
     } else {
       if (!["delete","edit"].includes(action) || chosen.some(row => row.builtin)) throw new Error("不支持此操作。");
-      if (action === "edit" && chosen.length > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
+      if (action === "edit") validateEditSelection(patch, chosen.length);
       await mutateLibrary(store, async staged => {
         for (const [index, row] of chosen.entries()) {
           const dir = path.join(staged, row.id);
           if (action === "delete") await fs.rm(dir, { recursive: true });
           else {
-            if (patch?.names && (!Array.isArray(patch.names) || patch.names.length !== chosen.length)) throw new Error("名称列表不完整。");
             edit(row.meta, patch?.names ? { name: patch.names[index] } : patch);
             await writeJson(path.join(dir, "theme.json"), row.meta);
           }
