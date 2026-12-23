@@ -47,3 +47,53 @@ test("an already migrated host stays usable while a different legacy library nee
   await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
   assert.ok((await fs.stat(pending)).isDirectory());
 });
+
+test("legacy migration refuses to copy while an active commit journal marker is present", async t => {
+  for (const marker of [".beauticode-commit.json", ".beauticode-commit-in-progress"]) {
+    const legacy = await fs.mkdtemp(path.join(os.tmpdir(), "bc-host-commit-"));
+    t.after(() => fs.rm(legacy, { recursive: true, force: true }));
+    const dsh = hostDataRoot("dsh", legacy);
+    await fs.mkdir(path.join(legacy, "saved"));
+    await fs.writeFile(path.join(legacy, "saved", "theme.json"), "old");
+    await fs.writeFile(path.join(legacy, marker), "{}");
+    await assert.rejects(migrateLegacyDataRoot(legacy, dsh), /Recover the legacy library/);
+    await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
+  }
+});
+
+test("only a complete legacy tree can outlive an orphan commit marker", async t => {
+  const { BackgroundStore } = await import("../dist/background-store.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-orphan-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await new BackgroundStore({ root }).init();
+  const active = path.join(root, "active", "background.json");
+  const original = JSON.parse(await fs.readFile(active, "utf8"));
+  const marker = path.join(root, ".beauticode-commit-in-progress");
+  const journal = path.join(root, ".beauticode-commit.json");
+  const migrate = () => migrateLegacyDataRoot(root, hostDataRoot("codex", root));
+  await fs.writeFile(marker, "old");
+  await fs.utimes(marker, 1, 1);
+  await fs.writeFile(journal, "{}");
+  await assert.rejects(migrate, /Recover the legacy library/);
+  await fs.unlink(journal);
+  const read = fs.readFile;
+  const denied = t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === active) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return read(file, ...args);
+  });
+  await assert.rejects(migrate, { code: "EACCES" });
+  denied.mock.restore();
+  await fs.writeFile(active, JSON.stringify({ ...original, background: { type: "image", image: "missing.png" } }));
+  const stat = fs.lstat;
+  const ioFailure = t.mock.method(fs, "lstat", async (file, ...args) => {
+    if (file === path.join(root, "active", "missing.png")) throw Object.assign(new Error("disk"), { code: "EIO" });
+    return stat(file, ...args);
+  });
+  await assert.rejects(migrate, { code: "EIO" });
+  ioFailure.mock.restore();
+  await assert.rejects(migrate, /Recover the legacy library/);
+  await fs.writeFile(active, JSON.stringify(original));
+  assert.equal(await migrate(), true);
+  assert.equal(await fs.readFile(marker, "utf8"), "old");
+  assert.equal(await migrate(), false);
+});

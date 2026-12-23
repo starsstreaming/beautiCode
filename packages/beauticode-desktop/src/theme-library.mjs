@@ -192,7 +192,7 @@ export async function changeLibrary(store, host, request, remember = result => r
     if (action === "apply" && chosen.length === 1) {
       const [row] = chosen;
       if (view.themes.find(item => item.id === row.id)?.missing) throw new Error("请先修复媒体。");
-      const before = await store.snapshot();
+      const before = await store.snapshot(view.themes.find(theme => theme.current)?.id ?? null);
       let retain = false;
       try {
         const { manifest } = await store.useSavedTheme(row.id);
@@ -255,12 +255,11 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
       const active = await store.readActiveManifest();
       for (const item of changes) {
         const dir = path.join(staged, item.id);
-        const { manifest } = await readTheme(dir, item.id);
+        const { manifest, meta } = await readTheme(dir, item.id);
         const bg = manifest.background;
         if ((await checkMedia(bg.type, item.target, "full")).identity !== item.identity) throw new Error("媒体在操作期间发生了变化。");
         bg.source.path = item.target;
         await writeJson(path.join(dir, "background.json"), manifest);
-        const meta = rows.find(row => row.id === item.id)?.meta;
         const fence = activeGenerationFence(active, item.id, meta);
         if (fence != null) {
           const nextMeta = { ...meta, minActiveGeneration: fence };

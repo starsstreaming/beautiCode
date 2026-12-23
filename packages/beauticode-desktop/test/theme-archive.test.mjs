@@ -292,3 +292,15 @@ test("repeated CLI keep confirmations import once and leave one recovery snapsho
   assert.equal(results.every(r => r.preview === false), true);
   assert.equal((await fs.readdir(target.paths.snapshotsDir)).filter(id => id.startsWith("library-")).length, 1);
 });
+
+test("import preview fails closed while a library transaction journal is pending", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  await save("PendingCheck");
+  await exportThemes(source, { directory });
+  await target.init();
+  await fs.mkdir(path.join(target.paths.root, ".library-pending"));
+  await assert.rejects(importThemes(target, { directory }));
+  await fs.rm(path.join(target.paths.root, ".library-pending"), { recursive: true, force: true });
+  const preview = await importThemes(target, { directory });
+  assert.equal(preview.planned, 1);
+});
