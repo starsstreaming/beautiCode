@@ -1,6 +1,6 @@
 /* Private state belongs to this module; callers receive operations and read-only views. */
 (({ isCurrent, isDocHidden, getVideo, hasHandoff, onChange, onReady, controls, toChineseMediaError }) => {
-    let videoReady = false, videoFailed = false, videoError = null, pendingPlay = false, retryTimer = null, retryCount = 0, lastPlaybackTime = -1;
+    let videoReady = false, videoFailed = false, videoError = null, pendingPlay = false, userPaused = false, playToken = 0, retryTimer = null, retryCount = 0, lastPlaybackTime = -1;
     const MAX_RETRY = 20;
     const clearRetry = () => {
         if (retryTimer) {
@@ -10,6 +10,18 @@
             catch (_) { }
             retryTimer = null;
         }
+    };
+    const markUserPaused = () => {
+        if (!isCurrent() || videoFailed)
+            return;
+        userPaused = true;
+        pendingPlay = false;
+        retryCount = 0;
+        playToken += 1;
+        clearRetry();
+    };
+    const clearUserPaused = () => {
+        userPaused = false;
     };
     const revealVideo = () => {
         try {
@@ -92,7 +104,7 @@
         if (!isCurrent() || videoFailed || !getVideo() || !getVideo().src)
             return false;
         // A late stall/abort must not undo a manual or energy pause.
-        if (videoReady && getVideo().paused && !getVideo().error)
+        if (userPaused || (videoReady && getVideo().paused && !getVideo().error))
             return true;
         if (retryCount >= MAX_RETRY)
             return false;
@@ -107,9 +119,10 @@
             return true;
         retryCount += 1;
         pendingPlay = true;
+        const token = playToken;
         retryTimer = setTimeout(() => {
             retryTimer = null;
-            if (!isCurrent() || videoFailed || !getVideo() || !getVideo().src)
+            if (!isCurrent() || videoFailed || userPaused || token !== playToken || !getVideo() || !getVideo().src)
                 return;
             if (videoReady && getVideo().paused)
                 return;
@@ -119,7 +132,7 @@
             }
             Promise.resolve(getVideo().play?.())
                 .then(() => {
-                if (!isCurrent() || videoFailed)
+                if (!isCurrent() || videoFailed || userPaused || token !== playToken)
                     return;
                 pendingPlay = false;
                 // play() is an alternate ready signal for shells that skip loadeddata.
@@ -128,8 +141,12 @@
                 }
             })
                 .catch((err) => {
-                if (!isCurrent())
+                if (!isCurrent() || userPaused || token !== playToken)
                     return;
+                if (!isDocHidden() && getVideo()?.paused && !getVideo().error && err?.name === "AbortError") {
+                    markUserPaused();
+                    return;
+                }
                 if (isTransientVideoError(err, getVideo())) {
                     retryTransientVideo();
                     return;
@@ -140,7 +157,7 @@
         return true;
     };
     const onVisibility = () => {
-        if (!isCurrent() || videoFailed)
+        if (!isCurrent() || videoFailed || userPaused)
             return;
         if (isDocHidden())
             return;
@@ -153,9 +170,11 @@
             getVideo().style.opacity = "";
         }
         catch (_) { }
+        clearRetry();
+        const token = ++playToken;
         return Promise.resolve(getVideo().play?.())
             .then(() => {
-            if (!isCurrent() || videoFailed)
+            if (!isCurrent() || videoFailed || userPaused || token !== playToken)
                 return;
             pendingPlay = false;
             try {
@@ -173,8 +192,14 @@
             }
         })
             .catch((err) => {
-            if (!isCurrent())
+            if (!isCurrent() || userPaused || token !== playToken)
                 return;
+            // A visible manual pause interrupts pending play() with AbortError
+            // even before the first frame reaches readyState >= 2.
+            if (!isDocHidden() && getVideo()?.paused && !getVideo().error && err?.name === "AbortError") {
+                markUserPaused();
+                return;
+            }
             // Let the policy that paused this ready video own bounded retries.
             if (videoReady && getVideo()?.paused && !getVideo().error) throw err;
             if (isTransientVideoError(err, getVideo()) && retryTransientVideo())
@@ -188,8 +213,17 @@
             markFailed(err);
         });
     };
-    return { markReady, markFailed, isTransientVideoError, retryTransientVideo, onVisibility,
-        setPending(value) { pendingPlay = Boolean(value); },
+    return { markReady, markFailed, markUserPaused, clearUserPaused, isTransientVideoError, retryTransientVideo, onVisibility,
+        pauseForPolicy() {
+            // Invalidate play promises before pause() dispatches AbortError.
+            // The energy policy will resume once the constraint is lifted.
+            playToken += 1;
+            clearRetry();
+        },
+        setPending(value) {
+            if (value && userPaused) return;
+            pendingPlay = Boolean(value);
+        },
         progress(t) {
             if (Number.isFinite(t) && (t < lastPlaybackTime || t - lastPlaybackTime >= 0.1)) {
                 lastPlaybackTime = t;
@@ -199,6 +233,6 @@
                     markReady();
             }
         },
-        reset() { videoReady = false; videoFailed = false; videoError = null; pendingPlay = false; retryCount = 0; lastPlaybackTime = -1; clearRetry(); },
-        dispose: clearRetry, get ready() { return videoReady; }, get failed() { return videoFailed; }, get error() { return videoError; }, get pending() { return pendingPlay; } };
+        reset() { videoReady = false; videoFailed = false; videoError = null; pendingPlay = false; userPaused = false; playToken += 1; retryCount = 0; lastPlaybackTime = -1; clearRetry(); },
+        dispose: clearRetry, get ready() { return videoReady; }, get failed() { return videoFailed; }, get error() { return videoError; }, get pending() { return pendingPlay; }, get userPaused() { return userPaused; } };
 })
