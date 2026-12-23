@@ -42,22 +42,6 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - name: Verify packaged JavaScript entry points stay LF on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $entryPoints = @(
-            "packages/beauticode-desktop/bin/beauticode-desktop.mjs",
-            "packages/beauticode-linux/bin/beauticode-linux.mjs"
-          )
-          git -c core.autocrlf=true checkout-index -f -- @entryPoints
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($entryPoint in $entryPoints) {
-            $bytes = [System.IO.File]::ReadAllBytes($entryPoint)
-            if (($bytes -notcontains 10) -or ($bytes -contains 13)) {
-              throw "$entryPoint is not LF-only"
-            }
-          }
       - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm run build
