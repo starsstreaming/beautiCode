@@ -1,0 +1,393 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  findWindowsRunnerPids,
+  startDaemon,
+  stopManagedDaemon,
+  uninstallManagedWorkBuddy,
+} from '../../../scripts/wb-setup.mjs';
+
+const FAKE_PID_FILE = 'C:\\Users\\fixture\\AppData\\Roaming\\beauticode\\wb-runner.pid';
+const FAKE_LOG_FILE = 'C:\\Users\\fixture\\AppData\\Local\\beauticode\\logs\\wb-runner.log';
+const FAKE_RUNNER = 'C:\\fixture\\repo\\scripts\\wb-cdp-runner.mjs';
+const FAKE_STABLE_ROOT = 'C:\\Users\\fixture\\AppData\\Local\\beautiCode\\runtime\\workbuddy';
+const FAKE_NODE = 'C:\\Program Files\\nodejs\\node.exe';
+
+const ownerRecord = (pid, startedAtMs = 1_700_000_000_000) => JSON.stringify({
+  schema: 'beauticode.wb-runner/v1',
+  pid,
+  startedAtMs,
+  image: FAKE_NODE,
+  runner: FAKE_RUNNER,
+  pidFile: FAKE_PID_FILE,
+});
+
+function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
+  const files = new Map();
+  const symlinks = new Set();
+  if (pidText !== undefined) {
+    files.set(FAKE_PID_FILE, pidText);
+    if (symlink) symlinks.add(FAKE_PID_FILE);
+  }
+  const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+  const calls = [];
+  const spawnCalls = [];
+  let unlinked = 0;
+
+  const fs = {
+    lstatSync(p) {
+      if (!files.has(p)) throw enoent(p);
+      const isSym = symlinks.has(p);
+      return { isFile: () => !isSym, isSymbolicLink: () => isSym };
+    },
+    readFileSync(p) {
+      if (!files.has(p)) throw enoent(p);
+      return files.get(p);
+    },
+    unlinkSync(p) {
+      if (!files.has(p)) throw enoent(p);
+      unlinked += 1;
+      files.delete(p);
+      symlinks.delete(p);
+    },
+    mkdirSync() {},
+    openSync: () => 99,
+    closeSync() {},
+  };
+
+  const spawnSync = (cmd, args, options) => {
+    calls.push({ cmd, args, options });
+    return onSpawnSync(cmd, args, options, { files, fs });
+  };
+
+  const spawn = (command, args, options) => {
+    const child = { pid: 7777, unrefCalled: false, unref() { child.unrefCalled = true; } };
+    spawnCalls.push({ command, args, options, child });
+    return child;
+  };
+
+  const deps = {
+    platform: 'win32',
+    pidFile: FAKE_PID_FILE,
+    logFile: FAKE_LOG_FILE,
+    runner: FAKE_RUNNER,
+    stableHostRoot: FAKE_STABLE_ROOT,
+    node: FAKE_NODE,
+    port: '9335',
+    env: {},
+    fs,
+    spawnSync,
+    spawn,
+    log: () => {},
+  };
+
+  return { files, calls, spawnCalls, deps, get unlinked() { return unlinked; } };
+}
+
+test('preserves PID record and aborts teardown/relaunch on query error, status-only failure, or timeout', () => {
+  const initialRecord = ownerRecord(4242);
+  const queryFailures = [
+    {
+      name: 'spawn error',
+      result: {
+        error: Object.assign(new Error('spawnSync powershell.exe -Command secret-query ENOENT'), { code: 'ENOENT' }),
+        status: null,
+        stdout: null,
+      },
+    },
+    {
+      name: 'status-only nonzero exit',
+      result: { status: 1, stdout: '', stderr: 'WMI unavailable -Command secret-stderr' },
+    },
+    {
+      name: 'timeout with null status',
+      result: {
+        error: Object.assign(new Error('spawnSync powershell.exe ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        status: null,
+        signal: 'SIGTERM',
+        stdout: '',
+      },
+    },
+    {
+      name: 'codeless spawn error without leaking message',
+      result: {
+        error: new Error('raw -Command secret-query --watchdog'),
+        status: null,
+        stdout: '',
+      },
+    },
+  ];
+
+  for (const { name, result } of queryFailures) {
+    const h = createHarness({ pidText: initialRecord, onSpawnSync: () => result });
+    let teardownCalled = false;
+    assert.throws(
+      () => uninstallManagedWorkBuddy({ ...h.deps, teardown: () => { teardownCalled = true; } }),
+      (err) => {
+        assert.match(err.message, /无法查询 WorkBuddy 守护进程/);
+        assert.doesNotMatch(err.message, /secret-query|secret-stderr|-Command|--watchdog/);
+        return true;
+      },
+      name,
+    );
+    assert.equal(teardownCalled, false, `${name}: teardown must abort`);
+    assert.equal(h.files.get(FAKE_PID_FILE), initialRecord, `${name}: PID must be preserved`);
+
+    assert.throws(() => startDaemon(null, h.deps), /无法查询 WorkBuddy 守护进程/, name);
+    assert.equal(h.spawnCalls.length, 0, `${name}: relaunch must abort`);
+    assert.equal(h.files.get(FAKE_PID_FILE), initialRecord, `${name}: PID must remain preserved`);
+    assert.ok(h.calls.every((c) => c.cmd === 'powershell.exe'), `${name}: taskkill must never run`);
+  }
+});
+
+test('preserves PID record and aborts on malformed or DWORD-overflow PID output without echoing contents', () => {
+  const initialRecord = ownerRecord(4242);
+  const malformedOutputs = [
+    'Get-CimInstance : Access denied\r\n',
+    "powershell.exe -Command $runner='C:\\secret\\token' --watchdog\r\n",
+    '4242abc\r\n',
+    '4242 5353\r\n',
+    '0\r\n',
+    '0042\r\n',
+    '-12\r\n',
+    '4294967296\r\n',
+    '999999999999999999999999\r\n',
+    null,
+  ];
+
+  for (const stdout of malformedOutputs) {
+    const h = createHarness({ pidText: initialRecord, onSpawnSync: () => ({ status: 0, stdout }) });
+    let teardownCalled = false;
+    assert.throws(
+      () => uninstallManagedWorkBuddy({ ...h.deps, teardown: () => { teardownCalled = true; } }),
+      (err) => {
+        assert.match(err.message, /输出.*无效/);
+        assert.doesNotMatch(err.message, /Access denied|secret|token|-Command|--watchdog|4242abc|4294967296/);
+        return true;
+      },
+    );
+    assert.equal(teardownCalled, false);
+    assert.equal(h.files.get(FAKE_PID_FILE), initialRecord);
+    assert.deepEqual(h.calls.map((c) => c.cmd), ['powershell.exe']);
+  }
+});
+
+test('preserves PID record and aborts on taskkill status-only failure or timeout', () => {
+  const initialRecord = ownerRecord(4242);
+  const killFailures = [
+    { status: 1 },
+    {
+      error: Object.assign(new Error('spawnSync taskkill secret-cmd ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+      status: null,
+      signal: 'SIGTERM',
+    },
+  ];
+
+  for (const killResult of killFailures) {
+    const h = createHarness({
+      pidText: initialRecord,
+      onSpawnSync: (cmd) => (cmd === 'powershell.exe' ? { status: 0, stdout: '4242\r\n' } : killResult),
+    });
+    let teardownCalled = false;
+    assert.throws(
+      () => uninstallManagedWorkBuddy({ ...h.deps, teardown: () => { teardownCalled = true; } }),
+      (err) => {
+        assert.match(err.message, /无法停止 WorkBuddy 守护进程 4242/);
+        assert.doesNotMatch(err.message, /secret-cmd/);
+        return true;
+      },
+    );
+    assert.equal(teardownCalled, false);
+    assert.equal(h.files.get(FAKE_PID_FILE), initialRecord);
+    assert.deepEqual(h.calls.map((c) => c.cmd), ['powershell.exe', 'taskkill']);
+
+    assert.throws(() => startDaemon(null, h.deps), /无法停止 WorkBuddy 守护进程 4242/);
+    assert.equal(h.spawnCalls.length, 0);
+    assert.equal(h.files.get(FAKE_PID_FILE), initialRecord);
+  }
+});
+
+test('preserves PID record and aborts when guardian remains running after non-mutating recheck', () => {
+  const initialRecord = ownerRecord(4242);
+  for (const recheckOutput of ['4242\r\n', '5353\r\n']) {
+    let queryCount = 0;
+    const h = createHarness({
+      pidText: initialRecord,
+      onSpawnSync: (cmd) => (
+        cmd === 'powershell.exe'
+          ? { status: 0, stdout: ++queryCount === 1 ? '4242\r\n' : recheckOutput }
+          : { status: 0, stdout: '' }
+      ),
+    });
+    let teardownCalled = false;
+    assert.throws(
+      () => uninstallManagedWorkBuddy({ ...h.deps, teardown: () => { teardownCalled = true; } }),
+      /仍在运行/,
+    );
+    assert.equal(teardownCalled, false);
+    assert.equal(h.files.get(FAKE_PID_FILE), initialRecord);
+    assert.deepEqual(h.calls.map((c) => c.cmd), ['powershell.exe', 'taskkill', 'powershell.exe']);
+    assert.deepEqual(h.calls[1].args, ['/PID', '4242', '/T', '/F']);
+  }
+});
+
+test('preserves PID record and aborts when non-mutating recheck query fails', () => {
+  const initialRecord = ownerRecord(4242);
+  let queryCount = 0;
+  const h = createHarness({
+    pidText: initialRecord,
+    onSpawnSync: (cmd) => (
+      cmd === 'powershell.exe'
+        ? (++queryCount === 1 ? { status: 0, stdout: '4242\r\n' } : { status: 1, stdout: '' })
+        : { status: 0, stdout: '' }
+    ),
+  });
+  assert.throws(() => startDaemon(null, h.deps), /无法查询 WorkBuddy 守护进程/);
+  assert.equal(h.spawnCalls.length, 0);
+  assert.equal(h.files.get(FAKE_PID_FILE), initialRecord);
+});
+
+test('never removes a changed owner record when stale PID file is replaced during stop', () => {
+  const staleRecord = ownerRecord(4242, 1_700_000_000_000);
+  const replacementRecord = ownerRecord(6060, 1_700_000_050_000);
+  let queryCount = 0;
+  const h = createHarness({
+    pidText: staleRecord,
+    onSpawnSync: (cmd, _args, _opts, { files }) => {
+      if (cmd === 'powershell.exe') return { status: 0, stdout: ++queryCount === 1 ? '4242\r\n' : '' };
+      files.set(FAKE_PID_FILE, replacementRecord);
+      return { status: 0, stdout: '' };
+    },
+  });
+  let teardownCalled = false;
+  assert.throws(
+    () => uninstallManagedWorkBuddy({ ...h.deps, teardown: () => { teardownCalled = true; } }),
+    /PID 记录已变更/,
+  );
+  assert.equal(teardownCalled, false);
+  assert.equal(h.files.get(FAKE_PID_FILE), replacementRecord);
+  assert.equal(h.unlinked, 0);
+});
+
+test('never removes a newly created owner record when PID file was absent before stop', () => {
+  const newOwner = ownerRecord(6060, 1_700_000_060_000);
+  const h = createHarness({
+    onSpawnSync: (_cmd, _args, _opts, { files }) => {
+      files.set(FAKE_PID_FILE, newOwner);
+      return { status: 0, stdout: '' };
+    },
+  });
+  assert.throws(() => startDaemon(null, h.deps), /PID 记录已变更/);
+  assert.equal(h.spawnCalls.length, 0);
+  assert.equal(h.files.get(FAKE_PID_FILE), newOwner);
+  assert.equal(h.unlinked, 0);
+});
+
+test('replaces a stale PID record cleanly without killing the stale PID', () => {
+  let queryCount = 0;
+  const h = createHarness({
+    pidText: ownerRecord(1111, 1_700_000_000_000),
+    onSpawnSync: (cmd) => (
+      cmd === 'powershell.exe'
+        ? { status: 0, stdout: ++queryCount === 1 ? '2222\r\n' : '' }
+        : { status: 0, stdout: '' }
+    ),
+  });
+
+  startDaemon(null, h.deps);
+
+  assert.equal(h.files.has(FAKE_PID_FILE), false);
+  assert.deepEqual(
+    h.calls.filter((c) => c.cmd === 'taskkill').map((c) => c.args),
+    [['/PID', '2222', '/T', '/F']],
+  );
+  assert.equal(h.spawnCalls.length, 1);
+  assert.equal(h.spawnCalls[0].command, FAKE_NODE);
+  assert.deepEqual(h.spawnCalls[0].args, [FAKE_RUNNER, '--watchdog']);
+  assert.equal(h.spawnCalls[0].child.unrefCalled, true);
+});
+
+test('rejects and preserves a symlink at PID file without running query or taskkill', () => {
+  const h = createHarness({
+    pidText: ownerRecord(4242),
+    symlink: true,
+    onSpawnSync: () => ({ status: 0, stdout: '' }),
+  });
+  assert.throws(() => stopManagedDaemon(h.deps), /不是常规文件/);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.files.has(FAKE_PID_FILE), true);
+});
+
+test('succeeds on clean stop, skips redundant tree kills, removes unchanged PID, and runs teardown', () => {
+  let queryCount = 0;
+  const h = createHarness({
+    pidText: ownerRecord(4242),
+    onSpawnSync: (cmd) => (
+      cmd === 'powershell.exe'
+        ? { status: 0, stdout: ++queryCount === 1 ? '4100\r\n4200\r\n' : '' }
+        : { status: 0, stdout: '' }
+    ),
+  });
+  let teardownCalled = false;
+  uninstallManagedWorkBuddy({ ...h.deps, teardown: () => { teardownCalled = true; } });
+
+  assert.equal(teardownCalled, true);
+  assert.equal(h.files.has(FAKE_PID_FILE), false);
+  // Process tree kill on 4100 already cleared 4200 on recheck; 4200 must not be killed redundantly.
+  assert.deepEqual(h.calls.map((c) => c.cmd), ['powershell.exe', 'taskkill', 'powershell.exe']);
+  assert.deepEqual(h.calls[1].args, ['/PID', '4100', '/T', '/F']);
+  assert.equal(h.calls[0].options.timeout, 8_000);
+  assert.equal(h.calls[1].options.timeout, 8_000);
+});
+
+test('succeeds when exiting guardian already removed its own PID record', () => {
+  let queryCount = 0;
+  const h = createHarness({
+    pidText: ownerRecord(4242),
+    onSpawnSync: (cmd, _args, _opts, { fs }) => {
+      if (cmd === 'powershell.exe') return { status: 0, stdout: ++queryCount === 1 ? '4242\r\n' : '' };
+      fs.unlinkSync(FAKE_PID_FILE);
+      return { status: 0, stdout: '' };
+    },
+  });
+  stopManagedDaemon(h.deps);
+  assert.equal(h.files.has(FAKE_PID_FILE), false);
+});
+
+test('findWindowsRunnerPids excludes probing PowerShell $PID, keeps narrow scope, and accepts DWORD max PID', () => {
+  assert.deepEqual(
+    findWindowsRunnerPids(false, { platform: 'linux', spawnSync: () => { throw new Error('must not run'); } }),
+    [],
+  );
+
+  for (const [nodeOnly, expectedNamePattern] of [
+    [false, /\^\(node\|powershell\)\(\\\.exe\)\?\$/],
+    [true, /\^node\(\\\.exe\)\?\$/],
+  ]) {
+    let captured;
+    const pids = findWindowsRunnerPids(nodeOnly, {
+      platform: 'win32',
+      runner: FAKE_RUNNER,
+      stableHostRoot: FAKE_STABLE_ROOT,
+      spawnSync: (cmd, args, options) => {
+        captured = { cmd, args, options };
+        return { status: 0, stdout: '\uFEFF1024\r\n4294967295\n' };
+      },
+    });
+    assert.deepEqual(pids, [1024, 4294967295]);
+    assert.equal(captured.cmd, 'powershell.exe');
+    assert.deepEqual(captured.args.slice(0, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command']);
+    assert.equal(captured.options.timeout, 8_000);
+
+    const script = captured.args[5];
+    // The probing powershell.exe command line itself embeds both runner/stable paths and --watchdog,
+    // so Where-Object must explicitly exclude $PID to avoid self-matching.
+    assert.ok(script.toLowerCase().includes(FAKE_RUNNER.toLowerCase()));
+    assert.ok(script.includes('--watchdog'));
+    assert.match(script, /\$ErrorActionPreference='Stop'/);
+    assert.match(script, /Where-Object\s*\{\s*\$_\.ProcessId\s+-ne\s+\$PID\s+-and\s+\$_\.Name\s+-match\s+'/);
+    assert.match(script, expectedNamePattern);
+    assert.match(script, /Contains\(\$needle\)/);
+    assert.match(script, /Contains\(\$stableNeedle\)/);
+  }
+});
