@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -124,7 +127,9 @@ test("confirmation rechecks conflicts, keeps, copies and replaces without editin
   const file = saved(target, id, "theme.json");
   await write(file, { ...await read(file), name: "Original" });
   const options = { directory, confirm: true };
+  const snapshots = await fs.readdir(target.paths.snapshotsDir);
   const keep = await importThemes(target, options);
+  assert.deepEqual(await fs.readdir(target.paths.snapshotsDir), snapshots);
   assert.equal(keep.skipped, 1);
   assert.equal(keep.items[0].conflict, true);
   assert.equal((await read(file)).name, "Original");
@@ -282,8 +287,47 @@ test("transaction quota failure preserves the saved library", async t => {
   await target.commitImport({ type: "image", imagePath });
   const original = await target.saveCurrentTheme("Original");
   const before = await fs.readFile(saved(target, original.id, "theme.json"));
+  await assert.rejects(importThemes(target, { directory }));
   await assert.rejects(importThemes(target, { directory, confirm: true }));
   assert.deepEqual(await fs.readdir(target.paths.savedDir), [original.id]);
   assert.deepEqual(await fs.readFile(saved(target, original.id, "theme.json")), before);
   await assert.rejects(fs.stat(path.join(target.paths.savedDir, id)), { code: "ENOENT" });
+});
+
+test("preview charges copy bytes but credits the replaced files, even non-primary assets", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  const id = await save("Incoming");
+  await exportThemes(source, { directory });
+  await importThemes(target, { directory, confirm: true });
+  await fs.writeFile(saved(target, id, "previous-extra.bin"), Buffer.alloc(5));
+  target.maxSavedBytes = png.length + 5;
+  await assert.rejects(importThemes(target, { directory, mode: "copy" }));
+  await assert.rejects(importThemes(target, { directory, mode: "copy", confirm: true }));
+  const preview = await importThemes(target, { directory, mode: "replace" });
+  const result = await importThemes(target, { directory, mode: "replace", confirm: true });
+  assert.deepEqual(result.items, preview.items);
+  assert.equal(result.imported, 1);
+  await assert.rejects(fs.stat(saved(target, id, "previous-extra.bin")), { code: "ENOENT" });
+});
+
+test("over-budget preview on an uninitialized library does not create it", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  await save("Incoming");
+  await exportThemes(source, { directory });
+  target.maxSavedBytes = png.length - 1;
+  await assert.rejects(importThemes(target, { directory }));
+  await assert.rejects(fs.stat(target.paths.root), { code: "ENOENT" });
+});
+
+test("repeated CLI keep confirmations import once and leave one recovery snapshot", async t => {
+  const { source, target, directory, save } = await fixture(t);
+  await save("Concurrent");
+  await exportThemes(source, { directory });
+  const cli = fileURLToPath(new URL("../bin/beauticode-desktop.mjs", import.meta.url));
+  const run = async () => JSON.parse((await promisify(execFile)(process.execPath,
+    [cli, "themes", "import", "--host", "codex", "--root", target.paths.root, "--directory", directory, "--confirm"])).stdout);
+  const results = [await run(), await run()];
+  assert.deepEqual(results.map(r => r.imported), [1, 0]);
+  assert.equal(results.every(r => r.preview === false), true);
+  assert.equal((await fs.readdir(target.paths.snapshotsDir)).filter(id => id.startsWith("library-")).length, 1);
 });

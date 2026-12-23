@@ -66,36 +66,8 @@ const PORT_FILE = path.join(DATA_DIR, 'workbuddy-port.json');
 const PORT_CANDIDATES = [9336, 9335, 9222, 9223, 9229, 9230, 9300, 9310, 9320, 9340, 9350];
 
 // ── 参数 ──────────────────────────────────────────────────────────────
-const argv = process.argv.slice(2);
 let cmd = 'install';
 let port = String(process.env[ENV_KEY] || '9335');
-let portExplicit = false;
-for (let i = 0; i < argv.length; i++) {
-  const a = argv[i];
-  if (a === 'install' || a === 'uninstall' || a === 'status') cmd = a;
-  else if (a === '--port' || a === '-p') { port = argv[++i] ?? ''; portExplicit = true; }
-  else if (a === '--help' || a === '-h') cmd = 'help';
-}
-if (cmd === 'help') {
-  console.log([
-    '用法：node wb-setup.mjs [install|uninstall|status] [--port 9335]',
-    '',
-    'install   安装环境变量 + 登录自启守护，并立即启动守护（默认）',
-    'status    查看安装与 CDP 连接状态',
-    'uninstall 拆除守护、自启项与环境变量',
-  ].join('\n'));
-  process.exit(0);
-}
-if (cmd !== 'install' && !portExplicit) {
-  const configured = readConfiguredPort();
-  if (configured) port = String(configured);
-}
-if (!/^\d+$/.test(port) || +port < 1 || +port > 65535) {
-  console.error(`端口无效：${port}`); process.exit(2);
-}
-if (cmd === 'install' && !portExplicit) {
-  port = await chooseInstallPort();
-}
 
 const log = (...m) => console.log(...m);
 const run = (cmdline, opts = {}) => {
@@ -322,26 +294,66 @@ function statusLinux() {
   log(`  autostart：${fs.existsSync(LINUX_DESKTOP) ? '已安装' : '未安装'}`);
 }
 
-function findWindowsRunnerPids(nodeOnly = false) {
-  if (PLAT !== 'win32') return [];
+const WIN32_PID_MAX = 0xffffffff;
+
+function spawnFailureDetail(result) {
+  if (result?.error?.code) return String(result.error.code);
+  if (result?.signal) return `signal ${result.signal}`;
+  if (result?.error) return 'spawn error';
+  return result?.status == null ? 'timed out or terminated' : `exit ${result.status}`;
+}
+
+export function findWindowsRunnerPids(nodeOnly = false, deps = {}) {
+  const platform = deps.platform ?? PLAT;
+  if (platform !== 'win32') return [];
+  const runnerPath = deps.runner ?? RUNNER;
+  const stableHostRoot = deps.stableHostRoot ?? STABLE_HOST_ROOT;
+  const spawnSyncFn = deps.spawnSync ?? spawnSync;
   // Never trust a stale/reused PID file on Windows. Restrict discovery to the
   // exact runner path and watchdog mode, so install/uninstall cannot kill a
   // user's unrelated process (or WorkBuddy/Codex) after a PID was recycled.
-  const runner = String(RUNNER).replace(/'/g, "''");
-  const stable = String(STABLE_HOST_ROOT).replace(/'/g, "''");
+  const runner = String(runnerPath).replace(/'/g, "''");
+  const stable = String(stableHostRoot).replace(/'/g, "''");
   const script = [
+    "$ErrorActionPreference='Stop'",
     `$runner='${runner}'`,
     `$stable='${stable}'`,
     '$needle=$runner.ToLowerInvariant(); $stableNeedle=$stable.ToLowerInvariant()',
-    `Get-CimInstance Win32_Process | Where-Object { $_.Name -match '${nodeOnly ? '^node(\\.exe)?$' : '^(node|powershell)(\\.exe)?$'}' -and $_.CommandLine -and ( $_.CommandLine.ToLowerInvariant().Contains($needle) -or $_.CommandLine.ToLowerInvariant().Contains($stableNeedle) ) -and $_.CommandLine -match '--watchdog' } | Select-Object -ExpandProperty ProcessId`,
+    `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '${nodeOnly ? '^node(\\.exe)?$' : '^(node|powershell)(\\.exe)?$'}' -and $_.CommandLine -and ( $_.CommandLine.ToLowerInvariant().Contains($needle) -or $_.CommandLine.ToLowerInvariant().Contains($stableNeedle) ) -and $_.CommandLine -match '--watchdog' } | Select-Object -ExpandProperty ProcessId`,
   ].join('; ');
-  const result = spawnSync('powershell.exe', [
+  const result = spawnSyncFn('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
-  ], { encoding: 'utf8', windowsHide: true });
-  if (result.status !== 0) return [];
-  return String(result.stdout || '').split(/\s+/)
-    .map((value) => Number.parseInt(value, 10))
-    .filter((value) => Number.isInteger(value) && value > 0);
+  ], { encoding: 'utf8', windowsHide: true, timeout: 8_000 });
+  if (!result || result.error || result.signal || result.status !== 0) {
+    throw new Error(`无法查询 WorkBuddy 守护进程（${spawnFailureDetail(result)}）。`);
+  }
+  if (typeof result.stdout !== 'string') {
+    throw new Error('WorkBuddy 守护进程查询输出格式无效。');
+  }
+  const pids = [];
+  for (const line of result.stdout.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const pid = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : NaN;
+    if (!Number.isInteger(pid) || pid <= 0 || pid > WIN32_PID_MAX) {
+      throw new Error('WorkBuddy 守护进程查询输出格式无效。');
+    }
+    pids.push(pid);
+  }
+  return pids;
+}
+
+function readPidRecordText(pidFile, fsApi = fs) {
+  try {
+    const stat = fsApi.lstatSync(pidFile);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error('WorkBuddy 守护 PID 记录不是常规文件；已保留并中止。');
+    }
+    return fsApi.readFileSync(pidFile, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 function managedWindowsRunnerProcess() {
@@ -356,14 +368,49 @@ function managedWindowsRunnerProcess() {
   }) ? current : null;
 }
 
-function stopManagedDaemon() {
-  try {
-    if (PLAT === 'win32') {
-      const managed = new Set(findWindowsRunnerPids());
-      for (const pid of managed) {
-        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+export function stopManagedDaemon(deps = {}) {
+  const platform = deps.platform ?? PLAT;
+  const pidFile = deps.pidFile ?? PID_FILE;
+  const fsApi = deps.fs ?? fs;
+  if (platform === 'win32') {
+    const spawnSyncFn = deps.spawnSync ?? spawnSync;
+    const queryPids = deps.findPids ?? (() => findWindowsRunnerPids(false, {
+      platform,
+      runner: deps.runner ?? RUNNER,
+      stableHostRoot: deps.stableHostRoot ?? STABLE_HOST_ROOT,
+      spawnSync: spawnSyncFn,
+    }));
+    const beforePid = readPidRecordText(pidFile, fsApi);
+    const managed = [...new Set(queryPids())];
+    let remaining = new Set(managed);
+    for (const pid of managed) {
+      if (!remaining.has(pid)) continue;
+      const kill = spawnSyncFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore', windowsHide: true, timeout: 8_000,
+      });
+      if (!kill || kill.error || kill.signal || kill.status !== 0) {
+        throw new Error(`无法停止 WorkBuddy 守护进程 ${pid}（${spawnFailureDetail(kill)}）。`);
       }
-    } else if (PLAT === 'linux') {
+      remaining = new Set(queryPids());
+      if (remaining.size === 0) break;
+    }
+    if (remaining.size > 0) {
+      throw new Error(`WorkBuddy 守护进程仍在运行（PID ${[...remaining].join(', ')}）。`);
+    }
+    const currentPid = readPidRecordText(pidFile, fsApi);
+    if (currentPid === null) return;
+    if (currentPid !== beforePid) {
+      throw new Error('WorkBuddy 守护 PID 记录已变更；已保留新记录并中止。');
+    }
+    try {
+      fsApi.unlinkSync(pidFile);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    return;
+  }
+  try {
+    if (platform === 'linux') {
       // Only an owner record whose PID, image, runner path and start time
       // still match is signalled; a recycled PID is left alone.
       const managed = managedWindowsRunnerProcess();
@@ -374,36 +421,54 @@ function stopManagedDaemon() {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
       }
     } else {
-      if (!fs.existsSync(PID_FILE)) return;
-      const pid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+      if (!fsApi.existsSync(pidFile)) return;
+      const pid = parseInt(fsApi.readFileSync(pidFile, 'utf8').trim(), 10);
       if (!Number.isFinite(pid) || pid <= 0) return;
       try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
     }
   } finally {
-    fs.rmSync(PID_FILE, { force: true });
+    fsApi.rmSync(pidFile, { force: true });
   }
 }
 
-function startDaemon(runtime) {
-  stopManagedDaemon();
-  if (PLAT === 'linux' && runtime) {
-    const pid = startDetachedLauncher(runtime.launcher, ['--watchdog'], { env: { ...process.env, [ENV_KEY]: port } });
-    log(`  ✓ 守护启动器已调用（pid ${pid}，日志 ${path.join(beautiCodeLocalRoot(process.env, home), 'logs', 'wb-runner.log')}）`);
+export function startDaemon(runtime, deps = {}) {
+  const platform = deps.platform ?? PLAT;
+  const fsApi = deps.fs ?? fs;
+  const spawnFn = deps.spawn ?? spawn;
+  const pidFile = deps.pidFile ?? PID_FILE;
+  const logFn = deps.log ?? log;
+  const stopFn = deps.stopManagedDaemon ?? (() => stopManagedDaemon(deps));
+  stopFn();
+  if (platform === 'linux' && runtime) {
+    const pid = startDetachedLauncher(runtime.launcher, ['--watchdog'], { env: { ...(deps.env ?? process.env), [ENV_KEY]: deps.port ?? port } });
+    logFn(`  ✓ 守护启动器已调用（pid ${pid}，日志 ${path.join(beautiCodeLocalRoot(deps.env ?? process.env, home), 'logs', 'wb-runner.log')}）`);
     return;
   }
-  const logFile = PLAT === 'darwin' ? MAC_LOG : PLAT === 'win32' ? WIN_LOG : '/tmp/beauticode-wb-runner.log';
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
-  fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
-  const out = fs.openSync(logFile, 'a');
-  const child = spawn(NODE, [RUNNER, '--watchdog'], {
+  const logFile = deps.logFile ?? (platform === 'darwin' ? MAC_LOG : platform === 'win32' ? WIN_LOG : '/tmp/beauticode-wb-runner.log');
+  fsApi.mkdirSync(path.dirname(logFile), { recursive: true });
+  fsApi.mkdirSync(path.dirname(pidFile), { recursive: true });
+  const out = fsApi.openSync(logFile, 'a');
+  const child = spawnFn(deps.node ?? NODE, [deps.runner ?? RUNNER, '--watchdog'], {
     detached: true, stdio: ['ignore', out, out],
-    env: { ...process.env, [ENV_KEY]: port },
+    env: { ...(deps.env ?? process.env), [ENV_KEY]: deps.port ?? port },
     windowsHide: true,
   });
-  if (out !== null) fs.closeSync(out);
+  if (out !== null) fsApi.closeSync(out);
   child.unref();
-  if (PLAT !== 'win32') fs.writeFileSync(PID_FILE, String(child.pid));
-  log(`  ✓ 守护启动器已调用（pid ${child.pid}，日志 ${logFile}）`);
+  if (platform !== 'win32') fsApi.writeFileSync(pidFile, String(child.pid));
+  logFn(`  ✓ 守护启动器已调用（pid ${child.pid}，日志 ${logFile}）`);
+}
+
+export function uninstallManagedWorkBuddy(deps = {}) {
+  const platform = deps.platform ?? PLAT;
+  const stopFn = deps.stopManagedDaemon ?? (() => stopManagedDaemon(deps));
+  const teardown = deps.teardown ?? (() => {
+    if (platform === 'darwin') uninstallMac();
+    else if (platform === 'win32') uninstallWin();
+    else uninstallLinux();
+  });
+  stopFn();
+  teardown();
 }
 
 async function cdpUp() {
@@ -411,10 +476,6 @@ async function cdpUp() {
 }
 
 // ── 命令 ──────────────────────────────────────────────────────────────
-if (!fs.existsSync(RUNNER)) {
-  console.error(`找不到 ${RUNNER} —— 请在 beautiCode 仓库里运行本脚本`); process.exit(2);
-}
-
 async function reportStatus() {
   if ((PLAT === 'win32' || PLAT === 'linux') && process.argv.includes('--machine-status')) {
     let health = { state: 'probe-failed' };
@@ -436,47 +497,99 @@ async function reportStatus() {
   log('  提示：CDP 离线时点一次 WorkBuddy 图标，守护会在 3 秒内自动连上注入。');
 }
 
-if (cmd === 'status') {
-  await reportStatus();
-} else if (cmd === 'uninstall') {
-  log('拆除 beautiCode × WorkBuddy：');
-  stopManagedDaemon();
-  if (PLAT === 'darwin') uninstallMac(); else if (PLAT === 'win32') uninstallWin(); else uninstallLinux();
-  log('完成。已停止受管理的守护并拆除自启项。');
-} else {
-  if (PACKAGED_RUNTIME) {
-    log('  ✓ 使用包内预构建 WorkBuddy adapter');
-  } else if (!fs.existsSync(path.join(REPO, 'package-lock.json'))) {
-    throw new Error('包内 WorkBuddy runtime 不完整：缺少预构建 adapter；拒绝访问源码或临时 npm 缓存。');
-  } else {
-    const build = spawnSync('npm', ['run', 'build', '-w', '@beauticode/adapter-workbuddy'], {
-      cwd: REPO, encoding: 'utf8', shell: PLAT === 'win32',
-    });
-    log(build.status === 0 ? '  ✓ adapter 编译通过' : `  ✗ adapter 编译失败：\n${(build.stderr || build.stdout || '').slice(0, 400)}`);
+async function runCli() {
+  const argv = process.argv.slice(2);
+  cmd = 'install';
+  port = String(process.env[ENV_KEY] || '9335');
+  let portExplicit = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === 'install' || a === 'uninstall' || a === 'status') cmd = a;
+    else if (a === '--port' || a === '-p') { port = argv[++i] ?? ''; portExplicit = true; }
+    else if (a === '--help' || a === '-h') cmd = 'help';
+  }
+  if (cmd === 'help') {
+    console.log([
+      '用法：node wb-setup.mjs [install|uninstall|status] [--port 9335]',
+      '',
+      'install   安装环境变量 + 登录自启守护，并立即启动守护（默认）',
+      'status    查看安装与 CDP 连接状态',
+      'uninstall 拆除守护、自启项与环境变量',
+    ].join('\n'));
+    process.exit(0);
+  }
+  if (cmd !== 'install' && !portExplicit) {
+    const configured = readConfiguredPort();
+    if (configured) port = String(configured);
+  }
+  if (!/^\d+$/.test(port) || +port < 1 || +port > 65535) {
+    console.error(`端口无效：${port}`); process.exit(2);
+  }
+  if (cmd === 'install' && !portExplicit) {
+    port = await chooseInstallPort();
+  }
+  if (!fs.existsSync(RUNNER)) {
+    console.error(`找不到 ${RUNNER} —— 请在 beautiCode 仓库里运行本脚本`); process.exit(2);
   }
 
-  // install — resolve and stage first; startup wiring is only replaced after
-  // the stable runtime and verified Node are ready.
-  log(`安装 beautiCode × WorkBuddy（${PLAT}，端口 ${port}）：`);
-  const stableRuntime = PLAT === 'win32' || PLAT === 'linux' ? await prepareStableRuntime() : null;
-  if(stableRuntime) {
-    await commitWorkbuddyInstall({
-      runtime:stableRuntime, expectedLauncher:()=>PLAT==='linux'?renderRuntimeLauncherSh({host:'workbuddy',startupLogPath:LINUX_LOG,nodePath:stableRuntime.node.path}):renderRuntimeLauncherPs1({host:'workbuddy',startupLogPath:WIN_LOG}), portFile:PORT_FILE, portText:JSON.stringify({port:Number(port)},null,2)+'\n',
-      install:()=>PLAT==='win32'?installWin(stableRuntime):installLinux(stableRuntime),
-      activate:()=>activateStableRuntime(stableRuntime,{nodePath:stableRuntime.node.path,startupLogPath:PLAT==='linux'?LINUX_LOG:WIN_LOG}),
-      discard:()=>discardStableRuntime(stableRuntime),
-    });
-    if (PLAT === 'win32') broadcastWindowsEnvironment();
-  } else { writeConfiguredPort(port); installMac(); }
-
-  startDaemon(stableRuntime);
-
-  const up = await cdpUp();
-  if (up) {
-    log('  ✓ WorkBuddy CDP 在线 —— 注入应已完成，侧栏找「自定义背景」');
+  if (cmd === 'status') {
+    await reportStatus();
+  } else if (cmd === 'uninstall') {
+    log('拆除 beautiCode × WorkBuddy：');
+    uninstallManagedWorkBuddy();
+    log('完成。已停止受管理的守护并拆除自启项。');
   } else {
-    log('  ⚠ WorkBuddy 当前没带 CDP（还没重启过）。点一次 WorkBuddy 图标重启它，');
-    log('    守护会在 3 秒内自动连上注入 —— 之后每次点图标都直接生效。');
+    if (PACKAGED_RUNTIME) {
+      log('  ✓ 使用包内预构建 WorkBuddy adapter');
+    } else if (!fs.existsSync(path.join(REPO, 'package-lock.json'))) {
+      throw new Error('包内 WorkBuddy runtime 不完整：缺少预构建 adapter；拒绝访问源码或临时 npm 缓存。');
+    } else {
+      const build = spawnSync('npm', ['run', 'build', '-w', '@beauticode/adapter-workbuddy'], {
+        cwd: REPO, encoding: 'utf8', shell: PLAT === 'win32',
+      });
+      log(build.status === 0 ? '  ✓ adapter 编译通过' : `  ✗ adapter 编译失败：\n${(build.stderr || build.stdout || '').slice(0, 400)}`);
+    }
+
+    // install — resolve and stage first; startup wiring is only replaced after
+    // the stable runtime and verified Node are ready.
+    log(`安装 beautiCode × WorkBuddy（${PLAT}，端口 ${port}）：`);
+    const stableRuntime = PLAT === 'win32' || PLAT === 'linux' ? await prepareStableRuntime() : null;
+    if(stableRuntime) {
+      await commitWorkbuddyInstall({
+        runtime:stableRuntime, expectedLauncher:()=>PLAT==='linux'?renderRuntimeLauncherSh({host:'workbuddy',startupLogPath:LINUX_LOG,nodePath:stableRuntime.node.path}):renderRuntimeLauncherPs1({host:'workbuddy',startupLogPath:WIN_LOG}), portFile:PORT_FILE, portText:JSON.stringify({port:Number(port)},null,2)+'\n',
+        install:()=>PLAT==='win32'?installWin(stableRuntime):installLinux(stableRuntime),
+        activate:()=>activateStableRuntime(stableRuntime,{nodePath:stableRuntime.node.path,startupLogPath:PLAT==='linux'?LINUX_LOG:WIN_LOG}),
+        discard:()=>discardStableRuntime(stableRuntime),
+      });
+      if (PLAT === 'win32') broadcastWindowsEnvironment();
+    } else { writeConfiguredPort(port); installMac(); }
+
+    startDaemon(stableRuntime);
+
+    const up = await cdpUp();
+    if (up) {
+      log('  ✓ WorkBuddy CDP 在线 —— 注入应已完成，侧栏找「自定义背景」');
+    } else {
+      log('  ⚠ WorkBuddy 当前没带 CDP（还没重启过）。点一次 WorkBuddy 图标重启它，');
+      log('    守护会在 3 秒内自动连上注入 —— 之后每次点图标都直接生效。');
+    }
+    log('完成。卸载：node wb-setup.mjs uninstall');
   }
-  log('完成。卸载：node wb-setup.mjs uninstall');
+}
+
+function isDirectInvocation() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  const invokedPath = path.resolve(process.argv[1]);
+  const same = (a, b) => (PLAT === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (same(invokedPath, selfPath)) return true;
+  try {
+    return same(fs.realpathSync(invokedPath), fs.realpathSync(selfPath));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
+  await runCli();
 }

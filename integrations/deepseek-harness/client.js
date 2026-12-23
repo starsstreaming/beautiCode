@@ -1304,7 +1304,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
   }
 
   // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-  function bindSmartEnergy(video, resume = () => video.play()) {
+  function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
     if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
     let disposed = false, away = false, battery, pausedHere = false;
     let retry, attempts = 0, resuming = false;
@@ -1337,7 +1337,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
           policyPauses++;
           video.pause();
         }
-      } else if (pausedHere && !resuming) {
+      } else if ((pausedHere || pendingStart?.()) && !resuming) {
         pausedHere = false;
         if (video.paused && !video.ended && !video.error) {
           cancelled = false;

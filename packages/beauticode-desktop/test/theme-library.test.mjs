@@ -42,6 +42,24 @@ for (const host of ["workbuddy","cursor","doubao","doubaowork"]) {
     await relink(store, host, { ids: ["one"], file, confirm: true });
     assert.equal(JSON.parse(await fs.readFile(store.stateFile)).wallpaper, file);
   });
+
+  test(host + " batch rename requires exactly one name per selected theme", async t => {
+    const { temp, from } = await fixture(t);
+    const store = openLibrary(host, temp);
+    const refs = ["晨光", "夜雨"];
+    const original = JSON.stringify({ themes: refs.map((name, i) => ({
+      id: "id-" + i, name, type: "image", path: path.join(from, name + ".png"),
+    })) });
+    await fs.writeFile(store.stateFile, original);
+    const { view } = await inspectLibrary(store, host);
+    const request = { ids: ["id-0", "id-1"], revision: view.revision, action: "edit" };
+    for (const patch of [{ name: "Same" }, { names: ["X", "Y", "unexpected"] }, { names: "XY" }]) {
+      await assert.rejects(changeLibrary(store, host, { ...request, patch }));
+      assert.equal(await fs.readFile(store.stateFile, "utf8"), original);
+    }
+    await changeLibrary(store, host, { ...request, patch: { names: ["A", "B"] } });
+    assert.deepEqual(JSON.parse(await fs.readFile(store.stateFile)).themes.map(x => x.name), ["A", "B"]);
+  });
 }
 async function fixture(t) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "bc 测试 "));

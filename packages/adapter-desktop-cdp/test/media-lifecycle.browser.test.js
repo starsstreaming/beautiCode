@@ -223,6 +223,51 @@ browserTest('WorkBuddy saves catalog provenance when applying a gallery wallpape
   assert.deepEqual(saved.themes[0].provenance, provenance);
 });
 
+browserTest('WorkBuddy updates a live v10.9 payload without waiting for the sidebar to disappear', async t => {
+  const { page, injection } = await workBuddyFixture(t);
+  await page.evaluate(() => document.documentElement.setAttribute('data-bc-bg-ver', 'v10.9'));
+  assert.equal(await page.evaluate(injection), 'ok');
+  assert.equal(await page.evaluate(injection), 'already-installed');
+});
+
+browserTest('WorkBuddy records real imports and user selections, not restore or failed media', async t => {
+  const { dir, page } = await workBuddyFixture(t);
+  const wallpaper = path.join(dir, 'wallpaper.png');
+  const snapshot = () => page.evaluate(() => JSON.parse(window.__bcPersistGet()));
+  const apply = () => page.evaluate(p => window.__bcApplyBackgroundPath(p, { themeName: 'My wallpaper' }), wallpaper);
+  const originalTime = '2030-01-01T00:00:00.000Z';
+  const later = '2030-02-01T00:00:00.000Z';
+  await page.clock.setFixedTime(new Date(originalTime));
+  await apply();
+  const saved = await snapshot();
+  assert.equal(saved.themes[0].savedAt, originalTime);
+  assert.equal(saved.themes[0].lastUsedAt, originalTime);
+
+  // Automatic state restoration is not user activity.
+  await page.clock.setFixedTime(new Date(later));
+  await page.evaluate(state => window.__bcRestoreState(state), saved);
+  assert.deepEqual((await snapshot()).themes, saved.themes);
+
+  // Selecting an existing saved theme updates usage without changing its creation date.
+  await page.locator('[data-act="themes"]').dispatchEvent('click');
+  await page.locator('.beauticode-theme-row').click();
+  await page.waitForFunction(stamp => JSON.parse(window.__bcPersistGet()).themes[0].lastUsedAt === stamp, later);
+  assert.equal((await snapshot()).themes[0].savedAt, originalTime);
+
+  // Re-importing an existing path is another use, not another creation.
+  const finalTime = '2030-03-01T00:00:00.000Z';
+  await page.clock.setFixedTime(new Date(finalTime));
+  await apply();
+  const reused = (await snapshot()).themes;
+  assert.equal(reused.length, 1);
+  assert.equal(reused[0].id, saved.themes[0].id);
+  assert.equal(reused[0].savedAt, originalTime);
+  assert.equal(reused[0].lastUsedAt, finalTime);
+
+  await assert.rejects(page.evaluate(p => window.__bcApplyBackgroundPath(p, { themeName: 'Missing' }), path.join(dir, 'missing.png')));
+  assert.deepEqual((await snapshot()).themes, reused);
+});
+
 browserTest('WorkBuddy restores the host skin when a saved wallpaper fails to load', async t => {
   const { dir, page, skinImage, stage } = await workBuddyFixture(t);
   for (const extension of ['png', 'webm']) {

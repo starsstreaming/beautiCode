@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.9';
+export const BACKGROUND_BAR_VERSION = 'v10.10';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -507,7 +507,7 @@ savedList.addEventListener('click', function (ev) {
   closeSavedThemes();
   var kind = theme.type === 'video' ? 'video' : 'image';
   applyUserMedia(theme.path, filePathToUrl(theme.path), kind, function () {
-    persistMark(theme.path, theme.id);
+    persistMark(theme.path, theme.id, true);
   }).catch(function () { msg('已保存的背景无法加载。'); });
 });
 
@@ -554,7 +554,7 @@ function media(tag) {
 }
 var mediaGeneration = 0, pendingMedia = new Set();
 // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-function bindSmartEnergy(video, resume = () => video.play()) {
+function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
   let retry, attempts = 0, resuming = false;
@@ -587,7 +587,7 @@ function bindSmartEnergy(video, resume = () => video.play()) {
         policyPauses++;
         video.pause();
       }
-    } else if (pausedHere && !resuming) {
+    } else if ((pausedHere || pendingStart?.()) && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
         cancelled = false;
@@ -748,7 +748,7 @@ function rememberImportedTheme(name, path, kind, source) {
     theme.name = name;
     theme.type = kind;
   } else {
-    theme = { id: newThemeId(), name: name, path: path, type: kind };
+    theme = { id: newThemeId(), name: name, path: path, type: kind, savedAt: new Date().toISOString() };
     rows.push(theme);
   }
   var provenance = readThemeProvenance(source);
@@ -765,7 +765,7 @@ function applyBlob(file, themeName, realPath) {
   applyUserMedia(realPath, URL.createObjectURL(file), kind, function () {
     PERSIST.blob = false;
     rememberImportedTheme(themeName, realPath, kind);
-    persistMark(realPath, PERSIST.activeThemeId);
+    persistMark(realPath, PERSIST.activeThemeId, true);
   }).catch(function () { msg('导入的背景无法加载。'); });
 }
 
@@ -807,7 +807,7 @@ if (!Array.isArray(PERSIST.themes)) PERSIST.themes = [];
 if (typeof PERSIST.activeThemeId !== 'string') PERSIST.activeThemeId = null;
 syncThemesButton();
 window.__bcPersistGet = function () { return JSON.stringify(PERSIST); };
-function persistMark(wallpaper, themeId) {
+function persistMark(wallpaper, themeId, userApplied) {
   if (wallpaper === null) {
     PERSIST.cleared = true;
     PERSIST.wallpaper = null;
@@ -816,6 +816,7 @@ function persistMark(wallpaper, themeId) {
     PERSIST.cleared = false;
     PERSIST.wallpaper = wallpaper;
     var matched = themeRows().find(function (t) { return t.id === themeId || (!themeId && t.path === wallpaper); });
+    if (matched && userApplied) matched.lastUsedAt = new Date().toISOString();
     PERSIST.activeThemeId = matched ? matched.id : null;
   }
 }
@@ -937,7 +938,7 @@ function applyGalleryPath(p, meta) {
     var name = String(meta && meta.themeName || '皮肤主题').trim().slice(0, 80);
     rememberImportedTheme(name, p, kind, meta && meta.provenance);
     // PERSIST is read and saved by the guardian; there is no renderer persist().
-    persistMark(p, PERSIST.activeThemeId);
+    persistMark(p, PERSIST.activeThemeId, true);
   });
 }
 

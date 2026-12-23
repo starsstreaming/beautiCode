@@ -232,6 +232,12 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.waitForFunction(() => document.querySelectorAll('.badge.favorite').length === 0);
   await page.locator('#batch-tag').click();
   await page.locator('#batch-tags-input').fill('共享, 收藏夹');
+  server.failNextChange({ status: 503, error: '暂时无法写入' });
+  await page.locator('#batch-save').click();
+  await page.locator('#confirm-ok').click();
+  await page.locator('#banner.error').waitFor();
+  assert.equal(await page.locator('#batch-panel').evaluate(panel => panel.open), true, 'failed write must keep the batch editor open');
+  assert.equal(await page.locator('#batch-tags-input').inputValue(), '共享, 收藏夹', 'failed write must preserve the draft');
   await page.locator('#batch-save').click();
   await page.locator('#confirm-ok').click();
   await page.waitForFunction(() => document.querySelector('#banner').textContent.includes('批量标签已更新'));
@@ -239,6 +245,12 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
 
   await page.locator('#batch-rename').click();
   await page.locator('#batch-name-input').fill('工作台');
+  server.failNextChange({ status: 503, error: '暂时无法写入' });
+  await page.locator('#batch-save').click();
+  await page.locator('#confirm-ok').click();
+  await page.locator('#banner.error').waitFor();
+  assert.equal(await page.locator('#batch-panel').evaluate(panel => panel.open), true, 'failed write must keep the batch editor open');
+  assert.equal(await page.locator('#batch-name-input').inputValue(), '工作台', 'failed write must preserve the draft');
   await page.locator('#batch-save').click();
   await page.locator('#confirm-ok').click();
   await page.waitForFunction(() => document.body.innerText.includes('工作台 01'));

@@ -27,3 +27,23 @@ test("host data roots are namespaced and migrate legacy data by copy only", asyn
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("an already migrated host stays usable while a different legacy library needs recovery", async t => {
+  const legacy = await fs.mkdtemp(path.join(os.tmpdir(), "bc-host-pending-"));
+  t.after(() => fs.rm(legacy, { recursive: true, force: true }));
+  const codex = hostDataRoot("codex", legacy);
+  const dsh = hostDataRoot("dsh", legacy);
+  await fs.mkdir(path.join(legacy, "saved"));
+  await fs.writeFile(path.join(legacy, "saved", "theme.json"), "old");
+  assert.equal(await migrateLegacyDataRoot(legacy, codex), true);
+  const current = path.join(codex, "saved", "theme.json");
+  await fs.writeFile(current, "host-only");
+  const pending = path.join(legacy, ".library-pending");
+  await fs.mkdir(pending);
+
+  assert.equal(await migrateLegacyDataRoot(legacy, codex), false);
+  assert.equal(await fs.readFile(current, "utf8"), "host-only");
+  await assert.rejects(migrateLegacyDataRoot(legacy, dsh), /Recover the legacy library/);
+  await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
+  assert.ok((await fs.stat(pending)).isDirectory());
+});

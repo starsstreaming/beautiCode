@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { changeState, desktopState, inspectState } from "./theme-state.mjs";
+import { activeGenerationFence, isGenerationFenced } from "./theme-binding.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
@@ -104,9 +105,11 @@ export async function inspectLibrary(store, host) {
     if (await stat(spec.imagePath)) rows.unshift({ id: spec.id, builtin: true, file: spec.imagePath,
       meta: { name: spec.name }, manifest: { background: { type: "image", effects: spec.effects } } });
   }
-  const saved = rows.filter(row => active?.background && row.meta.activeUpdatedAt === active.updatedAt &&
+  const saved = rows.filter(row => active?.background && !isGenerationFenced(row.meta, active) &&
+    row.meta.activeUpdatedAt === active.updatedAt &&
     row.meta.savedGeneration === active.generation).sort((a,b) => String(b.meta.savedAt).localeCompare(String(a.meta.savedAt)));
-  const current = saved[0]?.id ?? active?.savedThemeId;
+  let current = saved[0]?.id ?? active?.savedThemeId;
+  if (current && isGenerationFenced(rows.find(row => row.id === current)?.meta, active)) current = undefined;
   for (const [index, row] of rows.entries()) {
     const { id, meta, manifest, file, builtin } = row;
     const bg = manifest.background;
@@ -123,7 +126,7 @@ export async function inspectLibrary(store, host) {
       (bg.source?.kind !== "local" || active.background.source?.path === bg.source.path);
     themes.push({ id, name: meta.name, type: bg.type, builtin: !!builtin, current: matches,
       favorite: meta.favorite === true, tags: Array.isArray(meta.tags) ? meta.tags.filter(tag => typeof tag === "string") : [],
-      savedAt: meta.savedAt || "", lastUsedAt: current === id ? active.updatedAt : meta.lastUsedAt || "",
+      savedAt: meta.savedAt || "", lastUsedAt: matches ? active.updatedAt : meta.lastUsedAt || "",
       videoPositionSec: meta.videoPositionSec == null ? null : normalizeVideoPositionSec(meta.videoPositionSec),
       effects: !!bg.effects, local, bytes, missing, relinkable, preview: missing ? null : "./preview/" + index });
   }
@@ -161,6 +164,13 @@ function select(rows, ids) {
   });
 }
 
+function validateEditSelection(patch, count) {
+  if (count > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
+  if (patch && Object.hasOwn(patch, "names") && (!Array.isArray(patch.names) || patch.names.length !== count)) {
+    throw new Error("名称列表不完整。");
+  }
+}
+
 export async function changeLibrary(store, host, request, remember = result => result.view) {
   if (store.stateFile) return changeState(store, host, checkMedia, async ({ rows, view, state }) => {
     const { revision, action, ids, patch } = request;
@@ -173,6 +183,7 @@ export async function changeLibrary(store, host, request, remember = result => r
       Object.assign(state, { activeThemeId: row.id, wallpaper: row.file, cleared: false });
       row.meta.lastUsedAt = new Date().toISOString();
     } else if (action === "edit") {
+      validateEditSelection(patch, chosen.length);
       chosen.forEach((row, i) => edit(row.meta, patch?.names ? { name: patch.names[i] } : patch));
     } else if (action === "delete") {
       state.themes = state.themes.filter(item => !ids.includes(item.id));
@@ -204,13 +215,12 @@ export async function changeLibrary(store, host, request, remember = result => r
       }
     } else {
       if (!["delete","edit"].includes(action) || chosen.some(row => row.builtin)) throw new Error("不支持此操作。");
-      if (action === "edit" && chosen.length > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
+      if (action === "edit") validateEditSelection(patch, chosen.length);
       await mutateLibrary(store, async staged => {
         for (const [index, row] of chosen.entries()) {
           const dir = path.join(staged, row.id);
           if (action === "delete") await fs.rm(dir, { recursive: true });
           else {
-            if (patch?.names && (!Array.isArray(patch.names) || patch.names.length !== chosen.length)) throw new Error("名称列表不完整。");
             edit(row.meta, patch?.names ? { name: patch.names[index] } : patch);
             await writeJson(path.join(dir, "theme.json"), row.meta);
           }
@@ -251,6 +261,7 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
         item.reapplyRequired = false;
       }
     } else if (confirm) await mutateLibrary(store, async staged => {
+      const active = await store.readActiveManifest();
       for (const item of changes) {
         const dir = path.join(staged, item.id);
         const { manifest, file } = await readTheme(dir, item.id);
@@ -262,6 +273,14 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
         if ((await checkMedia(bg.type, item.target, "full")).identity !== item.identity) throw new Error("媒体在操作期间发生了变化。");
         bg.source.path = item.target;
         await writeJson(path.join(dir, "background.json"), manifest);
+        const meta = rows.find(row => row.id === item.id)?.meta;
+        const fence = activeGenerationFence(active, item.id, meta);
+        if (fence != null) {
+          const nextMeta = { ...meta, minActiveGeneration: fence };
+          delete nextMeta.savedGeneration;
+          delete nextMeta.activeUpdatedAt;
+          await writeJson(path.join(dir, "theme.json"), nextMeta);
+        }
       }
     });
     return { confirmed: !!confirm, changes };
