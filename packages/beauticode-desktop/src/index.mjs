@@ -164,9 +164,9 @@ export function helpText(cliName = "beauticode-desktop", platform = process.plat
   const lines = [
     `用法：${cliName} <dsh|codex|workbuddy|cursor|doubao|doubaowork> <install|status|uninstall|health>`,
     `      ${cliName} all <install|status|health>`,
-    `      ${cliName} doctor [--host <宿主>] [--json|--markdown]  只读脱敏诊断`,
+    `      ${cliName} doctor [--host <宿主>] [--json|--markdown]  只读脱敏诊断（--host 仅诊断单个宿主）`,
     ...(cliName === "beauticode-desktop" ? [
-      "      beauticode-desktop doctor --ui  本机只读诊断页面",
+      "      beauticode-desktop doctor --ui [--host <宿主>] [--root <独立宿主目录>]  本机只读诊断页（始终诊断全部六宿主；--host 仅选择主题库，默认 codex）",
       "      beauticode-desktop themes --help  主题管理、备份、恢复及修复",
     ] : []),
     "",

@@ -17,10 +17,20 @@ const help = [
   "  recover [--snapshot 快照名] [--id ID] [--confirm]   列出备份或找回删除项",
   "  --id 可重复，导入和修复默认仅预览。仅配置恢复需 --mode replace。",
   "  管理前请退出相应宿主。目录备份包含本机主题信息，请妥善保管。",
+  "beauticode-desktop doctor --ui [--host 宿主] [--root 独立宿主目录]  本机只读诊断页（始终诊断全部六宿主；--host 仅选择主题库，默认 codex）",
+].join("\n");
+
+const doctorHelp = [
+  "beauticode-desktop doctor --ui [--host codex|dsh|workbuddy|cursor|doubao|doubaowork] [--root 独立宿主目录]",
+  "  打开本机只读诊断页面；上方图形报告始终诊断全部六宿主。",
+  "  --host 仅选择下方展示的主题库（默认 codex）；--root 指定独立宿主目录。",
+  "  如需仅诊断单个宿主并输出文本或 JSON，请运行：",
+  "  beauticode-desktop doctor --host <宿主> [--json|--markdown]",
 ].join("\n");
 
 export async function runThemes([command, ...args]) {
-  if (!command || command === "--help") return console.log(help);
+  if (!command || command === "--help" || command === "-h") return console.log(help);
+  if (command === "doctor" && args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return console.log(doctorHelp);
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     ...Object.fromEntries(["host","root","file","from","to","name","favorite","tags","directory","mode","snapshot"]
       .map(key => [key, { type: "string" }])),
