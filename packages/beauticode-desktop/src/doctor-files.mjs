@@ -23,6 +23,10 @@ function inspectTheme(directory, platform) {
   return state.wallpaper == null ? "default" : inspectMedia(state.wallpaper, platform);
 }
 
+function isSafeManagedFile(file) {
+  return typeof file === "string" && Boolean(file) && !/[\\/:]/.test(file) && file !== "." && file !== "..";
+}
+
 // BackgroundStore initialization creates files. Only inspect the existing active manifest.
 function inspectActive(directory, platform) {
   const active = path.join(directory, "active");
@@ -32,11 +36,21 @@ function inspectActive(directory, platform) {
   const bg = manifest.background;
   if (bg === null) return "empty";
   if (!["image", "video"].includes(bg?.type)) return "invalid";
-  if (bg.source?.kind === "local") return inspectMedia(bg.source.path, platform);
-  if (bg.source != null && bg.source.kind !== "managed") return "invalid";
-  const file = bg.source ? bg.source.file : bg[bg.type];
-  if (typeof file !== "string" || !file || /[\\/:]/.test(file) || file === "." || file === "..") return "invalid";
-  return inspectMedia(path.join(active, file), platform);
+  if (bg.type === "video" && bg.image != null && !isSafeManagedFile(bg.image)) return "invalid";
+  let primary;
+  if (bg.source?.kind === "local") {
+    primary = inspectMedia(bg.source.path, platform);
+  } else {
+    if (bg.source != null && bg.source.kind !== "managed") return "invalid";
+    const file = bg.source ? bg.source.file : bg[bg.type];
+    if (!isSafeManagedFile(file)) return "invalid";
+    primary = inspectMedia(path.join(active, file), platform);
+  }
+  if (primary !== "present") return primary;
+  if (bg.type === "video" && bg.image != null) {
+    return inspectMedia(path.join(active, bg.image), platform);
+  }
+  return "present";
 }
 
 function workBuddyBarVersion(root) {
@@ -83,7 +97,7 @@ export function inspectDoctorFiles(host, options) {
   const wb = host === "workbuddy";
   const config = linux ? xdgDir(env, "XDG_CONFIG_HOME", home, [".config"]) : env.APPDATA || path.join(home, "AppData", "Roaming");
   // The Codex session uses core's XDG store on Linux even with a Windows-style launcher override.
-  const store = codex && linux ? path.join(env.XDG_DATA_HOME ?? path.join(home, ".local", "share"), "beautiCode") : base;
+  const store = codex && linux ? path.join(xdgDir(env, "XDG_DATA_HOME", home, [".local", "share"]), "beautiCode") : base;
   const hostDir = path.join(store, "hosts", host);
   const theme = codex ? inspectActive(hostDir, platform) : inspectTheme(wb ? path.join(config, "beauticode") : hostDir, platform);
   const name = codex ? "codex-plugin" : host;

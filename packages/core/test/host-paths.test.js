@@ -4,9 +4,36 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  defaultDataRoot,
   hostDataRoot,
   migrateLegacyDataRoot,
 } from "../dist/paths.js";
+
+test(
+  "defaultDataRoot ignores empty and relative XDG_DATA_HOME on Linux",
+  { skip: process.platform !== "linux" },
+  async t => {
+    const original = process.env.XDG_DATA_HOME;
+    t.after(() => {
+      if (original === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = original;
+    });
+
+    const fallback = path.join(os.homedir(), ".local", "share", "beautiCode");
+
+    delete process.env.XDG_DATA_HOME;
+    assert.equal(defaultDataRoot(), fallback);
+
+    process.env.XDG_DATA_HOME = "";
+    assert.equal(defaultDataRoot(), fallback);
+
+    process.env.XDG_DATA_HOME = "relative/xdg";
+    assert.equal(defaultDataRoot(), fallback);
+
+    process.env.XDG_DATA_HOME = "/tmp/beauticode-xdg-data";
+    assert.equal(defaultDataRoot(), path.join("/tmp/beauticode-xdg-data", "beautiCode"));
+  },
+);
 
 test("host data roots are namespaced and migrate legacy data by copy only", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-host-paths-"));

@@ -26,8 +26,11 @@ export function defaultDataRoot(): string {
   if (process.platform === "darwin") {
     return path.join(os.homedir(), "Library", "Application Support", "beautiCode");
   }
-  const xdg = process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local", "share");
-  return path.join(xdg, "beautiCode");
+  const xdg = process.env.XDG_DATA_HOME;
+  const base = xdg && path.isAbsolute(xdg)
+    ? xdg
+    : path.join(os.homedir(), ".local", "share");
+  return path.join(base, "beautiCode");
 }
 
 export type HostDataNamespace = "codex" | "dsh" | "workbuddy" | "cursor" | "doubao" | "doubaowork";

@@ -19,6 +19,7 @@ async function streamPreview(req, res, row) {
     if (info.dev !== media.device || info.ino !== media.inode || info.size !== media.size || info.mtimeMs !== media.mtimeMs) {
       throw new Error("Media changed.");
     }
+    if (info.size <= 0) throw new Error("媒体为空。");
     let start = 0, end = info.size - 1;
     if (req.headers.range) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
@@ -66,12 +67,12 @@ export async function serveManager(store, host, { readOnly = false, diagnose = r
       }
       const route = req.url.slice(prefix.length);
       if (req.method === "POST" && route === "change" && !readOnly && req.headers.origin === origin &&
-          req.headers["content-type"] === "application/json") {
+          /^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers["content-type"] || "")) {
         let body = "";
         req.setEncoding("utf8");
         for await (const chunk of req) {
           body += chunk;
-          if (body.length > 16384) return send(413, { error: "请求过大。" });
+          if (body.length > 65536) return send(413, { error: "请求过大。" });
         }
         const request = JSON.parse(body);
         return send(200, await changeLibrary(store, host, request, remember));
