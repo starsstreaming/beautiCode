@@ -488,18 +488,26 @@ async function applyFile(file,meta){
   var storedType=settingsMode&&kind==='image'&&meta.themeType==='scene'?'scene':kind;
   var storedPath=meta.themePath||meta.path;
   var previousPath=old.length?PERSIST.wallpaper:null;
-  PERSIST.wallpaper=storedPath;PERSIST.cleared=false;
+  var next=Object.assign({},PERSIST,{schema:CFG.schema,wallpaper:storedPath,cleared:false,themes:PERSIST.themes.slice()});
+  var warning='';
   if(meta.save){
-    var found=PERSIST.themes.find(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
-    if(!found&&PERSIST.themes.length<200){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};PERSIST.themes.push(found)}
+    var index=next.themes.findIndex(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
+    var found=index<0?null:(next.themes[index]=Object.assign({},next.themes[index]));
+    if(!found&&PERSIST.themes.length<200){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};next.themes.push(found)}
     if(found){
       found.name=themeName;found.type=storedType;found.path=storedPath;
       if(meta.provenance)found.provenance=meta.provenance;
-      PERSIST.activeThemeId=found.id;
-    }else{PERSIST.activeThemeId=null}
-  }else if(meta.themeId){PERSIST.activeThemeId=meta.themeId}
-  persist();syncThemes();
-  say(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage);
+      next.activeThemeId=found.id;
+    }else{next.activeThemeId=null;warning='已应用背景，主题已达 200 条，未加入列表。'}
+  }else if(meta.themeId){next.activeThemeId=meta.themeId}
+  var fits=function(){return new TextEncoder().encode(JSON.stringify(next)).length<=256*1024};
+  if(!fits()){
+    next.themes=PERSIST.themes;next.activeThemeId=null;
+    warning='已应用背景，配置容量不足，主题信息未保存。';
+  }
+  if(fits()){Object.assign(PERSIST,next);persist();syncThemes()}
+  else warning='配置容量不足，本次背景仅在当前窗口生效。';
+  say(warning||(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage));
   var userSelected=meta.mode==='import'||meta.mode==='gallery'||meta.mode==='theme'||meta.mode==='library';
   // Three pending switches suffice to exhaust the shared, one-time invitation.
   if(userSelected&&previousPath&&storedPath&&previousPath!==storedPath&&pendingBackgroundSwitches.length<3){

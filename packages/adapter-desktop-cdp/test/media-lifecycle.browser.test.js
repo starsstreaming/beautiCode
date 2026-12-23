@@ -35,6 +35,25 @@ async function apply(page,name,id,mode='gallery',buffer=png) {
   await page.evaluate(({name,id,mode})=>window.__bcDesktopPrepareFile({mode,path:name,name,requestId:id,save:mode==='gallery'}),{name,id,mode});
   await page.locator('[data-id="fileInput"]').setInputFiles({name,mimeType:'image/png',buffer});
 }
+browserTest('a desktop import cannot publish an oversized UTF-8 state', async t => {
+  const page = await fixture(t);
+  const before = await page.evaluate(() => {
+    const themes = [{ id: 'old', name: '旧主题', type: 'image', path: 'old.png', tags: ['中文'] }];
+    window.__bcDesktopRestoreState({ themes });
+    const row = window.__bcDesktopPersistStore.themes[0];
+    const bytes = new TextEncoder().encode(window.__bcDesktopPersistGet()).length;
+    row.path += '图'.repeat(Math.floor((256 * 1024 - bytes - 48) / 3));
+    return window.__bcDesktopPersistGet();
+  });
+  assert.ok(Buffer.byteLength(before) < 256 * 1024);
+  await apply(page, 'new.png', 'size');
+  await page.waitForFunction(() => window.__bcDesktopApplyResult.size?.status === 'ok');
+  const after = await page.evaluate(() => window.__bcDesktopPersistGet());
+  assert.ok(Buffer.byteLength(after) <= 256 * 1024);
+  assert.deepEqual(JSON.parse(after).themes, JSON.parse(before).themes);
+  assert.equal(JSON.parse(after).activeThemeId, null);
+});
+
 browserTest('the runner receives only successful, distinct user background switches', async t => {
   const page = await fixture(t);
   const takeSwitches = () => page.evaluate(() => window.__bcDesktopTakeBackgroundSwitches?.() ?? []);
@@ -221,6 +240,86 @@ browserTest('WorkBuddy saves catalog provenance when applying a gallery wallpape
   assert.equal(saved.themes.length, 1);
   assert.equal(saved.themes[0].id, saved.activeThemeId);
   assert.deepEqual(saved.themes[0].provenance, provenance);
+});
+
+browserTest('WorkBuddy saves the 200th theme, updates it in place, and leaves a 201st unsaved', async t => {
+  const { dir, page, stage } = await workBuddyFixture(t);
+  const initial = Array.from({ length: 199 }, (_, index) => ({
+    id: `theme-${index}`,
+    name: `Theme ${index}`,
+    path: path.join(dir, `theme-${index}.png`),
+    type: 'image',
+  }));
+  await page.evaluate(state => window.__bcRestoreState(state), { themes: initial });
+  const snapshot = () => page.evaluate(() => JSON.parse(window.__bcPersistGet()));
+  assert.equal((await snapshot()).themes.length, 199);
+
+  const theme200 = path.join(dir, 'theme-200.png');
+  const theme201 = path.join(dir, 'theme-201.png');
+  await fs.writeFile(theme200, png);
+  await fs.writeFile(theme201, png);
+  await page.evaluate(p => window.__bcApplyBackgroundPath(p, { themeName: 'Theme 200' }), theme200);
+  const at200 = await snapshot();
+  assert.equal(at200.wallpaper, theme200);
+  assert.equal(at200.themes.length, 200);
+  const saved200 = at200.themes.find(theme => theme.path === theme200);
+  assert.ok(saved200);
+  assert.equal(at200.activeThemeId, saved200.id);
+
+  await page.clock.setFixedTime(new Date('2032-01-01T00:00:00Z'));
+  await page.evaluate(p => window.__bcApplyBackgroundPath(p, { themeName: 'Theme 200 updated' }), theme200);
+  const updated = await snapshot();
+  assert.equal(updated.themes.length, 200);
+  assert.equal(updated.activeThemeId, saved200.id);
+  const updated200 = updated.themes.find(theme => theme.id === saved200.id);
+  assert.ok(updated200);
+  assert.equal(updated200.name, 'Theme 200 updated');
+
+  await page.evaluate(p => window.__bcApplyBackgroundPath(p, { themeName: 'Theme 201' }), theme201);
+  const at201 = await snapshot();
+  assert.equal(at201.wallpaper, theme201);
+  assert.equal(at201.activeThemeId, null);
+  assert.deepEqual(at201.themes, updated.themes);
+  assert.equal(fileURLToPath(await stage.locator('img[data-bc-wallpaper-ready]').getAttribute('src')), theme201);
+});
+
+browserTest('WorkBuddy keeps multibyte themes under 256KiB and preserves existing rows', async t => {
+  const { dir, page, stage } = await workBuddyFixture(t);
+  const initial = path.join(dir, 'initial.png');
+  const imported = path.join(dir, 'updated.png');
+  await fs.writeFile(initial, png);
+  await fs.writeFile(imported, png);
+  const tag = '夜景'.repeat(12);
+  const makeThemes = extra => Array.from({ length: 160 }, (_, index) => ({
+    id: `mb-${index}`,
+    name: '壁纸'.repeat(40),
+    path: path.join(dir, `${'壁纸'.repeat(40)}${extra}-${index}.png`),
+    type: 'image',
+    tags: Array.from({ length: 12 }, () => tag),
+  }));
+  const byteLength = value => Buffer.byteLength(value, 'utf8');
+  const restore = async extra => {
+    await page.evaluate(state => window.__bcRestoreState(state), { wallpaper: initial, themes: makeThemes(extra) });
+    return byteLength(await page.evaluate(() => window.__bcPersistGet()));
+  };
+  const limit = 256 * 1024;
+  const baseBytes = await restore('');
+  assert.ok(baseBytes < limit);
+  const bytes = await restore('x'.repeat(Math.floor((limit - 1 - baseBytes) / 160)));
+  assert.ok(bytes > limit - 162 && bytes < limit, `unexpected payload size: ${bytes}`);
+  const oldThemes = (await page.evaluate(() => JSON.parse(window.__bcPersistGet()))).themes;
+
+  await page.evaluate(p => window.__bcApplyBackgroundPath(p, { themeName: 'New import' }), imported);
+  const finalRaw = await page.evaluate(() => window.__bcPersistGet());
+  assert.ok(byteLength(finalRaw) < limit, `serialized state exceeds 256KiB: ${byteLength(finalRaw)}`);
+  const final = JSON.parse(finalRaw);
+  assert.equal(final.wallpaper, imported);
+  for (const theme of oldThemes) {
+    assert.ok(final.themes.some(row => row.id === theme.id
+      && row.path === theme.path
+      && JSON.stringify(row.tags) === JSON.stringify(theme.tags)));
+  }
+  assert.equal(fileURLToPath(await stage.locator('img[data-bc-wallpaper-ready]').getAttribute('src')), imported);
 });
 
 browserTest('WorkBuddy updates a live v10.9 payload without waiting for the sidebar to disappear', async t => {

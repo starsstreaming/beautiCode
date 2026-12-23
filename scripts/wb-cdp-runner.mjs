@@ -754,6 +754,24 @@ async function cleanupAll(c) {
 }
 
 // ── 守护轮询：entry 丢失 / 主题切换 → 重新应用 ────────────────────────
+function writePersistState(file, raw) {
+  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 256 * 1024) throw new Error('背景状态缺失或过大。');
+  const value = JSON.parse(raw);
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
+    throw new Error('背景状态格式无效。');
+  }
+  const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+  const handle = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(handle, raw);
+      fs.fsyncSync(handle);
+    } finally { fs.closeSync(handle); }
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
 function startWatcher(c, state) {
   let inflight = false;
   const mediaProbe = core.buildMediaHealthProbe(A.BACKDROP_SELECTORS);
@@ -829,7 +847,7 @@ function startWatcher(c, state) {
       if (v.persist && v.persist !== state.lastPersist) {
         if (!blankLive) {
           fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-          fs.writeFileSync(STATE_FILE, v.persist);
+          writePersistState(STATE_FILE, v.persist);
           log.info('state-saved');
           if (pendingNameDiagnostic) {
             const pending = pendingNameDiagnostic;

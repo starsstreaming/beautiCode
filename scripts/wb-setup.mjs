@@ -56,11 +56,14 @@ const NODE = process.execPath;
 const PLAT = process.platform; // darwin | win32 | linux
 const ENV_KEY = 'WORKBUDDY_REMOTE_DEBUGGING_PORT';
 const PACKAGED_RUNTIME = process.env.BEAUTICODE_PACKAGED_RUNTIME === '1';
+const xdgConfigHome = process.env.XDG_CONFIG_HOME;
 const DATA_ROOT = PLAT === 'win32'
   ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
   : PLAT === 'darwin'
     ? path.join(os.homedir(), 'Library', 'Application Support')
-    : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    : (xdgConfigHome && path.isAbsolute(xdgConfigHome)
+      ? xdgConfigHome
+      : path.join(os.homedir(), '.config'));
 const DATA_DIR = path.join(DATA_ROOT, 'beauticode');
 const PORT_FILE = path.join(DATA_DIR, 'workbuddy-port.json');
 const PORT_CANDIDATES = [9336, 9335, 9222, 9223, 9229, 9230, 9300, 9310, 9320, 9340, 9350];
