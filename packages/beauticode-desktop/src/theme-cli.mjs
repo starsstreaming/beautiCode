@@ -30,7 +30,7 @@ const doctorHelp = [
 
 export async function runThemes([command, ...args]) {
   if (!command || command === "--help" || command === "-h") return console.log(help);
-  if (command === "doctor" && args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return console.log(doctorHelp);
+  if (command === "doctor" && args.some(arg => arg === "--help" || arg === "-h")) return console.log(doctorHelp);
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     ...Object.fromEntries(["host","root","file","from","to","name","favorite","tags","directory","mode","snapshot"]
       .map(key => [key, { type: "string" }])),
@@ -50,7 +50,10 @@ export async function runThemes([command, ...args]) {
     if (token.name !== "id") allowed.delete(token.name);
   }
   if (v.root && (!path.isAbsolute(v.root) || /^[\\/]{2}/.test(v.root))) throw new Error("请指定本地绝对目录。");
-  if (Object.values(v).some(value => typeof value === "string" && !value.trim())) throw new Error("参数不能为空。");
+  if (Object.values(v).some(value =>
+    (typeof value === "string" && !value.trim()) ||
+    (Array.isArray(value) && value.some(item => !item.trim()))
+  )) throw new Error("参数不能为空。");
   const host = v.host ?? "codex";
   const store = openLibrary(host, v.root);
   const ids = v.id;
@@ -95,7 +98,8 @@ export async function runThemes([command, ...args]) {
       await fs.rm(directory, { recursive: true, force: true });
     }
   }
-  if (!v.directory || isPathInsideRoot(store.paths.root, v.directory) || /^[\\/]{2}/.test(v.directory)) throw new Error("请使用主题库外的独立本地目录。");
+  if (!v.directory || isPathInsideRoot(store.paths.root, v.directory) ||
+      isPathInsideRoot(v.directory, store.paths.root) || /^[\\/]{2}/.test(v.directory)) throw new Error("请使用主题库外的独立本地目录。");
   const directory = path.resolve(v.directory);
   if (command === "export") {
     return print(v.media ? await exportThemes(store, { directory, ids, media: true }) :
@@ -105,6 +109,7 @@ export async function runThemes([command, ...args]) {
     if (error.code !== "ENOENT") throw error;
     return null;
   })) {
+    if (v.mode && v.mode !== "replace") throw new Error("仅配置恢复仅支持 --mode replace。");
     if (v.confirm && v.mode !== "replace") throw new Error("仅配置恢复需 --mode replace --confirm。");
     return print(await importConfig(store, directory, ids, v.confirm));
   }

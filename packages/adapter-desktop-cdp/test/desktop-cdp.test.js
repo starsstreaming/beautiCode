@@ -503,3 +503,9 @@ test('desktop runners fail closed on stale identities and preserve video skin ty
   assert.match(source, /document\.createElement\('img'\)/);
   assert.match(source, /downloadApprovedAsset\(skin, 'image'/);
 });
+
+test('desktop injection enforces the 200-theme list cap on save without throwing syntax errors', () => {
+  const source = buildDesktopBackgroundInjection(spec);
+  assert.match(source, /!found&&PERSIST\.themes\.length<200/);
+  assert.doesNotThrow(() => new Function(source));
+});

@@ -165,7 +165,7 @@ test("loopback enforces host, private path, origin, read-only mode and byte rang
     assert.equal((await fetch(origin)).status, 403);
     const view = await (await request("./library")).json();
     assert.doesNotMatch(JSON.stringify(view), /目录|sourceSkinId/);
-    const args = { method: "POST", headers: { "Content-Type": "application/json", origin },
+    const args = { method: "POST", headers: { "Content-Type": "application/json; charset=utf-8", origin },
       body: JSON.stringify({ ids, revision: view.revision, action: "edit", patch: { favorite: true } }) };
     assert.equal((await request("./change", { ...args, headers: { ...args.headers, origin: "https://example.org" } })).status, 403);
     assert.equal((await request("./change", args)).status, readOnly ? 405 : 200);
@@ -173,4 +173,61 @@ test("loopback enforces host, private path, origin, read-only mode and byte rang
     assert.equal(response.status, readOnly ? 403 : 206);
     if (!readOnly) assert.deepEqual(Buffer.from(await response.arrayBuffer()), png.subarray(-8));
   }
+});
+
+test("mixed batch rename patches and DEL control characters in names are rejected", async t => {
+  const { store, change, ids, inspect } = await fixture(t);
+  const before = (await inspect()).view;
+  await assert.rejects(
+    change({ action: "edit", patch: { names: ["A", "B"], favorite: true } }),
+    /批量重命名/,
+  );
+  await assert.rejects(
+    change({ action: "edit", ids: [ids[0]], patch: { name: "bad\x7fname" } }),
+    /名称/,
+  );
+  assert.deepEqual((await inspect()).view, before);
+});
+
+test("config archive rejects symlinked ancestors, bad dates, pending journals and resets stale video timestamp", async t => {
+  const { store, temp, ids, inspect } = await fixture(t);
+  const realParent = path.join(temp, "real-parent");
+  const linkParent = path.join(temp, "link-parent");
+  await fs.mkdir(realParent);
+  await fs.symlink(realParent, linkParent, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(exportConfig(await inspect(), path.join(linkParent, "out"), ids), /导出目录/);
+
+  const goodDir = path.join(realParent, "good-config");
+  await exportConfig(await inspect(), goodDir, ids);
+  await assert.rejects(importConfig(store, path.join(linkParent, "good-config"), ids, false), /配置备份/);
+
+  const badDateDir = path.join(temp, "bad-date");
+  await fs.mkdir(badDateDir);
+  const badItems = [{ id: ids[0], name: "Valid", type: "image", favorite: false, tags: [], lastUsedAt: "not-a-date" }];
+  const { createHash } = await import("node:crypto");
+  const badSha = createHash("sha256").update(JSON.stringify(badItems)).digest("hex");
+  await fs.writeFile(path.join(badDateDir, "config.json"), JSON.stringify({
+    schema: "beauticode.theme-config/v1", items: badItems, sha256: badSha,
+  }));
+  await assert.rejects(importConfig(store, badDateDir, [ids[0]], false), /无效的主题属性/);
+
+  await fs.mkdir(path.join(store.paths.root, ".library-pending"));
+  await assert.rejects(importConfig(store, goodDir, ids, false), /恢复/);
+  await fs.rm(path.join(store.paths.root, ".library-pending"), { recursive: true, force: true });
+
+  const videoPath = path.join(temp, "sample.mp4");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex"));
+  await store.commitImport({ type: "video", videoPath, imagePath: path.join(temp, "原 目录", "晨光.png") });
+  const savedVideo = await store.saveCurrentTheme("视频主题", { videoPositionSec: 12 });
+  const videoCfgDir = path.join(temp, "video-config");
+  await exportConfig(await inspect(), videoCfgDir, [savedVideo.id]);
+  const metaFile = path.join(store.paths.savedDir, savedVideo.id, "theme.json");
+  const metaBefore = JSON.parse(await fs.readFile(metaFile, "utf8"));
+  metaBefore.videoPositionSec = 42;
+  metaBefore.videoPositionUpdatedAt = "2099-01-01T00:00:00.000Z";
+  await fs.writeFile(metaFile, JSON.stringify(metaBefore));
+  await importConfig(store, videoCfgDir, [savedVideo.id], true);
+  const metaAfter = JSON.parse(await fs.readFile(metaFile, "utf8"));
+  assert.equal(metaAfter.videoPositionSec, 12);
+  assert.equal(metaAfter.videoPositionUpdatedAt, undefined);
 });

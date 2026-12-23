@@ -11,8 +11,10 @@ $file = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::I
 $root = [IO.Path]::GetPathRoot($file)
 if ([IO.DriveInfo]::new($root).DriveType -notin 'Fixed','Removable') { 'unknown'; exit }
 $current = $root
+$parts = $file.Substring($root.Length).Split('\', [StringSplitOptions]::RemoveEmptyEntries)
+if (-not $parts.Length) { 'invalid-media'; exit }
 try {
-  foreach ($part in $file.Substring($root.Length).Split('\')) {
+  foreach ($part in $parts) {
     $current = [IO.Path]::Combine($current, $part)
     $attributes = [IO.File]::GetAttributes($current)
     if ($attributes -band [IO.FileAttributes]::ReparsePoint) { 'unknown'; exit }
@@ -31,8 +33,10 @@ function linuxCheck(file) {
   const local = new Set(["ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "overlay", "zfs", "vfat", "ntfs3", "exfat"]);
   let current = "/";
   if (!local.has(mounts.get(current))) return "unknown";
+  const parts = file.slice(1).split("/").filter(Boolean);
+  if (!parts.length) return "invalid-media";
   let info;
-  for (const part of file.slice(1).split("/")) {
+  for (const part of parts) {
     current = path.join(current, part);
     if (mounts.has(current) && !local.has(mounts.get(current))) return "unknown";
     try { info = fs.lstatSync(current); }

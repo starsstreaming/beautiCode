@@ -83,7 +83,10 @@ test("CLI help distinguishes doctor --host from doctor --ui --host", async t => 
   assert.match(main.stdout, /\bdoctor --ui\b[^\n]*--host\b[^\n]*--root\b[^\n]*全部六宿主[^\n]*主题库/);
   const uiHelp = runCli(["doctor", "--ui", "--help"], opts);
   const uiShort = runCli(["doctor", "--ui", "-h"], opts);
-  assert.equal(uiHelp.status, 0); assert.equal(uiShort.status, 0); assert.equal(uiShort.stdout, uiHelp.stdout);
+  const uiWithHostHelp = runCli(["doctor", "--ui", "--host", "cursor", "--help"], opts);
+  assert.equal(uiHelp.status, 0); assert.equal(uiShort.status, 0); assert.equal(uiWithHostHelp.status, 0);
+  assert.equal(uiShort.stdout, uiHelp.stdout);
+  assert.equal(uiWithHostHelp.stdout, uiHelp.stdout);
   assert.match(uiHelp.stdout, /\bdoctor --ui\b[^\n]*--host\b[^\n]*--root\b/);
   assert.match(uiHelp.stdout, /全部六宿主[\s\S]*--host[^\n]*主题库[\s\S]*单个宿主[\s\S]*\bdoctor --host\b/);
   const themes = runCli(["themes", "--help"], opts);
