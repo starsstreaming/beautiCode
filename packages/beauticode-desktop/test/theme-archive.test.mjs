@@ -141,6 +141,45 @@ test("confirmation rechecks conflicts, keeps, copies and replaces without editin
   assert.equal((await target.listSavedThemes()).length, 2);
 });
 
+test("a verified archive repairs missing and damaged managed media only after explicit replacement", async t => {
+  const { source, directory, save, videoPath } = await fixture(t);
+  const image = await save("Picture");
+  const video = await save("Clip", { type: "video", videoPath });
+  await exportThemes(source, { directory, media: true });
+  const picture = (await source.loadSavedTheme(image)).input.imagePath;
+  const clip = (await source.loadSavedTheme(video)).input.videoPath;
+  await fs.unlink(picture);
+  await fs.writeFile(clip, "broken");
+
+  const keep = await importThemes(source, { directory });
+  assert.ok(keep.items.every(item => item.conflict && item.action === "skip"));
+  const options = { directory, mode: "replace", ids: [image] };
+  const plan = await importThemes(source, options);
+  assert.equal(plan.items[0].action, "replace");
+  await assert.rejects(fs.stat(picture), { code: "ENOENT" });
+  const restored = await importThemes(source, { ...options, confirm: true });
+  assert.deepEqual(restored.items, plan.items);
+  assert.deepEqual(await fs.readFile(picture), png);
+  assert.equal(await fs.readFile(clip, "utf8"), "broken");
+  await importThemes(source, { ...options, ids: [video], confirm: true });
+  assert.deepEqual(await fs.readFile((await source.loadSavedTheme(video)).input.videoPath), await fs.readFile(videoPath));
+  assert.equal((await fs.readdir(source.paths.snapshotsDir)).filter(id => id.startsWith("library-")).length, 2);
+});
+
+test("an empty destination file never relaxes verification of the selected backup", async t => {
+  const { source, directory, save } = await fixture(t);
+  const id = await save("Picture");
+  await exportThemes(source, { directory, media: true });
+  const picture = (await source.loadSavedTheme(id)).input.imagePath;
+  await fs.truncate(picture);
+  const options = { directory, mode: "replace", ids: [id] };
+  assert.equal((await importThemes(source, options)).planned, 1);
+  await fs.appendFile(path.join(directory, "themes", id, "poster.png"), "changed");
+  await assert.rejects(importThemes(source, { ...options, confirm: true }), /Theme import failed/);
+  assert.equal((await fs.stat(picture)).size, 0);
+  assert.deepEqual(await fs.readdir(source.paths.snapshotsDir), []);
+});
+
 test("duplicate media is detected across ids, distinct effects remain separate", async t => {
   const { source, target, directory, save } = await fixture(t);
   await save("First");

@@ -43,11 +43,12 @@ export async function inspectState(store, host, checkMedia) {
     seen.add(id);
     const scene = type === "scene";
     const media = scene ? null : await checkMedia(type, file).catch(() => null);
+    const missing = !media && !scene;
     const current = !state.cleared && state.activeThemeId === id && state.wallpaper === file;
     themes.push({ id, name, type, effects: scene, builtin: scene, local: !scene, current,
       savedAt: item.savedAt || "", lastUsedAt: item.lastUsedAt || "", favorite: item.favorite === true,
       tags: Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string") : [],
-      bytes: media?.size ?? 0, missing: !media && !scene, videoPositionSec: null,
+      bytes: media?.size ?? 0, missing, relinkable: missing, videoPositionSec: null,
       preview: media ? "./preview/" + rows.length + "?v=" + revision : null });
     rows.push({ id, file, meta: item, builtin: scene,
       manifest: { background: { type, source: { kind: "local", path: file } } } });

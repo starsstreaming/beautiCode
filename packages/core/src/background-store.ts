@@ -534,10 +534,17 @@ export class BackgroundStore {
     return this.#withWriteLock(fn);
   }
 
-  async snapshot(): Promise<BackgroundSnapshot> {
+  // A save-as can supersede the active manifest's id without changing its generation.
+  // Pin the library selection observed under this lease before rollback advances it.
+  async snapshot(selectedThemeId?: string | null): Promise<BackgroundSnapshot> {
     return this.#withWriteLock(async () => {
       await this.init();
       const manifest = await this.readActiveManifest();
+      if (selectedThemeId === null) delete manifest.savedThemeId;
+      else if (selectedThemeId !== undefined) {
+        if (!manifest.background || !isSafeThemeId(selectedThemeId)) throw new MediaValidationError("Invalid saved theme id.");
+        manifest.savedThemeId = selectedThemeId;
+      }
       const id = `snap-${Date.now()}-${process.pid}-${crypto.randomUUID()}`;
       const dir = path.join(this.paths.snapshotsDir, id);
       if (!isPathInsideRoot(this.paths.root, dir)) {

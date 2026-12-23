@@ -1,3 +1,5 @@
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -67,4 +69,61 @@ test("real local manager and read-only Doctor render at desktop and compact size
   await page.getByText(/上次检测/).waitFor();
   await capture(page, "doctor-light");
   assert.deepEqual(errors, []);
+});
+
+test("custom-root repair commands cannot silently modify the default library", { skip: !mod }, async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "bc-root-"));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL("../bin/beauticode-desktop.mjs", import.meta.url));
+  const env = { ...process.env, APPDATA: temp, XDG_CONFIG_HOME: temp };
+  const root = path.join(temp, "isolated library");
+  const live = path.join(temp, "beauticode");
+  const missing = path.join(temp, "gone.png");
+  const state = JSON.stringify({ themes: [{ id: "same", name: "Test", type: "image", path: missing }] });
+  for (const dir of [live, root]) {
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, "state.json"), state);
+  }
+  const { chromium } = await import(mod);
+  const browser = await chromium.launch({ headless: true, channel: process.env.BEAUTICODE_BROWSER_CHANNEL || "msedge" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { async writeText(text) { window.copied = text; } } });
+  });
+  await page.route("**/diagnosis", route => route.fulfill({ json: { hosts: [] } }));
+  for (const [entry, command] of [["themes", "manage"], ["doctor", "--ui"]]) {
+    const child = spawn(process.execPath, [cli, entry, command, "--host", "workbuddy", "--root", root],
+      { env, windowsHide: true });
+    t.after(() => { child.kill(); });
+    const [stdout] = await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+    const url = stdout.toString().trim().split("\n").pop();
+    const library = await (await fetch(new URL("./library", url))).json();
+    assert.ok(!JSON.stringify(library).includes("isolated library"));
+    await page.goto(url);
+    if (entry === "themes") {
+      await page.locator(".card-title").first().click();
+      await page.locator("#relink-copy").click();
+      assert.match(await page.evaluate(() => window.copied), /--root "ROOT" --id same --file PATH$/);
+      assert.equal(await page.locator("#relink-confirm-copy").count(), 0);
+      await page.locator(".card-actions button").first().click();
+      await page.waitForSelector(".badge.favorite");
+      assert.equal(await page.locator("#relink-confirm-copy").count(), 0);
+      await page.locator("#relink-file").fill("replacement.png");
+      await page.locator("#relink-copy").click();
+    } else {
+      await page.getByText("复制修复命令").click();
+    }
+    const copied = await page.evaluate(() => window.copied);
+    assert.match(copied, /^beauticode-desktop themes relink --host workbuddy --root "ROOT" --id same --file /);
+    assert.doesNotMatch(copied, /--confirm|isolated library/);
+  }
+  const file = fileURLToPath(new URL("../../../assets/themes/internal-beyond/bg-canvas-4k.webp", import.meta.url));
+  const relink = dir => execFileSync(process.execPath,
+    [cli, "themes", "relink", "--host", "workbuddy", "--root", dir, "--id", "same", "--file", file, "--confirm"],
+    { env, windowsHide: true, stdio: "pipe" });
+  assert.throws(() => relink("ROOT"), /本地绝对目录/);
+  relink(root);
+  assert.equal(JSON.parse(await fs.readFile(path.join(root, "state.json"))).themes[0].path, file);
+  assert.equal(await fs.readFile(path.join(live, "state.json"), "utf8"), state);
 });

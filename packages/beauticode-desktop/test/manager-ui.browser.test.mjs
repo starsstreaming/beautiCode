@@ -17,6 +17,7 @@ const TINY_MP4 = Buffer.from('AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMxbW
 function fixture(revision = 'rev-1') {
   return {
     host: 'codex',
+    customRoot: false,
     revision,
     themes: [
       {
@@ -34,7 +35,7 @@ function fixture(revision = 'rev-1') {
       {
         id: 'theme-c', name: '移动后的壁纸', type: 'image', effects: false, favorite: false,
         tags: ['工作'], savedAt: '2026-12-18T12:00:00Z', lastUsedAt: null,
-        bytes: 1024 * 1024, missing: true, current: false, builtin: false, local: true,
+        bytes: 1024 * 1024, missing: true, current: false, builtin: false, local: true, relinkable: true,
         videoPositionSec: null, preview: null,
       },
     ],
@@ -299,4 +300,12 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   assert.equal(failedRequests.filter(url => !url.includes('/media/b.mp4')).length, 0,
     `资源请求失败：${failedRequests.join('; ')}`);
   await page.screenshot({ path: path.join(screenshotDir, '03-final.png'), fullPage: true });
+});
+
+test("manager browser scripts stay within the 500-line module limit", async () => {
+  for (const name of await fs.readdir(root)) {
+    if (!name.endsWith('.js')) continue;
+    const lines = (await fs.readFile(path.join(root, name), 'utf8')).trimEnd().split('\n').length;
+    assert.ok(lines <= 500, `${name} has ${lines} lines`);
+  }
 });

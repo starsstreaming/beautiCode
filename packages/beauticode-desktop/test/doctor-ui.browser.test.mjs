@@ -22,9 +22,10 @@ test("Doctor refreshes and copies only the redacted diagnostic report", { skip: 
       calls++;
       return route.fulfill({ json: report });
     }
-    if (name === "library") return route.fulfill({ json: { host: "codex",
-      themes: [{ id: "theme-1", name: "private-name", current: true, missing: true, local: true }] } });
-    if (!["doctor.html","doctor.css","doctor.js"].includes(name)) return route.abort();
+    if (name === "library") return route.fulfill({ json: { host: "codex", customRoot: false,
+      themes: [{ id: "theme-1", name: "private-name", current: true, missing: true, local: true, relinkable: true },
+        { id: "theme-2", name: "video", missing: true, local: true, relinkable: false }] } });
+    if (!["doctor.html","doctor.css","doctor.js","relink.js"].includes(name)) return route.abort();
     const body = await fs.readFile(new URL("../src/manager/" + name, import.meta.url));
     return route.fulfill({ body, contentType: name.endsWith(".js") ? "text/javascript" :
       name.endsWith(".html") ? "text/html; charset=utf-8" : "text/css" });
@@ -36,6 +37,7 @@ test("Doctor refreshes and copies only the redacted diagnostic report", { skip: 
   await page.locator("#refresh").click();
   await page.waitForSelector("#refresh:enabled");
   assert.equal(calls, 2);
+  assert.equal(await page.getByText("复制修复命令").count(), 1);
   await page.getByText("复制修复命令").click();
   assert.equal(await page.evaluate(() => window.copied), 'beauticode-desktop themes relink --host codex --id theme-1 --file "新文件路径"');
 });
