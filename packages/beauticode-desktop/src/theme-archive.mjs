@@ -6,6 +6,7 @@ import {
   MAX_VIDEO_BYTES, normalizeBackgroundEffects, normalizeVideoPositionSec,
   SAVED_META_NAME, SCHEMA_ID, validateImageFile, validateVideoFile, mutateLibrary,
 } from "./theme-core.mjs";
+import { activeGenerationFence, themeIdKey as key } from "./theme-binding.mjs";
 
 // v1 contains manifest.json and themes/<id>/{theme.json,background.json,media}.
 // The index hashes every file. It never supplies a path to open.
@@ -15,7 +16,6 @@ const MAX_BYTES = 2 * 1024 ** 3;
 const MAX_JSON = 64 * 1024;
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 const encode = value => JSON.stringify(value, null, 2) + "\n";
-const key = id => id.normalize("NFC").toLowerCase();
 
 function check(condition) {
   if (!condition) throw new Error("Invalid theme archive");
@@ -227,7 +227,7 @@ async function inspectTheme(parent, id, budget, { media = false, inventory = fal
   };
 }
 
-async function writeTheme(parent, id, theme, replace = false) {
+async function writeTheme(parent, id, theme, replace = false, minActiveGeneration = null) {
   const dir = path.join(parent, validId(id));
   if (replace) {
     check((await fs.lstat(dir)).isDirectory());
@@ -244,9 +244,8 @@ async function writeTheme(parent, id, theme, replace = false) {
     check(result.identity === asset.hash);
     files[asset.name] = result.identity;
   }
-  for (const [name, value] of [
-    [SAVED_META_NAME, { ...theme.meta, id }], [MANIFEST_NAME, theme.manifest],
-  ]) {
+  const meta = minActiveGeneration != null ? { ...theme.meta, id, minActiveGeneration } : { ...theme.meta, id };
+  for (const [name, value] of [[SAVED_META_NAME, meta], [MANIFEST_NAME, theme.manifest]]) {
     const bytes = encode(value);
     await fs.writeFile(path.join(dir, name), bytes, { flag: "wx", mode: 0o600 });
     files[name] = sha256(bytes);
@@ -404,12 +403,21 @@ export async function importThemes(store, { directory, ids, mode = "keep", confi
       await store.init();
       const plan = await planImport(store, store.paths.savedDir, themes, mode);
       // A confirmed no-op must not clone the library or retain a redundant snapshot.
-      if (plan.planned) await mutateLibrary(store, async savedDir => {
-        check(path.resolve(savedDir) !== path.resolve(store.paths.savedDir));
-        for (const [i, item] of plan.items.entries()) {
-          if (item.action !== "skip") await writeTheme(savedDir, item.targetId, themes[i], item.action === "replace");
-        }
-      });
+      if (plan.planned) {
+        const active = await store.readActiveManifest();
+        await mutateLibrary(store, async savedDir => {
+          check(path.resolve(savedDir) !== path.resolve(store.paths.savedDir));
+          for (const [i, item] of plan.items.entries()) {
+            if (item.action === "skip") continue;
+            const replace = item.action === "replace";
+            const existingMeta = replace && active?.background
+              ? (await readJson(path.join(savedDir, validId(item.targetId), SAVED_META_NAME), true, 256 * 1024)).value
+              : null;
+            const fence = activeGenerationFence(active, item.targetId, existingMeta);
+            await writeTheme(savedDir, item.targetId, themes[i], replace, fence);
+          }
+        });
+      }
       return { ...plan, preview: false, imported: plan.planned };
     });
   } catch {

@@ -1096,6 +1096,13 @@ export class BackgroundStore {
         if (active.generation !== guard.expectedGeneration || active.background?.type !== "video") {
           return { ok: false, positionSec: null, stale: "generation", error: "Background generation changed." };
         }
+        if (
+          typeof meta.minActiveGeneration === "number" &&
+          Number.isSafeInteger(meta.minActiveGeneration) &&
+          active.generation < meta.minActiveGeneration
+        ) {
+          return { ok: false, positionSec: null, stale: "generation", error: "Saved theme changed after active generation." };
+        }
         const updatedAt = Date.parse(meta.videoPositionUpdatedAt ?? "");
         if (guard.sampledAt !== undefined &&
             (!Number.isSafeInteger(guard.sampledAt) || guard.sampledAt < 0 ||
@@ -1421,6 +1428,8 @@ export class BackgroundStore {
 export interface SavedThemeMeta {
   savedGeneration?: number;
   activeUpdatedAt?: string;
+  /** Internal generation floor fencing stale active generations after replacement or relink. */
+  minActiveGeneration?: number;
   id: string;
   name: string;
   type: "image" | "video";
