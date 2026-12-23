@@ -46,7 +46,7 @@ test("disposal removes listeners even with late, rejected or missing Battery API
     deferred.resolve(battery);
     await Promise.resolve();
     assert.equal(video.paused, false);
-    for (const [target, event] of [[document, "visibilitychange"], [video, "play"],
+    for (const [target, event] of [[document, "visibilitychange"], [video, "play"], [video, "pause"],
       [document.defaultView, "pageshow"], [document.defaultView, "pagehide"],
       [battery, "chargingchange"], [battery, "levelchange"]]) {
       assert.equal(getEventListeners(target, event).length, 0, event);
