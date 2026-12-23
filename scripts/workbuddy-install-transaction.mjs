@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { readOwnedFile, replaceOwnedFile, undoFileChange } from './owned-file.mjs';
 
 /** Keep the previous runtime active until wiring succeeds; restore only this operation's values. */
-export async function commitWorkbuddyInstall({runtime,expectedLauncher,portFile,portText,install,activate,discard}) {
+export async function commitWorkbuddyInstall({runtime,expectedLauncher,portFile,portText,install,activate,afterActivate,discard}) {
   let before;
   try {
     if (typeof expectedLauncher === 'function') expectedLauncher = expectedLauncher();
@@ -24,6 +24,7 @@ export async function commitWorkbuddyInstall({runtime,expectedLauncher,portFile,
     replaceOwnedFile(portFile,before.port,portText);
     activationAttempted = true;
     await activate();
+    if (afterActivate) await afterActivate();
   } catch(error) {
     const errors=[];
     for(const undo of [
