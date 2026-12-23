@@ -90,6 +90,31 @@ test("a saved library edit is not rejected if refreshing its previews fails", as
   await assert.rejects(changeLibrary(store, "codex", request), /刷新/);
 });
 
+test("equivalent edits preserve the revision and never stage another full backup", async t => {
+  const { store, ids, inspect, temp, from } = await fixture(t);
+  const { view } = await inspect();
+  const edit = { revision: view.revision, ids: [ids[0]], action: "edit", patch: { name: " 晨光 ", favorite: false, tags: [] } };
+  const before = await fs.readdir(store.paths.snapshotsDir);
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await changeLibrary(store, "codex", edit)).revision, view.revision);
+  }
+  await changeLibrary(store, "codex", { ...edit, ids, patch: { names: ["晨光", "夜雨"] } });
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), before);
+  await assert.rejects(changeLibrary(store, "codex", { ...edit, patch: {} }));
+  await changeLibrary(store, "codex", { ...edit, ids, patch: { names: ["晨光", "变更"] } });
+  assert.equal((await fs.readdir(store.paths.snapshotsDir)).length, before.length + 1);
+  await assert.rejects(changeLibrary(store, "codex", edit), /刷新/);
+
+  const native = openLibrary("workbuddy", temp);
+  const body = JSON.stringify({ themes: [{ id: "one", name: "晨光", type: "image", path: path.join(from, "晨光.png") }] }, null, 2);
+  await fs.writeFile(native.stateFile, body);
+  const revision = (await inspectLibrary(native, "workbuddy")).view.revision;
+  const result = await changeLibrary(native, "workbuddy", { ...edit, ids: ["one"], revision });
+  assert.equal(result.revision, revision);
+  assert.equal(await fs.readFile(native.stateFile, "utf8"), body);
+  assert.ok(!(await fs.readdir(temp)).some(name => name.startsWith("state-backup-")));
+});
+
 function failAfterApply(t, store) {
   const apply = store.useSavedTheme.bind(store);
   t.mock.method(store, "useSavedTheme", async id => {

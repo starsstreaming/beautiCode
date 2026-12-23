@@ -343,3 +343,40 @@ test("import preview fails closed while a library transaction journal is pending
   const preview = await importThemes(target, { directory });
   assert.equal(preview.planned, 1);
 });
+
+test("reserved IDs stay reserved in custom roots without bundled specifications", async t => {
+  const { source, target, directory, root, save } = await fixture(t);
+  const old = await save("Original");
+  await exportThemes(source, { directory, media: true });
+  const id = "Builtin-Gallery";
+  const parent = path.join(directory, "themes");
+  await fs.rename(path.join(parent, old), path.join(parent, id));
+  const file = path.join(parent, id, "theme.json");
+  await write(file, { ...await read(file), id });
+  const index = await read(path.join(directory, "manifest.json"));
+  index.themes[0].id = id;
+  await write(path.join(directory, "manifest.json"), index);
+  await rehash(directory, id, "theme.json");
+  for (const mode of ["keep", "replace"]) {
+    const preview = await importThemes(target, { directory, mode });
+    assert.equal(preview.items[0].action, "skip");
+    assert.equal((await importThemes(target, { directory, mode, confirm: true })).imported, 0);
+  }
+  const copied = await importThemes(target, { directory, mode: "copy", confirm: true });
+  assert.equal(copied.imported, 1);
+  assert.notEqual(copied.items[0].targetId.toLowerCase(), id.toLowerCase());
+  assert.equal((await target.listSavedThemes())[0].id, copied.items[0].targetId);
+  await fs.rename(path.join(source.paths.savedDir, old), path.join(source.paths.savedDir, id));
+  assert.equal((await source.listSavedThemes()).length, 0);
+  assert.equal((await exportThemes(source, {directory: path.join(root, "out"), media: true})).exported, 0);
+  await assert.rejects(source.loadSavedTheme(id), /not found/);
+  await assert.rejects(source.loadSavedTheme(old), /not found/);
+  await assert.rejects(source.deleteSavedTheme(id), /Built-in/);
+});
+
+test("a theme name rejected by backup cannot enter the library through save", async t => {
+  const { source, save, directory } = await fixture(t);
+  await assert.rejects(save("bad\x7fname"), /illegal|invalid/i);
+  await save("夜景");
+  assert.equal((await exportThemes(source, { directory, media: true })).exported, 1);
+});

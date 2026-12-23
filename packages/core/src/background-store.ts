@@ -937,7 +937,10 @@ export class BackgroundStore {
       if (!trimmed || trimmed.length > 80) {
         throw new MediaValidationError("Theme name must be 1–80 characters.");
       }
-      if (/[<>:"/\\|?*]/.test(trimmed) || Array.from(trimmed).some((ch) => ch.charCodeAt(0) < 32)) {
+      if (
+        /[<>:"/\\|?*]/.test(trimmed) ||
+        Array.from(trimmed).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
+      ) {
         throw new MediaValidationError("Theme name contains illegal characters.");
       }
       const manifest = await this.readActiveManifest();
@@ -1087,8 +1090,7 @@ export class BackgroundStore {
         /* skip broken entries */
       }
     }
-    const bundledIds = new Set(this.bundledThemes.map((spec) => spec.id));
-    const disk = out.filter((theme) => !bundledIds.has(theme.id));
+    const disk = out.filter((theme) => !this.#isBundledThemeId(theme.id));
     const bundled = await this.#bundledThemeInfos();
     const listed = [...bundled, ...disk];
     listed.sort((a, b) => {
@@ -1552,6 +1554,8 @@ export class BackgroundStore {
    * Resolve a saved theme directory by folder name (preferred) or legacy meta.id.
    */
   async #resolveSavedThemeDir(themeId: string): Promise<string | null> {
+    // A legacy on-disk collision is never a user theme, even in a custom root.
+    if (this.#isBundledThemeId(themeId)) return null;
     const direct = path.join(this.paths.savedDir, themeId);
     if (isPathInsideRoot(this.paths.savedDir, direct)) {
       try {
@@ -1570,6 +1574,7 @@ export class BackgroundStore {
       return null;
     }
     for (const entry of entries) {
+      if (this.#isBundledThemeId(entry)) continue;
       const dir = path.join(this.paths.savedDir, entry);
       if (!isPathInsideRoot(this.paths.savedDir, dir)) continue;
       try {
@@ -1609,10 +1614,9 @@ export class BackgroundStore {
   }
 
   #isBundledThemeId(themeId: string): boolean {
-    return (
-      themeId === BUNDLED_GALLERY_THEME_ID ||
-      this.#bundledThemeSpec(themeId) != null
-    );
+    const key = themeId.normalize("NFC").toLowerCase();
+    return key === BUNDLED_GALLERY_THEME_ID ||
+      this.bundledThemes.some(spec => spec.id.normalize("NFC").toLowerCase() === key);
   }
 
   async #bundledThemeInfos(): Promise<SavedThemeInfo[]> {

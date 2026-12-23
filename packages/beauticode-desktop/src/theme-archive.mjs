@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   assertSafeBasename, DEFAULT_VIDEO_BASENAME, MANIFEST_NAME, MAX_IMAGE_BYTES,
-  MAX_VIDEO_BYTES, MediaValidationError, normalizeBackgroundEffects, normalizeVideoPositionSec,
+  BUNDLED_GALLERY_THEME_ID, MAX_VIDEO_BYTES, MediaValidationError, normalizeBackgroundEffects, normalizeVideoPositionSec,
   SAVED_META_NAME, SCHEMA_ID, validateImageFile, validateVideoFile, mutateLibrary,
 } from "./theme-core.mjs";
 import { activeGenerationFence, themeIdKey as key } from "./theme-binding.mjs";
@@ -263,9 +263,16 @@ async function writeTheme(parent, id, theme, replace = false, minActiveGeneratio
   return files;
 }
 
+function bundledThemeKeys(store) {
+  return new Set([
+    key(BUNDLED_GALLERY_THEME_ID),
+    ...(store.bundledThemes ?? []).map(theme => key(theme.id)),
+  ]);
+}
+
 async function savedIds(store, savedDir) {
   if (!await directoryAt(savedDir)) return [];
-  const bundled = new Set((store.bundledThemes ?? []).map(theme => key(theme.id)));
+  const bundled = bundledThemeKeys(store);
   return uniqueIds(await entries(savedDir, MAX_THEMES)).filter(id => !bundled.has(key(id)));
 }
 
@@ -353,7 +360,7 @@ async function planImport(store, savedDir, themes, mode) {
   const bytes = () => [...sizes.values()].reduce((a, b) => a + b, 0);
   const withinQuota = () => sizes.size <= store.maxSavedThemes && bytes() <= store.maxSavedBytes;
   check(withinQuota());
-  const bundled = new Set((store.bundledThemes ?? []).map(theme => key(theme.id)));
+  const bundled = bundledThemeKeys(store);
   const existing = [...sizes.keys()].filter(id => !bundled.has(key(id)));
   const byId = new Map(existing.map(id => [key(id), id]));
   // Reserve later selections too, so a generated copy cannot displace one.
