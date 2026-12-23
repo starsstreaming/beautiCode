@@ -60,3 +60,26 @@ test("legacy migration refuses to copy while an active commit journal marker is 
     await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
   }
 });
+
+test("only a complete legacy tree can outlive an orphan commit marker", async t => {
+  const { BackgroundStore } = await import("../dist/background-store.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-orphan-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await new BackgroundStore({ root }).init();
+  const active = path.join(root, "active", "background.json");
+  const original = JSON.parse(await fs.readFile(active, "utf8"));
+  const marker = path.join(root, ".beauticode-commit-in-progress");
+  const journal = path.join(root, ".beauticode-commit.json");
+  const migrate = () => migrateLegacyDataRoot(root, hostDataRoot("codex", root));
+  await fs.writeFile(marker, "old");
+  await fs.utimes(marker, 1, 1);
+  await fs.writeFile(journal, "{}");
+  await assert.rejects(migrate, /Recover the legacy library/);
+  await fs.unlink(journal);
+  await fs.writeFile(active, JSON.stringify({ ...original, background: { type: "image", image: "missing.png" } }));
+  await assert.rejects(migrate, /Recover the legacy library/);
+  await fs.writeFile(active, JSON.stringify(original));
+  assert.equal(await migrate(), true);
+  assert.equal(await fs.readFile(marker, "utf8"), "old");
+  assert.equal(await migrate(), false);
+});

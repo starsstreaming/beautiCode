@@ -364,7 +364,8 @@ export class BeautiSession implements HostSession {
         const stillBound =
           before.generation === theme.generation &&
           (await this.store.isSavedThemeBoundToActive(theme.id, before));
-        const result = await run(stillBound ? theme.id : null);
+        // A different window may now own a newer save of the same generation.
+        const result = await run(stillBound ? theme.id : undefined);
         if (!result.ok && result.rolledBack && this.activeTheme === theme) {
           const restored = await this.store.readActiveManifest();
           const restoredBound =

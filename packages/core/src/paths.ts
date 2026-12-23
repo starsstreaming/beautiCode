@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 import { pendingLibrary, recoverLibrary } from "./library-transaction.js";
 import {
   ACTIVE_DIR_NAME,
+  COMMIT_MARKER_NAME,
+  COMMIT_MARKER_STALE_MS,
   MANIFEST_NAME,
   RUNTIME_MEDIA_DIR_NAME,
   SAVED_DIR_NAME,
@@ -65,13 +67,19 @@ async function copyLegacyTree(source: string, destination: string): Promise<void
 
 async function pendingLegacyTransaction(sourceRoot: string): Promise<boolean> {
   if (await pendingLibrary(resolveDataPaths(sourceRoot))) return true;
-  for (const marker of [".beauticode-commit.json", ".beauticode-commit-in-progress"]) {
+  for (const marker of [".beauticode-commit.json", COMMIT_MARKER_NAME]) {
+    let st;
     try {
-      await fs.lstat(path.join(sourceRoot, marker));
-      return true;
+      st = await fs.lstat(path.join(sourceRoot, marker));
     } catch (error) {
       if ((error as { code?: string })?.code !== "ENOENT") throw error;
+      continue;
     }
+    if (marker !== COMMIT_MARKER_NAME || !st.isFile() || Date.now() - st.mtimeMs <= COMMIT_MARKER_STALE_MS) return true;
+    // A crash between marker and journal creation leaves an orphan. Never
+    // initialize the legacy store here: initialization would delete evidence.
+    const { BackgroundStore } = await import("./background-store.js");
+    if (!await BackgroundStore.hasCompleteActiveTree(sourceRoot)) return true;
   }
   return false;
 }

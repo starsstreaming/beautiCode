@@ -433,3 +433,30 @@ test("recoverDeleted fences stale older snapshots of an active ID while preservi
   assert.equal(allowed.ok, true);
   assert.equal(await target.getSavedThemeVideoPosition(id), 52.5);
 });
+
+test("only the last save owns progress, including after rollback", async t => {
+  const { target, imagePath, video1Path } = await fixture(t);
+  const live = await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const a = await target.saveCurrentTheme("First");
+  const b = await target.saveCurrentTheme("Second");
+  for (const active of [live, null]) {
+    const { generation } = active ?? await target.restoreSnapshot(await target.snapshot());
+    const guard = { expectedGeneration: generation };
+    assert.equal(await target.isSavedThemeBoundToActive(a.id), false);
+    assert.equal((await target.updateSavedThemeVideoPosition(a.id, 27, guard)).ok, false);
+    assert.equal((await target.updateSavedThemeVideoPosition(b.id, 35, guard)).ok, true);
+    const { view } = await inspectLibrary(target, "codex");
+    assert.deepEqual(view.themes.filter(row => row.current).map(row => row.id), [b.id]);
+  }
+});
+
+test("copying the library to favorite A does not invalidate a pending apply of B", async t => {
+  const { target, imagePath, video1Path } = await fixture(t);
+  await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const a = await target.saveCurrentTheme("A");
+  const b = await target.saveCurrentTheme("B");
+  const { input } = await target.loadSavedTheme(b.id);
+  const { view } = await inspectLibrary(target, "codex");
+  await changeLibrary(target, "codex", { revision: view.revision, action: "edit", ids: [a.id], patch: { favorite: true } });
+  assert.equal((await target.commitImport(input)).savedThemeId, b.id);
+});
