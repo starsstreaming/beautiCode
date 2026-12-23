@@ -44,3 +44,53 @@ test("a permanent decode error after handoff completes cannot stay pending forev
     lifecycle.dispose();
     binding.dispose();
 });
+
+for (const mode of ["on", "off"]) {
+    test("Codex resumes an interrupted first play on reveal, energy " + mode, async () => {
+        let video, plays = 0;
+        class Video extends EventTarget {
+            constructor() {
+                super();
+                Object.assign(this, { style: {}, src: "blob:background", currentTime: 0, paused: true });
+            }
+            setAttribute() {}
+            removeAttribute() {}
+            async play() { plays++; this.paused = false; }
+        }
+        const battery = Object.assign(new EventTarget(), { charging: false, level: 0.1 });
+        const document = Object.assign(new EventTarget(), {
+            hidden: true, documentElement: { getAttribute: () => mode }, createElement: () => new Video(),
+        });
+        const context = { document, navigator: { getBattery: async () => battery }, setTimeout, clearTimeout };
+        const controls = { applyPendingStartAt() {}, applyMuteState() {} };
+        const options = { isCurrent: () => true, isDocHidden: () => document.hidden, controls };
+        const lifecycle = vm.runInNewContext(lifecycleSource, context)({
+            ...options, getVideo: () => video, hasHandoff: () => false, onChange() {}, onReady() {},
+        });
+        const binding = vm.runInNewContext(elementSource, context)({
+            ...options, lifecycle, getHandoff: () => null, stage: { children: [], appendChild(v) { video = v; } },
+        });
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            video.dispatchEvent(new Event("abort"));
+            assert.equal(lifecycle.pending, true);
+            document.hidden = false;
+            document.dispatchEvent(new Event("visibilitychange"));
+            if (mode === "on") {
+                assert.equal(plays, 0, "low battery must still suppress initial recovery");
+                battery.charging = true;
+                battery.dispatchEvent(new Event("chargingchange"));
+            }
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(plays, 1, "never-started video has no policy-owned pause to release");
+            assert.equal(lifecycle.ready, true);
+            assert.equal(lifecycle.pending, false);
+            video.paused = true;
+            document.dispatchEvent(new Event("visibilitychange"));
+            assert.equal(plays, 1, "a manual pause after startup must not be undone");
+        } finally {
+            binding.dispose();
+            lifecycle.dispose();
+        }
+    });
+}

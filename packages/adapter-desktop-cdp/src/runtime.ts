@@ -225,7 +225,7 @@ var pendingBackgroundSwitches=[];
 window.__bcDesktopTakeBackgroundSwitches=function(){return pendingBackgroundSwitches.splice(0)};
 var mediaGeneration=0, pendingMedia=new Set(), disposed=false;
 // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-function bindSmartEnergy(video, resume = () => video.play()) {
+function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
   let retry, attempts = 0, resuming = false;
@@ -246,7 +246,7 @@ function bindSmartEnergy(video, resume = () => video.play()) {
         pausedHere = true;
         video.pause();
       }
-    } else if (pausedHere && !resuming) {
+    } else if ((pausedHere || pendingStart?.()) && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
         resuming = true;

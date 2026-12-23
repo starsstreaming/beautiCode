@@ -1,7 +1,7 @@
 /* Private state belongs to this module; callers receive operations and read-only views. */
 (({ stage, getHandoff, isCurrent, isDocHidden, lifecycle, controls, revoke }) => {
     // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-    function bindSmartEnergy(video, resume = () => video.play()) {
+    function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
       if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
       let disposed = false, away = false, battery, pausedHere = false;
       let retry, attempts = 0, resuming = false;
@@ -22,7 +22,7 @@
             pausedHere = true;
             video.pause();
           }
-        } else if (pausedHere && !resuming) {
+        } else if ((pausedHere || pendingStart?.()) && !resuming) {
           pausedHere = false;
           if (video.paused && !video.ended && !video.error) {
             resuming = true;
@@ -205,9 +205,15 @@
         video.addEventListener(evt, fn);
     }
     stage.appendChild(video);
-    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility);
+    // Hidden-shell startup can suspend before the first play event, so the
+    // energy policy never acquired a pause. Recover only that pending startup.
+    const pendingStart = () => lifecycle.pending && !lifecycle.ready && !lifecycle.failed;
+    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility, pendingStart);
+    const onReveal = () => { if (pendingStart() && !isDocHidden()) lifecycle.onVisibility(); };
+    if (!stopEnergy) document.addEventListener?.("visibilitychange", onReveal);
     return { video, dispose() {
             stopEnergy?.();
+            if (!stopEnergy) document.removeEventListener?.("visibilitychange", onReveal);
             for (const [event, handler] of Object.entries(handlers))
                 video.removeEventListener(event, handler);
         } };
