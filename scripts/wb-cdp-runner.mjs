@@ -687,7 +687,12 @@ async function applyAll(c, options = {}) {
   const ui = options.injectUi === false ? 'already-mounted' : await injectBackgroundUi(c);
 
   let diskBeforeRestore = null;
-  try { diskBeforeRestore = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { /* no valid archive */ }
+  try { diskBeforeRestore = readPersistState(STATE_FILE); }
+  catch {
+    log.warn('state-preserved');
+    await evaluate(c, 'window.__bcStateReadOnly?.()');
+    return { theme, tokens: (scan.rows || []).length, ui };
+  }
   let liveBeforeRestore = null;
   try {
     const raw = await evaluate(c, 'window.__bcPersistGet ? window.__bcPersistGet() : null');
@@ -755,13 +760,32 @@ async function cleanupAll(c) {
 }
 
 // ── 守护轮询：entry 丢失 / 主题切换 → 重新应用 ────────────────────────
-function writePersistState(file, raw) {
+function parsePersistState(raw) {
   if (typeof raw !== 'string' || Buffer.byteLength(raw) > 256 * 1024) throw new Error('背景状态缺失或过大。');
   const value = JSON.parse(raw);
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
     throw new Error('背景状态格式无效。');
   }
+  return value;
+}
+
+function readPersistState(file) {
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!stat.isFile() || stat.size > 256 * 1024) throw new Error('旧配置无法安全读取。');
+  return parsePersistState(fs.readFileSync(file, 'utf8'));
+}
+
+function writePersistState(file, raw) {
+  parsePersistState(raw);
+  // An older renderer can still send its truncated view. Validate the source
+  // again at the write boundary before replacing the only on-disk copy.
+  readPersistState(file);
   const tmp = file + '.' + crypto.randomUUID() + '.tmp';
   const handle = fs.openSync(tmp, 'wx', 0o600);
   try {
@@ -826,7 +850,14 @@ function startWatcher(c, state) {
         blankLive = isBlankPersistState(live);
       } catch { blankLive = true; }
       let disk = null;
-      try { disk = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { /* 无存档 */ }
+      try { disk = readPersistState(STATE_FILE); }
+      catch {
+        if (!state.preserveDisk) log.warn('state-preserved');
+        state.preserveDisk = true;
+        await evaluate(c, 'window.__bcStateReadOnly?.()');
+        return;
+      }
+      state.preserveDisk = false;
       const hasArchive = !!(disk && (disk.wallpaper || disk.cleared));
 
       if (hasArchive && disk.wallpaper && blankLive) {

@@ -436,3 +436,19 @@ browserTest('atmosphere respects reduced motion and resumes when preference chan
   await page.waitForFunction(before=>window.draws>before,before);
   await page.evaluate(()=>window.BeauticodeAtmosphere.setWindowMode('closed'));
 });
+
+browserTest('WorkBuddy refuses to silently trim an oversized legacy theme library', async t => {
+  const { dir, page } = await workBuddyFixture(t);
+  const themes = Array.from({ length: 201 }, (_, i) => ({
+    id: 'legacy-' + i, type: 'image', name: 'theme ' + i,
+    path: path.join(dir, i === 200 ? 'wallpaper.png' : i + '.png'),
+  }));
+  const saved = { themes, wallpaper: themes[200].path, activeThemeId: themes[200].id };
+  const before = await page.evaluate(() => window.__bcPersistGet());
+  await page.evaluate(value => window.__bcRestoreState(value), saved);
+  const restored = await page.evaluate(() => window.__bcPersistGet());
+  assert.equal(restored, before, 'do not publish a truncated state to the watcher');
+  const warning = page.locator('#beauticode-workbuddy-bg-panel [role="alert"]').first();
+  assert.equal(await warning.evaluate(el => el.hidden), false);
+  assert.match(await warning.textContent(), /200|容量|上限/);
+});

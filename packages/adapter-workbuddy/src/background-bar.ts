@@ -841,12 +841,22 @@ function persistMark(wallpaper, themeId, userApplied, importedRows, fromBlob) {
   capacityWarning.hidden = !warning;
   syncThemesButton();
 }
+window.__bcStateReadOnly = function () {
+  capacityWarning.textContent = '旧配置无法安全载入或超过容量上限（200 条、256 KiB）。已保留原文件，请先备份并修复配置。';
+  capacityWarning.hidden = false;
+};
 window.__bcRestoreState = function (stRaw) {
   try {
     var st = typeof stRaw === 'string' ? JSON.parse(stRaw) : stRaw;
+    if (!st || typeof st !== 'object' || Array.isArray(st) ||
+        (st.themes != null && (!Array.isArray(st.themes) || st.themes.length > 200)) ||
+        new TextEncoder().encode(JSON.stringify(st)).length > 256 * 1024) {
+      window.__bcStateReadOnly();
+      return false;
+    }
     var rawThemes = Array.isArray(st.themes) ? st.themes : [];
     var seenThemeIds = Object.create(null);
-    PERSIST.themes = rawThemes.slice(0, 200).map(function (t, index) {
+    PERSIST.themes = rawThemes.map(function (t, index) {
       if (!t || typeof t.path !== 'string' || !t.path) return null;
       var kind = t.type === 'video' || isVideo(t.path) ? 'video' : 'image';
       var id = typeof t.id === 'string' && t.id ? t.id : 'legacy-' + index + '-' + String(t.path).length;
@@ -1045,6 +1055,7 @@ delete window.__bcCancelPendingMedia;
 delete window.__bcDisposeBar;
 delete window.__bcEnsureWallpaperStage;
 delete window.__bcRestoreState;
+delete window.__bcStateReadOnly;
 delete window.__bcPersistGet;
 const root = document.querySelectorAll('[data-bc-injected="${BACKGROUND_BAR_STYLE_ID}"]');
 root.forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
