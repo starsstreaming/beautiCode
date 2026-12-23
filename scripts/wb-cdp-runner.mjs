@@ -34,6 +34,7 @@ import os from 'node:os';
 import { shouldApplyDefaultWallpaper } from './wb-startup-media.mjs';
 import { createWorkBuddyLogger } from './wb-runner-log.mjs';
 import { compareThemeNameStages } from './wb-theme-name-diagnostic.mjs';
+import { readGuardianProcess } from './guardian-process.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1033,7 +1034,7 @@ async function runWatchdog() {
     startedAtMs: Date.now(), image: process.execPath,
     runner: fileURLToPath(import.meta.url), pidFile: RUNNER_PID_FILE,
   };
-  try { owner.createdAtMs = readWindowsProcess(process.pid)?.createdAtMs; } catch { /* non-Windows */ }
+  owner.createdAtMs = readGuardianProcess(process.pid)?.createdAtMs;
   fs.writeFileSync(RUNNER_PID_FILE, JSON.stringify(owner), 'utf8');
   const releasePid = () => {
     try {
