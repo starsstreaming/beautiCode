@@ -490,8 +490,13 @@ export function stopManagedDaemon(deps = {}) {
     };
     const readManaged = () => {
       if (!owner) return null;
-      const proc = readProcess(Number(owner.pid));
-      if (proc !== null) requireProcessIdentity(proc, Number(owner.pid));
+      const pid = Number(owner.pid);
+      const proc = readProcess(pid);
+      if (proc === null) return null;
+      if (Number.isInteger(pid) && pid >= 1 && proc.pid === pid && (proc.state === 'Z' || proc.state === 'X')) {
+        return null;
+      }
+      requireProcessIdentity(proc, pid);
       return isManagedWorkBuddyRunner(owner, proc, linuxContext) ? proc : null;
     };
     const managed = readManaged();
@@ -605,8 +610,8 @@ export async function installWorkBuddy(options = {}) {
     if (platform === 'win32') broadcastFn();
     return;
   }
-  stopFn();
   if (options.installFallback) await options.installFallback();
+  await stopFn();
   await startFn(null);
 }
 

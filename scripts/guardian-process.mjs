@@ -33,6 +33,7 @@ export function inspectWindowsProcess(pid, deps = {}) {
   const spawnSyncFn = deps.spawnSync ?? spawnSync;
   const script = [
     "$ErrorActionPreference='Stop';",
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);",
     `$p=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}";`,
     "if(-not $p){Write-Output '__ABSENT__';exit 0};",
     "$created=0;try{$created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}catch{};",
@@ -75,14 +76,17 @@ export function readLinuxProcess(pid, { strict = false } = {}) {
   if (!Number.isInteger(pid) || pid < 1) return null;
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+    const lparen = stat.indexOf("(");
+    const rparen = stat.lastIndexOf(")");
+    const fields = rparen >= 0 ? stat.slice(rparen + 2).trim().split(/\s+/) : [];
     const btime = Number(/^btime\s+(\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
     const argv = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
     let image = "";
     try { image = fs.readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, ""); } catch { /* unreadable */ }
     return {
       pid,
-      name: stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")")),
+      state: fields[0] || "",
+      name: lparen >= 0 && rparen > lparen ? stat.slice(lparen + 1, rparen) : "",
       image,
       commandLine: argv.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" "),
       // USER_HZ is 100 on every mainstream Linux architecture.
@@ -102,6 +106,7 @@ export function readGuardianProcess(pid) {
 
 export function isManagedWorkBuddyRunner(record, current, context) {
   if (!record || !current || !context || record.schema !== "beauticode.wb-runner/v1") return false;
+  if (current.state === "Z" || current.state === "X") return false;
   if (Number(record.pid) !== Number(current.pid)) return false;
   const win = isWinContext(context);
   const sep = win ? "\\" : "/";
