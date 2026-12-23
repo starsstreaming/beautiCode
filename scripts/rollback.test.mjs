@@ -122,3 +122,17 @@ test("fail closed on a missing original and a non-official tarball", t => {
   assert(!fs.existsSync(root));
   assert(fs.existsSync(path.join(to, ".unknown")));
 });
+
+test("a leftover active-promotion journal without a live marker blocks backup", t => {
+  const { root, backup, args, run } = fixture(t);
+  const journal = path.join(root, ".beauticode-commit.json");
+  fs.writeFileSync(journal, JSON.stringify({
+    version: 1, phase: "old-moved", nextDir: "tx-next", backupDir: "active-backup-prev",
+  }));
+  for (const flags of [[], ["--apply"]]) {
+    assert.throws(() => run("backup", ...args, ...flags), /in progress/);
+    assert(!fs.existsSync(backup));
+  }
+  fs.unlinkSync(journal);
+  assert.equal(run("backup", ...args, "--apply")[1].verified, true);
+});

@@ -180,7 +180,7 @@ export function rollback(argv, report = console.log) {
     separate(root, backup);
     const entries = inventory(root);
     if (entries.some(([key]) => key.split("/").some(part => [
-      ".beauticode-commit-in-progress", ".library-pending", ".manager.lock", "store.lock",
+      ".beauticode-commit-in-progress", ".beauticode-commit.json", ".library-pending", ".manager.lock", "store.lock",
     ].includes(part)))) {
       throw new Error("Store transaction in progress");
     }

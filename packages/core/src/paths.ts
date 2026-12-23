@@ -85,7 +85,6 @@ export async function migrateLegacyDataRoot(
   if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
     throw new Error("Legacy beautiCode data root must be a real directory.");
   }
-  if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Recover the legacy library before migrating.");
   let destinationEntries: string[] = [];
   try {
     const destinationStat = await fs.lstat(destinationRoot);
@@ -96,7 +95,10 @@ export async function migrateLegacyDataRoot(
   } catch (error) {
     if ((error as { code?: string })?.code !== "ENOENT") throw error;
   }
+  // An initialized host no longer consumes the legacy library. Its own startup
+  // must not be blocked by a pending transaction belonging to that other root.
   if (destinationEntries.length > 0) return false;
+  if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Recover the legacy library before migrating.");
 
   const available = [] as string[];
   for (const entry of LEGACY_MIGRATION_ENTRIES) {
