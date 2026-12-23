@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { BackgroundStore, mutateLibrary } from "../src/theme-core.mjs";
 import { recoverDeleted } from "../src/theme-recovery.mjs";
 
@@ -298,4 +298,118 @@ test("never follows links in snapshots or saved library and rejects duplicate or
   // Case-insensitive duplicates and bundled theme ids are rejected.
   await assert.rejects(recoverDeleted(store, { snapshot, ids: [id, id.toUpperCase()] }));
   await assert.rejects(recoverDeleted(store, { snapshot, ids: ["builtin-gallery"] }));
+});
+
+test("preview fails closed when savedDir is moved after journal check without creating savedDir", async t => {
+  const { root, store, save } = await fixture(t);
+  const { id: idA } = await save("Existing A", { bytes: pngA });
+  const { id: idB } = await save("Deleted B", { bytes: pngB });
+  const snapshot = await snapshotAfter(store, async staged => {
+    await fs.rm(path.join(staged, idB), { recursive: true });
+  });
+
+  assert.deepEqual(await recoverDeleted(store, { snapshot, ids: [idA] }), {
+    preview: true,
+    items: [{ id: idA, action: "keep" }],
+  });
+
+  const pendingPath = path.resolve(path.join(store.paths.root, ".library-pending"));
+  const movedSaved = path.join(root, "saved-moved-away");
+  const originalLstat = fs.lstat;
+  let moved = false;
+  const lstatMock = mock.method(fs, "lstat", async function (target, ...args) {
+    try {
+      return await originalLstat.call(fs, target, ...args);
+    } finally {
+      if (!moved && path.resolve(String(target)) === pendingPath) {
+        moved = true;
+        await fs.rename(store.paths.savedDir, movedSaved);
+      }
+    }
+  });
+  try {
+    await assert.rejects(recoverDeleted(store, { snapshot, ids: [idA] }));
+    assert.equal(moved, true);
+  } finally {
+    lstatMock.mock.restore();
+  }
+
+  // Preview must stay read-only and never recreate a missing savedDir.
+  await assert.rejects(fs.lstat(store.paths.savedDir), { code: "ENOENT" });
+  await assert.rejects(recoverDeleted(store, { snapshot, ids: [idA] }));
+  await assert.rejects(fs.lstat(store.paths.savedDir), { code: "ENOENT" });
+
+  await fs.rename(movedSaved, store.paths.savedDir);
+  assert.deepEqual(await recoverDeleted(store, { snapshot, ids: [idA] }), {
+    preview: true,
+    items: [{ id: idA, action: "keep" }],
+  });
+});
+
+test("preview rejects atomic savedDir swap or pending journal appearing during plan", async t => {
+  const { root, store, save } = await fixture(t);
+  const { id: idA } = await save("Existing A", { bytes: pngA });
+  const { id: idB } = await save("Deleted B", { bytes: pngB });
+  const snapshot = await snapshotAfter(store, async staged => {
+    await fs.rm(path.join(staged, idB), { recursive: true });
+  });
+
+  const snapshotDir = path.resolve(path.join(store.paths.snapshotsDir, snapshot));
+  const snapshotThemeDir = path.resolve(path.join(store.paths.snapshotsDir, snapshot, idA));
+  const swappedOut = path.join(root, "saved-swapped-out");
+  const replacementSaved = path.join(root, "saved-replacement");
+  await fs.mkdir(replacementSaved);
+
+  // Swap savedDir with an empty directory after initial lstat and before inspectSaved.
+  const originalLstat = fs.lstat;
+  for (const triggerPath of [snapshotDir, snapshotThemeDir]) {
+    let swapped = false;
+    const lstatMock = mock.method(fs, "lstat", async function (target, ...args) {
+      try {
+        return await originalLstat.call(fs, target, ...args);
+      } finally {
+        if (!swapped && path.resolve(String(target)) === triggerPath) {
+          swapped = true;
+          await fs.rename(store.paths.savedDir, swappedOut);
+          await fs.rename(replacementSaved, store.paths.savedDir);
+        }
+      }
+    });
+    try {
+      await assert.rejects(recoverDeleted(store, { snapshot, ids: [idA] }));
+      assert.equal(swapped, true);
+    } finally {
+      lstatMock.mock.restore();
+      if (swapped) {
+        await fs.rename(store.paths.savedDir, replacementSaved);
+        await fs.rename(swappedOut, store.paths.savedDir);
+      }
+    }
+  }
+
+  // Pending journal created mid-plan must fail the post-plan journal recheck.
+  const pendingPath = path.join(store.paths.root, ".library-pending");
+  let createdJournal = false;
+  const journalMock = mock.method(fs, "lstat", async function (target, ...args) {
+    try {
+      return await originalLstat.call(fs, target, ...args);
+    } finally {
+      if (!createdJournal && path.resolve(String(target)) === snapshotDir) {
+        createdJournal = true;
+        await fs.mkdir(pendingPath);
+      }
+    }
+  });
+  try {
+    await assert.rejects(recoverDeleted(store, { snapshot, ids: [idA] }));
+    assert.equal(createdJournal, true);
+  } finally {
+    journalMock.mock.restore();
+    await fs.rm(pendingPath, { recursive: true, force: true });
+  }
+
+  assert.deepEqual(await recoverDeleted(store, { snapshot, ids: [idA] }), {
+    preview: true,
+    items: [{ id: idA, action: "keep" }],
+  });
 });

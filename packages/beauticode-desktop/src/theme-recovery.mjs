@@ -11,21 +11,30 @@ const MAX_META_BYTES = 256 * 1024;
 const key = id => id.normalize("NFC").toLowerCase();
 const isMeta = name => name === SAVED_META_NAME || name === MANIFEST_NAME;
 
-async function lstatOrNull(target) {
-  return fs.lstat(target).catch(error => {
+async function lstatOrNull(target, options) {
+  const op = options ? fs.lstat(target, options) : fs.lstat(target);
+  return op.catch(error => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
 }
 
 async function directory(target, required = true) {
-  const info = await lstatOrNull(target);
+  if (!target) {
+    if (required) throw new Error("无效的备份目录。");
+    return null;
+  }
+  const info = await lstatOrNull(target, { bigint: true });
   if (!info) {
     if (required) throw new Error("无效的备份目录。");
-    return false;
+    return null;
   }
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("无效的备份目录。");
-  return true;
+  return info;
+}
+
+function sameDirectory(a, b) {
+  return BigInt(a.dev) === BigInt(b.dev) && BigInt(a.ino) === BigInt(b.ino);
 }
 
 async function regularFile(target) {
@@ -116,7 +125,7 @@ async function inspectSaved(saved, store) {
   const existing = new Set();
   let count = 0;
   let bytes = 0;
-  if (!await directory(saved, false)) return { existing, count, bytes };
+  const savedInfo = await directory(saved, true);
   const ids = await fs.readdir(saved);
   if (ids.length > store.maxSavedThemes) throw new Error("已保存主题数量超出上限。");
   for (const id of ids) {
@@ -138,7 +147,7 @@ async function inspectSaved(saved, store) {
       }
     }
   }
-  return { existing, count, bytes };
+  return { existing, count, bytes, savedInfo };
 }
 
 async function inspectSnapshotTheme(dir) {
@@ -198,6 +207,12 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
   }
   if (!snapshot || !idPattern.test(snapshot)) throw new Error("请选择本机快照。");
 
+  async function assertNoPendingJournal() {
+    if (store.paths.root && await lstatOrNull(path.join(store.paths.root, ".library-pending"))) {
+      throw new Error("主题库需要恢复，请重新运行管理命令。");
+    }
+  }
+
   async function plan() {
     await directory(root, true);
     const list = (await fs.readdir(root)).filter(name => idPattern.test(name));
@@ -216,7 +231,7 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
       seen.add(norm);
       if (!available.includes(id) || bundled.has(norm)) throw new Error("快照没有此用户主题。");
     }
-    const { existing, count: initialCount, bytes: initialBytes } = await inspectSaved(store.paths.savedDir, store);
+    const { existing, count: initialCount, bytes: initialBytes, savedInfo } = await inspectSaved(store.paths.savedDir, store);
     let count = initialCount;
     let bytes = initialBytes;
     const items = [];
@@ -234,14 +249,18 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
       if (bytes > store.maxSavedBytes) throw new Error("已保存主题容量超出上限。");
       restores.push({ id, dir, files: entry.files });
     }
-    return { items, restores };
+    return { items, restores, savedInfo };
   }
 
   if (!confirm) {
-    if (store.paths.root && await lstatOrNull(path.join(store.paths.root, ".library-pending"))) {
-      throw new Error("主题库需要恢复，请重新运行管理命令。");
+    await assertNoPendingJournal();
+    const savedBefore = await directory(store.paths.savedDir, true);
+    const { items, savedInfo } = await plan();
+    const savedAfter = await directory(store.paths.savedDir, true);
+    if (!sameDirectory(savedBefore, savedInfo) || !sameDirectory(savedBefore, savedAfter)) {
+      throw new Error("主题库已变化，请重新预览。");
     }
-    const { items } = await plan();
+    await assertNoPendingJournal();
     return { preview: true, items };
   }
   return store.withExclusiveMutation(async () => {
