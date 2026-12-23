@@ -460,3 +460,39 @@ test("copying the library to favorite A does not invalidate a pending apply of B
   await changeLibrary(target, "codex", { revision: view.revision, action: "edit", ids: [a.id], patch: { favorite: true } });
   assert.equal((await target.commitImport(input)).savedThemeId, b.id);
 });
+
+test("unreadable newest save permits media recovery but cannot rebind the previous owner", async t => {
+  const { target, imagePath, video1Path, video1Bytes } = await fixture(t);
+
+  await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const a = await target.saveCurrentTheme("Video A", { videoPositionSec: 11.5 });
+  const { manifest: active } = await target.useSavedTheme(a.id);
+  const b = await target.saveCurrentTheme("Video B", { videoPositionSec: 37.25 });
+  const bMetaPath = savedFile(target, b.id, "theme.json");
+
+  const realReadFile = fs.readFile;
+  const eacces = Object.assign(new Error(`EACCES: permission denied, open '${bMetaPath}'`), { code: "EACCES" });
+  t.mock.method(fs, "readFile", (file, ...args) => {
+    if (String(file) === bMetaPath) return Promise.reject(eacces);
+    return realReadFile.call(fs, file, ...args);
+  });
+
+  const snap = await target.snapshot();
+  assert.equal(snap.manifest.savedThemeId, undefined);
+  assert.equal(await target.isSavedThemeBoundToActive(a.id), false);
+  assert.equal(await target.isSavedThemeBoundToActive("builtin-gallery", {
+    ...active, savedThemeId: "builtin-gallery",
+  }), false);
+  const guarded = await target.updateSavedThemeVideoPosition(a.id, 88, { expectedGeneration: active.generation });
+  assert.equal(guarded.ok, false);
+  assert.equal(guarded.stale, "generation");
+  assert.equal(await target.getSavedThemeVideoPosition(a.id), 11.5);
+
+  const c = await target.saveCurrentTheme("Video C", { videoPositionSec: 4.5 });
+  assert.equal(c.name, "Video C");
+  await target.commitImport({ type: "image", imagePath });
+  const restored = await target.restoreSnapshot(snap);
+  assert.equal(restored.savedThemeId, undefined);
+  const restoredVideo = await fs.readFile(await target.activeVideoPath());
+  assert.equal(restoredVideo.equals(video1Bytes), true);
+});

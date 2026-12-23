@@ -541,7 +541,10 @@ export class BackgroundStore {
     return this.#withWriteLock(async () => {
       await this.init();
       const manifest = await this.readActiveManifest();
-      if (selectedThemeId === undefined) selectedThemeId = (await this.#latestSave(manifest))?.id;
+      if (selectedThemeId === undefined) {
+        const latest = await this.#latestSave(manifest);
+        selectedThemeId = latest === null ? null : latest?.id;
+      }
       if (selectedThemeId === null) delete manifest.savedThemeId;
       else if (selectedThemeId !== undefined) {
         if (!manifest.background || !isSafeThemeId(selectedThemeId)) {
@@ -818,8 +821,17 @@ export class BackgroundStore {
       if (!isManifest(active)) return false;
       await store.#validateTree(dir, active);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (
+        error instanceof MediaValidationError ||
+        error instanceof SyntaxError ||
+        code === "ENOENT" ||
+        code === "ENOTDIR"
+      ) {
+        return false;
+      }
+      throw error;
     }
   }
 
@@ -1404,7 +1416,7 @@ export class BackgroundStore {
     const active = activeManifest ?? (await this.readActiveManifest());
     if (!active.background) return false;
     if (this.#isBundledThemeId(id)) {
-      return !await this.#latestSave(active) && typeof active.savedThemeId === "string" &&
+      return (await this.#latestSave(active)) === undefined && typeof active.savedThemeId === "string" &&
         active.savedThemeId.normalize("NFC").toLowerCase() === id.normalize("NFC").toLowerCase();
     }
     const dir = await this.#resolveSavedThemeDir(id);
@@ -1428,10 +1440,19 @@ export class BackgroundStore {
 
   // Save-as does not advance the media generation. Match the manager's newest
   // non-fenced save, falling back to the applied id only when there is none.
-  async #latestSave(active: BackgroundManifest) {
+  // undefined means there was no save. null means ownership is unknown:
+  // allow the media operation but never guess an older playback owner.
+  async #latestSave(active: BackgroundManifest): Promise<{ id: string; time: number } | undefined | null> {
     if (!active.background) return;
     let latest: { id: string; time: number } | undefined;
-    for (const entry of await fs.readdir(this.paths.savedDir, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = await fs.readdir(this.paths.savedDir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      return null;
+    }
+    for (const entry of entries) {
       if (!entry.isDirectory() || this.#isBundledThemeId(entry.name)) continue;
       const dir = path.join(this.paths.savedDir, entry.name);
       let meta: SavedThemeMeta;
@@ -1441,8 +1462,9 @@ export class BackgroundStore {
         if (!stat.isFile() || stat.size > 256 * 1024) continue;
         meta = JSON.parse(await fs.readFile(file, "utf8"));
       } catch (error) {
-        if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (error instanceof SyntaxError || code === "ENOENT" || code === "ENOTDIR") continue;
+        return null;
       }
       if (meta?.savedGeneration !== active.generation || meta.activeUpdatedAt !== active.updatedAt ||
           (meta.minActiveGeneration ?? 0) > active.generation) continue;
@@ -1463,6 +1485,7 @@ export class BackgroundStore {
   ): Promise<boolean> {
     if (!active.background) return false;
     const latest = await this.#latestSave(active);
+    if (latest === null) return false;
     if (latest) return latest.id === dirId;
     const norm = (value: string) => value.normalize("NFC").toLowerCase();
     const activeId = typeof active.savedThemeId === "string" ? norm(active.savedThemeId) : null;

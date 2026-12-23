@@ -141,8 +141,12 @@ async function assertRegularFile(filePath: string): Promise<{
   let lstat;
   try {
     lstat = await fs.lstat(resolvedInput);
-  } catch {
-    throw new MediaValidationError(`Media file not found: ${resolvedInput}`);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new MediaValidationError(`Media file not found: ${resolvedInput}`);
+    }
+    throw error;
   }
   if (lstat.isSymbolicLink()) {
     throw new MediaValidationError("Media file must not be a symbolic link.");
