@@ -733,6 +733,13 @@ function rememberImportedTheme(name, path, kind, source) {
     theme.name = name;
     theme.type = kind;
   } else {
+    if (rows.length >= 200) {
+      PERSIST.themes = rows.slice(0, 200);
+      PERSIST.activeThemeId = null;
+      syncThemesButton();
+      msg('已应用背景，但已保存主题达到上限（200），未加入主题列表。');
+      return;
+    }
     theme = { id: newThemeId(), name: name, path: path, type: kind, savedAt: new Date().toISOString() };
     rows.push(theme);
   }

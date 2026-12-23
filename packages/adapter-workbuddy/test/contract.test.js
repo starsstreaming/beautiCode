@@ -265,4 +265,5 @@ test("injected payload uses live stage lookup and does not HTML-concat skin name
   assert.doesNotMatch(BACKGROUND_BAR_INJECTION, /galGrid\.innerHTML = list\.map/);
   assert.match(BACKGROUND_BAR_INJECTION, /__BC_GALLERY_TOKEN__/);
   assert.match(BACKGROUND_BAR_INJECTION, /method: 'POST'/);
+  assert.match(BACKGROUND_BAR_INJECTION, /rows\.length >= 200/);
 });

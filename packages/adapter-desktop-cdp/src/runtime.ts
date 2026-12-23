@@ -491,10 +491,12 @@ async function applyFile(file,meta){
   PERSIST.wallpaper=storedPath;PERSIST.cleared=false;
   if(meta.save){
     var found=PERSIST.themes.find(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
-    if(!found){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};PERSIST.themes.push(found)}
-    found.name=themeName;found.type=storedType;found.path=storedPath;
-    if(meta.provenance)found.provenance=meta.provenance;
-    PERSIST.activeThemeId=found.id;
+    if(!found&&PERSIST.themes.length<200){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};PERSIST.themes.push(found)}
+    if(found){
+      found.name=themeName;found.type=storedType;found.path=storedPath;
+      if(meta.provenance)found.provenance=meta.provenance;
+      PERSIST.activeThemeId=found.id;
+    }else{PERSIST.activeThemeId=null}
   }else if(meta.themeId){PERSIST.activeThemeId=meta.themeId}
   persist();syncThemes();
   say(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage);

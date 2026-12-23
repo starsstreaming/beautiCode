@@ -37,6 +37,9 @@ test("CLI requires explicit media and write consent and copies only selected the
   assert.equal(invoke(...copy, "--confirm").skipped, 1);
   assert.equal(invoke("export", "--id", id, "--directory", archive, "--media").exported, 1);
   invoke("edit", "--id", id, "--name", "changed", "--confirm");
+  assert.throws(() => invoke("edit", "--id", "", "--name", "x", "--confirm"));
+  assert.throws(() => invoke("export", "--directory", path.dirname(root)));
+  assert.throws(() => invoke("import", "--directory", config, "--mode", "keep"));
   assert.throws(() => invoke("import", "--directory", config, "--confirm"));
   invoke("import", "--directory", config, "--mode", "replace", "--confirm");
   assert.equal((await store.listSavedThemes())[0].name, "one");

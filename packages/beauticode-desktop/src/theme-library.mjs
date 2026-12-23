@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { changeState, desktopState, inspectState } from "./theme-state.mjs";
-import { activeGenerationFence, isGenerationFenced } from "./theme-binding.mjs";
+import { activeGenerationFence, isGenerationFenced, themeIdKey } from "./theme-binding.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
@@ -86,8 +86,9 @@ export async function inspectLibrary(store, host) {
     if (await directory(savedDir)) {
       const ids = await fs.readdir(savedDir);
       if (ids.length > 512) throw new Error("主题数量超过读取限制。");
+      const bundledIds = new Set([BUNDLED_GALLERY_THEME_ID, ...(store.bundledThemes ?? []).map(spec => spec.id)].map(themeIdKey));
       for (const id of ids.sort()) {
-        if (id === BUNDLED_GALLERY_THEME_ID) continue;
+        if (bundledIds.has(themeIdKey(id))) continue;
         rows.push(await readTheme(path.join(savedDir, id), id));
       }
     }
@@ -116,6 +117,7 @@ export async function inspectLibrary(store, host) {
     }
     version.update(JSON.stringify([id, meta, manifest, missing]));
     const matches = current === id && active?.background?.type === bg.type &&
+      (active.background.source?.kind ?? "managed") === (bg.source?.kind ?? "managed") &&
       (bg.source?.kind !== "local" || active.background.source?.path === bg.source.path);
     themes.push({ id, name: meta.name, type: bg.type, builtin: !!builtin, current: matches,
       favorite: meta.favorite === true, tags: Array.isArray(meta.tags) ? meta.tags.filter(tag => typeof tag === "string") : [],
@@ -134,7 +136,7 @@ function edit(meta, patch) {
   }
   if ("name" in patch) {
     if (typeof patch.name !== "string" || !patch.name.trim() || patch.name.trim().length > 80 ||
-        /[<>:"/\\|?*\x00-\x1f]/.test(patch.name)) throw new Error("名称须为 1–80 个字符且不含路径符号。");
+        /[<>:"/\\|?*\x00-\x1f\x7f]/.test(patch.name)) throw new Error("名称须为 1–80 个字符且不含路径符号。");
     meta.name = patch.name.trim();
   }
   if ("favorite" in patch) {
@@ -159,8 +161,11 @@ function select(rows, ids) {
 
 function validateEditSelection(patch, count) {
   if (count > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
-  if (patch && Object.hasOwn(patch, "names") && (!Array.isArray(patch.names) || patch.names.length !== count)) {
-    throw new Error("名称列表不完整。");
+  if (patch && Object.hasOwn(patch, "names")) {
+    if (Object.keys(patch).length !== 1) throw new Error("批量重命名不可同时修改其他属性。");
+    if (!Array.isArray(patch.names) || patch.names.length !== count) {
+      throw new Error("名称列表不完整。");
+    }
   }
 }
 
