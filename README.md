@@ -145,6 +145,8 @@ beautiCode 只读取你主动选择的本地图片和视频。项目不提供番
 
 ## 致谢
 
+特别感谢 **OpenAI** 送给我 6 个月的 **ChatGPT Pro** 会员，支持我继续从事开源工作。
+
 beautiCode 的部分媒体处理思路与实现经验参考并改编自：
 
 * Codex Dream Skin
@@ -164,3 +166,27 @@ beautiCode 是非官方项目，与 DeepSeek、OpenAI、Codex、字节跳动、�
 ## License
 
 MIT
+
+---
+
+## 贡献者
+
+感谢每一位为 beautiCode 做出贡献的朋友！[在 GitHub 上查看贡献记录](https://github.com/starsstreaming/beautiCode/graphs/contributors)
+
+<table>
+  <tr>
+    <td align="center" width="180"><a href="https://github.com/starsstreaming"><img src="https://avatars.githubusercontent.com/u/232207448?s=144" width="72" height="72" alt=""><br><sub>@starsstreaming</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/cangen185-sudo"><img src="https://avatars.githubusercontent.com/u/234582933?s=144" width="72" height="72" alt=""><br><sub>@cangen185-sudo</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/zforcc"><img src="https://avatars.githubusercontent.com/u/116991753?s=144" width="72" height="72" alt=""><br><sub>@zforcc</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="180"><a href="https://github.com/JackeryTU"><img src="https://avatars.githubusercontent.com/u/243411584?s=144" width="72" height="72" alt=""><br><sub>@JackeryTU</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/lzb354411"><img src="https://avatars.githubusercontent.com/u/114680935?s=144" width="72" height="72" alt=""><br><sub>@lzb354411</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/Knight-of-North"><img src="https://avatars.githubusercontent.com/u/271953697?s=144" width="72" height="72" alt=""><br><sub>@Knight-of-North</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="180"><a href="https://github.com/Siyuan-Zhao770707"><img src="https://avatars.githubusercontent.com/u/223518102?s=144" width="72" height="72" alt=""><br><sub>@Siyuan-Zhao770707</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/Ariestar"><img src="https://avatars.githubusercontent.com/u/47706741?s=144" width="72" height="72" alt=""><br><sub>@Ariestar</sub></a></td>
+    <td align="center" width="180"><a href="https://github.com/anupamme"><img src="https://avatars.githubusercontent.com/u/667857?s=144" width="72" height="72" alt=""><br><sub>@anupamme</sub></a></td>
+  </tr>
+</table>
