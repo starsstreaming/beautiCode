@@ -837,7 +837,7 @@ async function handleBatchSubmit(event) {
     if (!await confirmAction('批量重命名', `为 ${ids.length} 个主题按选择顺序编号。`,
       '将保留一份操作前的备份。', '继续')) return;
     const names = ids.map((_, i) => prefix + ' ' + String(i + 1).padStart(2, '0'));
-    await changeLibrary('edit', ids, { names }, { success: '批量重命名已完成' });
+    if (!await changeLibrary('edit', ids, { names }, { success: '批量重命名已完成' })) return;
   } else if (state.batchMode === 'tag') {
     const tags = parseTags(elements.batchTags.value);
     const ok = await confirmAction(
@@ -847,7 +847,7 @@ async function handleBatchSubmit(event) {
       '继续',
     );
     if (!ok) return;
-    await changeLibrary('edit', ids, { tags }, { success: '批量标签已更新' });
+    if (!await changeLibrary('edit', ids, { tags }, { success: '批量标签已更新' })) return;
   }
   closeBatchPanel();
 }
