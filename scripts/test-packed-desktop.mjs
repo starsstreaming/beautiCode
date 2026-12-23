@@ -7,6 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { verifyArtifactManifest } from "./artifact-manifest.mjs";
 import { stageDesktopAggregate } from "./pack-desktop-aggregate.mjs";
+import { readPackResult } from "./npm-pack-result.mjs";
 
 test("native npm archive installs offline and runs without workspace modules", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc offline-"));
@@ -20,7 +21,7 @@ test("native npm archive installs offline and runs without workspace modules", a
     "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], {
     cwd: root, encoding: "utf8", windowsHide: true, timeout: 90_000,
   });
-  const [artifact] = JSON.parse(runNpm(["pack", stage, "--json"]));
+  const artifact = readPackResult(runNpm(["pack", stage, "--json"]), name);
   const prefix = path.join(root, "isolated");
   runNpm(["install", "--prefix", prefix, path.join(root, artifact.filename)]);
   const installed = path.join(prefix, "node_modules", name);
@@ -52,7 +53,10 @@ test("native npm archive installs offline and runs without workspace modules", a
     const empty = path.join(root, "empty-store");
     assert.deepEqual(JSON.parse(cli("themes", "list", "--root", empty).text).themes, []);
     await assert.rejects(fs.stat(empty), { code: "ENOENT" });
-    for (const asset of ["index.html", "manager.css", "manager.js", "doctor.html", "doctor.css", "doctor.js"]) {
+    for (const asset of [
+      "index.html", "manager.css", "manager.js", "manager-detail.js", "manager-format.js",
+      "manager-list.js", "manager-preview.js", "doctor.html", "doctor.css", "doctor.js", "relink.js",
+    ]) {
       await fs.access(path.join(installed, "src", "manager", asset));
     }
     for (const module of ["theme-cli", "theme-server", "theme-archive", "theme-config", "theme-recovery"]) {
