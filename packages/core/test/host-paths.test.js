@@ -103,7 +103,21 @@ test("only a complete legacy tree can outlive an orphan commit marker", async t 
   await fs.writeFile(journal, "{}");
   await assert.rejects(migrate, /Recover the legacy library/);
   await fs.unlink(journal);
+  const read = fs.readFile;
+  const denied = t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === active) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return read(file, ...args);
+  });
+  await assert.rejects(migrate, { code: "EACCES" });
+  denied.mock.restore();
   await fs.writeFile(active, JSON.stringify({ ...original, background: { type: "image", image: "missing.png" } }));
+  const stat = fs.lstat;
+  const ioFailure = t.mock.method(fs, "lstat", async (file, ...args) => {
+    if (file === path.join(root, "active", "missing.png")) throw Object.assign(new Error("disk"), { code: "EIO" });
+    return stat(file, ...args);
+  });
+  await assert.rejects(migrate, { code: "EIO" });
+  ioFailure.mock.restore();
   await assert.rejects(migrate, /Recover the legacy library/);
   await fs.writeFile(active, JSON.stringify(original));
   assert.equal(await migrate(), true);
