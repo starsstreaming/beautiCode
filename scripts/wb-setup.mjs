@@ -25,7 +25,7 @@
  */
 
 import { spawn, spawnSync, execSync } from 'node:child_process';
-import { inspectWindowsProcess, isManagedWorkBuddyRunner, readGuardianProcess } from './guardian-process.mjs';
+import { inspectWindowsProcess, isManagedWorkBuddyRunner, readGuardianProcess, readLinuxProcess } from './guardian-process.mjs';
 import fs from 'node:fs';
 import { workbuddyWindowsPaths, workbuddyWindowsWiring } from './workbuddy-windows-wiring.mjs';
 import { commitWorkbuddyInstall } from './workbuddy-install-transaction.mjs';
@@ -368,7 +368,7 @@ function parseOwnerRecord(text) {
   }
 }
 
-function isCrossDirectoryWindowsRecord(record, { runnerPath, stableHostRoot, pidFile }) {
+function isWindowsRunnerRecord(record, pidFile) {
   if (!record || typeof record.runner !== 'string' || typeof record.pidFile !== 'string') return false;
   const pid = Number(record.pid);
   if (!Number.isInteger(pid) || pid <= 0 || pid > WIN32_PID_MAX) return false;
@@ -377,9 +377,14 @@ function isCrossDirectoryWindowsRecord(record, { runnerPath, stableHostRoot, pid
   if (!/^[a-zA-Z]:[\\/]/.test(record.runner) || record.runner.split(/[\\/]/).includes('..')) return false;
   const recRunner = norm(record.runner);
   if (!recRunner.endsWith('\\scripts\\wb-cdp-runner.mjs')) return false;
-  const curRunner = norm(runnerPath);
-  const stablePrefix = `${norm(stableHostRoot).replace(/\\+$/, '')}\\`;
-  return recRunner !== curRunner && !recRunner.startsWith(stablePrefix);
+  return true;
+}
+
+function requireProcessIdentity(proc, pid) {
+  if (proc?.pid !== pid || !proc.image?.trim() || !proc.commandLine?.trim() ||
+      !Number.isFinite(proc.createdAtMs) || proc.createdAtMs <= 0) {
+    throw new Error('无法核实 WorkBuddy 守护进程，已保留记录。');
+  }
 }
 
 function managedWindowsRunnerProcess(deps = {}) {
@@ -419,7 +424,7 @@ export function stopManagedDaemon(deps = {}) {
     const inspectPid = deps.inspectWindowsProcess ?? ((pid) => inspectWindowsProcess(pid, { spawnSync: spawnSyncFn }));
     const beforePid = readPidRecordText(pidFile, fsApi);
     const owner = parseOwnerRecord(beforePid);
-    const crossDirOwner = isCrossDirectoryWindowsRecord(owner, { runnerPath, stableHostRoot, pidFile }) ? owner : null;
+    const recorded = isWindowsRunnerRecord(owner, pidFile) ? owner : null;
     const crossDirContext = {
       platform: 'win32',
       stableHostRoot,
@@ -427,14 +432,20 @@ export function stopManagedDaemon(deps = {}) {
       pidFile,
       allowCrossDirectoryRunner: true,
     };
-    const findCrossDirPid = () => {
-      if (!crossDirOwner) return [];
-      const inspected = inspectPid(Number(crossDirOwner.pid));
-      if (!inspected?.found || !inspected.process) return [];
-      return isManagedWorkBuddyRunner(crossDirOwner, inspected.process, crossDirContext)
-        ? [Number(crossDirOwner.pid)] : [];
+    const queryAllManaged = () => {
+      const pids = new Set(queryPids());
+      if (!recorded) return [...pids];
+      const pid = Number(recorded.pid);
+      const inspected = inspectPid(pid);
+      if (inspected?.found === false && inspected.process === null) {
+        pids.delete(pid);
+        return [...pids];
+      }
+      requireProcessIdentity(inspected?.process, pid);
+      if (isManagedWorkBuddyRunner(recorded, inspected.process, crossDirContext)) pids.add(pid);
+      else pids.delete(pid);
+      return [...pids];
     };
-    const queryAllManaged = () => [...new Set([...queryPids(), ...findCrossDirPid()])];
     const managed = queryAllManaged();
     let remaining = new Set(managed);
     for (const pid of managed) {
@@ -466,7 +477,7 @@ export function stopManagedDaemon(deps = {}) {
   if (platform === 'linux') {
     const beforePid = readPidRecordText(pidFile, fsApi);
     const owner = parseOwnerRecord(beforePid);
-    const readProcess = deps.readGuardianProcess ?? readGuardianProcess;
+    const readProcess = deps.readGuardianProcess ?? (pid => readLinuxProcess(pid, { strict: true }));
     const killFn = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
     const waitMs = deps.stopTimeoutMs ?? 5_000;
     const pollMs = deps.pollIntervalMs ?? 100;
@@ -480,6 +491,7 @@ export function stopManagedDaemon(deps = {}) {
     const readManaged = () => {
       if (!owner) return null;
       const proc = readProcess(Number(owner.pid));
+      if (proc !== null) requireProcessIdentity(proc, Number(owner.pid));
       return isManagedWorkBuddyRunner(owner, proc, linuxContext) ? proc : null;
     };
     const managed = readManaged();
@@ -534,6 +546,7 @@ export function startDaemon(runtime, deps = {}) {
   if (platform === 'linux' && runtime) {
     const launchFn = deps.startDetachedLauncher ?? startDetachedLauncher;
     const pid = launchFn(runtime.launcher, ['--watchdog'], { env: { ...(deps.env ?? process.env), [ENV_KEY]: deps.port ?? port } });
+    if (!Number.isInteger(pid) || pid < 1) throw new Error('WorkBuddy 守护启动器未能启动。');
     logFn(`  ✓ 守护启动器已调用（pid ${pid}，日志 ${path.join(beautiCodeLocalRoot(deps.env ?? process.env, home), 'logs', 'wb-runner.log')}）`);
     return;
   }
@@ -541,12 +554,20 @@ export function startDaemon(runtime, deps = {}) {
   fsApi.mkdirSync(path.dirname(logFile), { recursive: true });
   fsApi.mkdirSync(path.dirname(pidFile), { recursive: true });
   const out = fsApi.openSync(logFile, 'a');
-  const child = spawnFn(deps.node ?? NODE, [deps.runner ?? RUNNER, '--watchdog'], {
-    detached: true, stdio: ['ignore', out, out],
-    env: { ...(deps.env ?? process.env), [ENV_KEY]: deps.port ?? port },
-    windowsHide: true,
-  });
-  if (out !== null) fsApi.closeSync(out);
+  let child;
+  try {
+    child = spawnFn(deps.node ?? NODE, [deps.runner ?? RUNNER, '--watchdog'], {
+      detached: true, stdio: ['ignore', out, out],
+      env: { ...(deps.env ?? process.env), [ENV_KEY]: deps.port ?? port },
+      windowsHide: true,
+    });
+  } finally {
+    if (out !== null) fsApi.closeSync(out);
+  }
+  if (!Number.isInteger(child.pid) || child.pid < 1) {
+    child.once?.('error', () => {}); // spawn also reports failure on the next tick
+    throw new Error('WorkBuddy 守护启动器未能启动。');
+  }
   child.unref();
   if (platform !== 'win32') fsApi.writeFileSync(pidFile, String(child.pid));
   logFn(`  ✓ 守护启动器已调用（pid ${child.pid}，日志 ${logFile}）`);
@@ -571,7 +592,10 @@ export async function installWorkBuddy(options = {}) {
         activate: options.activate,
         // Stop the previous guardian inside the transaction so a failed or
         // unverified shutdown rolls back wiring, port config and runtime pointer.
-        afterActivate: () => stopFn(),
+        afterActivate: async () => {
+          await stopFn();
+          await startFn(runtime);
+        },
         discard: options.discard,
       });
     } catch (error) {
@@ -579,12 +603,11 @@ export async function installWorkBuddy(options = {}) {
       throw error;
     }
     if (platform === 'win32') broadcastFn();
-    startFn(runtime);
     return;
   }
   stopFn();
   if (options.installFallback) await options.installFallback();
-  startFn(null);
+  await startFn(null);
 }
 
 export function uninstallManagedWorkBuddy(deps = {}) {
@@ -704,6 +727,16 @@ async function runCli() {
       installFallback: () => { writeConfiguredPort(port); installMac(); },
     });
 
+    // A launcher PID alone does not prove that the watchdog registered.
+    if (stableRuntime) {
+      const deadline = Date.now() + 10_000;
+      while (!managedWindowsRunnerProcess()) {
+        if (Date.now() >= deadline) {
+          throw new Error('安装配置已写入，但无法确认新守护已启动。请检查 status 和守护日志。');
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
     const up = await cdpUp();
     if (up) {
       log('  ✓ WorkBuddy CDP 在线 —— 注入应已完成，侧栏找「自定义背景」');

@@ -71,7 +71,7 @@ export function readWindowsProcess(pid) {
 }
 
 /** Linux /proc read with the same shape as readWindowsProcess(). */
-export function readLinuxProcess(pid) {
+export function readLinuxProcess(pid, { strict = false } = {}) {
   if (!Number.isInteger(pid) || pid < 1) return null;
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -88,7 +88,12 @@ export function readLinuxProcess(pid) {
       // USER_HZ is 100 on every mainstream Linux architecture.
       createdAtMs: Number.isFinite(btime) ? Math.round(btime * 1000 + Number(fields[19]) * 10) : 0,
     };
-  } catch { return null; }
+  } catch (error) {
+    if (strict && error.code !== "ENOENT" && error.code !== "ESRCH") {
+      throw new Error("无法核实 WorkBuddy 守护进程，已保留记录。");
+    }
+    return null;
+  }
 }
 
 export function readGuardianProcess(pid) {

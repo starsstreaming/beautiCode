@@ -35,6 +35,7 @@ function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
   }
   const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
   const calls = [];
+  let listed = [];
   const spawnCalls = [];
   let unlinked = 0;
 
@@ -61,7 +62,9 @@ function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
 
   const spawnSync = (cmd, args, options) => {
     calls.push({ cmd, args, options });
-    return onSpawnSync(cmd, args, options, { files, fs });
+    const result = onSpawnSync(cmd, args, options, { files, fs });
+    if (cmd === 'powershell.exe') listed = String(result.stdout ?? '').trim().split(/\s+/).map(Number);
+    return result;
   };
 
   const spawn = (command, args, options) => {
@@ -81,6 +84,9 @@ function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
     env: {},
     fs,
     spawnSync,
+    inspectWindowsProcess: pid => listed.includes(pid)
+      ? { found: true, process: { pid, image: FAKE_NODE, commandLine: `node "${FAKE_RUNNER}" --watchdog`, createdAtMs: 1_700_000_000_000 } }
+      : { found: false, process: null },
     spawn,
     log: () => {},
   };
@@ -594,4 +600,41 @@ test('Linux stopManagedDaemon fails closed on timeout and stops verified cross-d
     pollIntervalMs: 1,
   });
   assert.equal(files2.has(linuxPidFile), false);
+});
+
+test('missing identity fields never authorize record cleanup or teardown', () => {
+  for (const platform of ['win32', 'linux']) {
+    const pidText = JSON.stringify({ ...JSON.parse(ownerRecord(8123)), runner: 'D:\\old\\scripts\\wb-cdp-runner.mjs' });
+    const h = createHarness({ pidText, onSpawnSync: () => ({ status: 0, stdout: '' }) });
+    for (const missing of ['image', 'commandLine', 'createdAtMs']) {
+      const proc = { pid: 8123, image: FAKE_NODE, commandLine: 'node old --watchdog', createdAtMs: 1700000000000 };
+      delete proc[missing];
+      assert.throws(() => uninstallManagedWorkBuddy({
+        ...h.deps, platform, readGuardianProcess: () => proc,
+        inspectWindowsProcess: () => ({ found: true, process: proc }),
+        kill: () => assert.fail('unexpected signal'), teardown: () => assert.fail('unexpected teardown'),
+      }), /无法核实/);
+      assert.equal(h.files.get(FAKE_PID_FILE), pidText);
+      assert.ok(!h.calls.some(call => call.cmd === 'taskkill'));
+    }
+  }
+});
+
+test('startup rejection restores installation files without claiming the stopped guardian resumed', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-failed-launch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = { launcher: path.join(root, 'launcher'), pointerPath: path.join(root, 'current'), version: 'next' };
+  const portFile = path.join(root, 'port');
+  const events = [];
+  await assert.rejects(installWorkBuddy({
+    platform: 'linux', runtime, portFile, portText: '9335', expectedLauncher: 'new',
+    install: () => ({ rollback: () => events.push('rollback') }),
+    activate: () => fs.writeFileSync(runtime.launcher, 'new'),
+    stopManagedDaemon: () => events.push('stopped'),
+    startDaemon: () => { throw new Error('launch failed'); },
+    discard: () => events.push('discard'),
+  }), /launch failed/);
+  assert.deepEqual(events, ['stopped', 'rollback', 'discard']);
+  assert.equal(fs.existsSync(portFile), false);
+  assert.equal(fs.existsSync(runtime.launcher), false);
 });
