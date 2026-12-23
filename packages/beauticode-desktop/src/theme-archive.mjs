@@ -407,7 +407,25 @@ export async function importThemes(store, { directory, ids, mode = "keep", confi
       return { version: 1, preview: !confirm, mode, imported: 0, planned: 0, skipped: 0, items: [] };
     }
     if (!confirm) {
-      return await planImport(store, store.paths.savedDir, themes, mode);
+      const pendingPath = store.paths.root ? path.join(store.paths.root, ".library-pending") : null;
+      const lstatOpt = (target, opts) => fs.lstat(target, opts).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (pendingPath && await lstatOpt(pendingPath)) check(false);
+      const savedBefore = await lstatOpt(store.paths.savedDir, { bigint: true });
+      if (savedBefore) check(savedBefore.isDirectory() && !savedBefore.isSymbolicLink());
+      const plan = await planImport(store, store.paths.savedDir, themes, mode);
+      const savedAfter = await lstatOpt(store.paths.savedDir, { bigint: true });
+      if (savedBefore || savedAfter) {
+        check(
+          Boolean(savedBefore && savedAfter) &&
+          savedAfter.isDirectory() && !savedAfter.isSymbolicLink() &&
+          savedBefore.dev === savedAfter.dev && savedBefore.ino === savedAfter.ino,
+        );
+      }
+      if (pendingPath && await lstatOpt(pendingPath)) check(false);
+      return plan;
     }
     return await store.withExclusiveMutation(async () => {
       await store.init();

@@ -1226,7 +1226,8 @@ async function attachBlobVideoToSession(
           .evaluate(
             `(async () => {
           const v = document.querySelector("#beauticode-bg-stage video:last-of-type");
-          if (!v) return false;
+          const api = window.__BEAUTICODE_BG__;
+          if (!v || !api?.canResumeVideo?.(v)) return false;
           try {
             v.muted = true;
             v.defaultMuted = true;
@@ -1234,7 +1235,6 @@ async function attachBlobVideoToSession(
             if (p && typeof p.then === "function") await p.catch(() => {});
           } catch (_) {}
           try {
-            const api = window.__BEAUTICODE_BG__;
             if (api && typeof api.applyMutePreference === "function") {
               api.applyMutePreference();
             }

@@ -5,6 +5,7 @@ import {
   assertSafeBasename, BUNDLED_GALLERY_THEME_ID, isManifest,
   MANIFEST_NAME, mutateLibrary, SAVED_META_NAME,
 } from "./theme-core.mjs";
+import { activeGenerationFence } from "./theme-binding.mjs";
 
 const idPattern = /^library-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_META_BYTES = 256 * 1024;
@@ -37,23 +38,32 @@ function sameDirectory(a, b) {
   return BigInt(a.dev) === BigInt(b.dev) && BigInt(a.ino) === BigInt(b.ino);
 }
 
+function safeSize(size) {
+  if (typeof size === "bigint") {
+    if (size < 0n || size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("无效的快照文件。");
+    return Number(size);
+  }
+  if (!Number.isSafeInteger(size) || size < 0) throw new Error("无效的快照文件。");
+  return size;
+}
+
 async function regularFile(target) {
-  const info = await fs.lstat(target);
+  const info = await fs.lstat(target, { bigint: true });
   if (!info.isFile() || info.isSymbolicLink()) throw new Error("无效的快照文件。");
-  return info;
+  return { info, size: safeSize(info.size) };
 }
 
 async function openVerified(file, { expectedSize, maxSize } = {}) {
-  const info = await regularFile(file);
-  if (maxSize !== undefined && info.size > maxSize) throw new Error("快照配置过大。");
-  if (expectedSize !== undefined && info.size !== expectedSize) throw new Error("快照已变化。");
+  const { info, size } = await regularFile(file);
+  if (maxSize !== undefined && size > maxSize) throw new Error("快照配置过大。");
+  if (expectedSize !== undefined && size !== expectedSize) throw new Error("快照已变化。");
   const handle = await fs.open(file, "r");
   try {
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== info.size) {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || !sameDirectory(opened, info) || safeSize(opened.size) !== size) {
       throw new Error("快照已变化。");
     }
-    return { handle, info };
+    return { handle, info, size };
   } catch (error) {
     await handle.close();
     throw error;
@@ -61,9 +71,9 @@ async function openVerified(file, { expectedSize, maxSize } = {}) {
 }
 
 async function readJsonObject(file) {
-  const { handle, info } = await openVerified(file, { maxSize: MAX_META_BYTES });
+  const { handle, size } = await openVerified(file, { maxSize: MAX_META_BYTES });
   try {
-    const bytes = Buffer.alloc(info.size);
+    const bytes = Buffer.alloc(size);
     for (let offset = 0; offset < bytes.length;) {
       const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
       if (!bytesRead) throw new Error("快照已变化。");
@@ -76,17 +86,24 @@ async function readJsonObject(file) {
       throw new Error("快照配置无效。");
     }
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("快照配置无效。");
-    return { value, info, hash: createHash("sha256").update(bytes).digest("hex") };
+    return { value, size, hash: createHash("sha256").update(bytes).digest("hex") };
   } finally {
     await handle.close();
   }
 }
 
-async function hash(file) {
-  const { handle } = await openVerified(file);
+async function hash(file, expectedSize) {
+  const { handle, size } = await openVerified(file, expectedSize !== undefined ? { expectedSize } : {});
+  const limit = expectedSize ?? size;
   const data = createHash("sha256");
+  let read = 0;
   try {
-    for await (const bytes of handle.createReadStream({ autoClose: false })) data.update(bytes);
+    for await (const bytes of handle.createReadStream({ autoClose: false })) {
+      read += bytes.length;
+      if (read > limit) throw new Error("快照已变化。");
+      data.update(bytes);
+    }
+    if (read !== limit) throw new Error("快照已变化。");
     return data.digest("hex");
   } finally {
     await handle.close();
@@ -101,6 +118,7 @@ async function copyVerified(src, target, expected) {
     const writer = await fs.open(target, "wx");
     try {
       for await (const chunk of reader.createReadStream({ autoClose: false })) {
+        if (written + chunk.length > expected.size) throw new Error("快照已变化。");
         digest.update(chunk);
         for (let offset = 0; offset < chunk.length;) {
           const { bytesWritten } = await writer.write(chunk, offset, chunk.length - offset, written);
@@ -116,9 +134,47 @@ async function copyVerified(src, target, expected) {
     await reader.close();
   }
   const actual = digest.digest("hex");
-  if (written !== expected.size || (expected.hash && actual !== expected.hash) || await hash(target) !== actual) {
+  if (written !== expected.size || (expected.hash && actual !== expected.hash) || await hash(target, expected.size) !== actual) {
     throw new Error("恢复校验失败。");
   }
+}
+
+async function matchesActiveMedia(activeDir, activeBg, restoredDir, restoredBg) {
+  if (!activeBg || !restoredBg || activeBg.type !== restoredBg.type) return false;
+  const activeKind = activeBg.source?.kind ?? "managed";
+  const restoredKind = restoredBg.source?.kind ?? "managed";
+  if (activeKind !== restoredKind) return false;
+  if (activeKind === "local") {
+    if (activeBg.source?.path !== restoredBg.source?.path) return false;
+    if (activeBg.type !== "video") return true;
+    // Compare managed poster inside activeDir and restoredDir; never read external local files.
+    if (!activeBg.image || !restoredBg.image) return false;
+    assertSafeBasename(activeBg.image, "media");
+    assertSafeBasename(restoredBg.image, "media");
+    try {
+      return (await hash(path.join(activeDir, activeBg.image))) ===
+        (await hash(path.join(restoredDir, restoredBg.image)));
+    } catch {
+      return false;
+    }
+  }
+  const activePrimary = activeBg.source?.kind === "managed" ? activeBg.source.file : activeBg[activeBg.type];
+  const restoredPrimary = restoredBg.source?.kind === "managed" ? restoredBg.source.file : restoredBg[restoredBg.type];
+  const pairs = [[activePrimary, restoredPrimary]];
+  if (activeBg.type === "video") pairs.push([activeBg.image, restoredBg.image]);
+  for (const [aName, rName] of pairs) {
+    if (!aName || !rName) return false;
+    assertSafeBasename(aName, "media");
+    assertSafeBasename(rName, "media");
+    try {
+      if ((await hash(path.join(activeDir, aName))) !== (await hash(path.join(restoredDir, rName)))) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function inspectSaved(saved, store) {
@@ -141,8 +197,8 @@ async function inspectSaved(saved, store) {
       const file = path.join(dir, name);
       if (isMeta(name)) await readJsonObject(file);
       else {
-        const info = await regularFile(file);
-        bytes += info.size;
+        const { size } = await regularFile(file);
+        bytes += size;
         if (bytes > store.maxSavedBytes) throw new Error("已保存主题容量超出上限。");
       }
     }
@@ -165,11 +221,11 @@ async function inspectSnapshotTheme(dir) {
       const parsed = await readJsonObject(file);
       if (name === SAVED_META_NAME) meta = parsed.value;
       else manifest = parsed.value;
-      files.push({ name, size: parsed.info.size, hash: parsed.hash });
+      files.push({ name, size: parsed.size, hash: parsed.hash });
     } else {
-      const info = await regularFile(file);
-      mediaBytes += info.size;
-      files.push({ name, size: info.size });
+      const { size } = await regularFile(file);
+      mediaBytes += size;
+      files.push({ name, size });
     }
   }
   if (typeof meta?.name !== "string" || !meta.name.trim() || !isManifest(manifest) || !manifest.background) {
@@ -180,9 +236,11 @@ async function inspectSnapshotTheme(dir) {
   for (const ref of [bg.image, bg.video, bg.source?.kind === "managed" ? bg.source.file : null]) {
     if (ref == null) continue;
     assertSafeBasename(ref, "media");
-    if (!names.includes(ref)) throw new Error("快照不完整。");
+    const found = files.find(entry => entry.name === ref);
+    if (!found) throw new Error("快照不完整。");
+    if (found.size <= 0) throw new Error("无效的快照文件。");
   }
-  return { files, mediaBytes };
+  return { files, mediaBytes, meta, manifest };
 }
 
 // This is an undo operation for a local deletion. It never imports external
@@ -200,8 +258,10 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
     const list = (await fs.readdir(root)).filter(name => idPattern.test(name));
     const backups = [];
     for (const name of list) {
-      const info = await fs.lstat(path.join(root, name));
-      if (info.isDirectory() && !info.isSymbolicLink()) backups.push({ snapshot: name, created: info.ctime.toISOString() });
+      const info = await lstatOrNull(path.join(root, name));
+      if (info && info.isDirectory() && !info.isSymbolicLink()) {
+        backups.push({ snapshot: name, created: info.ctime.toISOString() });
+      }
     }
     return backups.sort((a, b) => b.created.localeCompare(a.created));
   }
@@ -247,7 +307,7 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
       const entry = await inspectSnapshotTheme(dir);
       bytes += entry.mediaBytes;
       if (bytes > store.maxSavedBytes) throw new Error("已保存主题容量超出上限。");
-      restores.push({ id, dir, files: entry.files });
+      restores.push({ id, dir, files: entry.files, meta: entry.meta, manifest: entry.manifest });
     }
     return { items, restores, savedInfo };
   }
@@ -267,6 +327,7 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
     await store.init();
     const { items, restores } = await plan();
     if (!restores.length) return { preview: false, items };
+    const active = await store.readActiveManifest();
     await mutateLibrary(store, async staged => {
       if (path.resolve(staged) === path.resolve(store.paths.savedDir)) throw new Error("无效的暂存目录。");
       for (const entry of restores) {
@@ -274,6 +335,14 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
         await fs.mkdir(dest);
         for (const file of entry.files) {
           await copyVerified(path.join(entry.dir, file.name), path.join(dest, file.name), file);
+        }
+        const fence = activeGenerationFence(active, entry.id, entry.meta);
+        if (fence != null && !(await matchesActiveMedia(store.paths.activeDir, active.background, dest, entry.manifest.background))) {
+          const nextMeta = { ...entry.meta, minActiveGeneration: fence };
+          delete nextMeta.savedGeneration;
+          delete nextMeta.activeUpdatedAt;
+          const bytes = JSON.stringify(nextMeta, null, 2) + "\n";
+          await fs.writeFile(path.join(dest, SAVED_META_NAME), bytes, { mode: 0o600 });
         }
       }
     });

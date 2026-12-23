@@ -4,9 +4,36 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  defaultDataRoot,
   hostDataRoot,
   migrateLegacyDataRoot,
 } from "../dist/paths.js";
+
+test(
+  "defaultDataRoot ignores empty and relative XDG_DATA_HOME on Linux",
+  { skip: process.platform !== "linux" },
+  async t => {
+    const original = process.env.XDG_DATA_HOME;
+    t.after(() => {
+      if (original === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = original;
+    });
+
+    const fallback = path.join(os.homedir(), ".local", "share", "beautiCode");
+
+    delete process.env.XDG_DATA_HOME;
+    assert.equal(defaultDataRoot(), fallback);
+
+    process.env.XDG_DATA_HOME = "";
+    assert.equal(defaultDataRoot(), fallback);
+
+    process.env.XDG_DATA_HOME = "relative/xdg";
+    assert.equal(defaultDataRoot(), fallback);
+
+    process.env.XDG_DATA_HOME = "/tmp/beauticode-xdg-data";
+    assert.equal(defaultDataRoot(), path.join("/tmp/beauticode-xdg-data", "beautiCode"));
+  },
+);
 
 test("host data roots are namespaced and migrate legacy data by copy only", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-host-paths-"));
@@ -46,4 +73,40 @@ test("an already migrated host stays usable while a different legacy library nee
   await assert.rejects(migrateLegacyDataRoot(legacy, dsh), /Recover the legacy library/);
   await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
   assert.ok((await fs.stat(pending)).isDirectory());
+});
+
+test("legacy migration refuses to copy while an active commit journal marker is present", async t => {
+  for (const marker of [".beauticode-commit.json", ".beauticode-commit-in-progress"]) {
+    const legacy = await fs.mkdtemp(path.join(os.tmpdir(), "bc-host-commit-"));
+    t.after(() => fs.rm(legacy, { recursive: true, force: true }));
+    const dsh = hostDataRoot("dsh", legacy);
+    await fs.mkdir(path.join(legacy, "saved"));
+    await fs.writeFile(path.join(legacy, "saved", "theme.json"), "old");
+    await fs.writeFile(path.join(legacy, marker), "{}");
+    await assert.rejects(migrateLegacyDataRoot(legacy, dsh), /Recover the legacy library/);
+    await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
+  }
+});
+
+test("only a complete legacy tree can outlive an orphan commit marker", async t => {
+  const { BackgroundStore } = await import("../dist/background-store.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-orphan-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await new BackgroundStore({ root }).init();
+  const active = path.join(root, "active", "background.json");
+  const original = JSON.parse(await fs.readFile(active, "utf8"));
+  const marker = path.join(root, ".beauticode-commit-in-progress");
+  const journal = path.join(root, ".beauticode-commit.json");
+  const migrate = () => migrateLegacyDataRoot(root, hostDataRoot("codex", root));
+  await fs.writeFile(marker, "old");
+  await fs.utimes(marker, 1, 1);
+  await fs.writeFile(journal, "{}");
+  await assert.rejects(migrate, /Recover the legacy library/);
+  await fs.unlink(journal);
+  await fs.writeFile(active, JSON.stringify({ ...original, background: { type: "image", image: "missing.png" } }));
+  await assert.rejects(migrate, /Recover the legacy library/);
+  await fs.writeFile(active, JSON.stringify(original));
+  assert.equal(await migrate(), true);
+  assert.equal(await fs.readFile(marker, "utf8"), "old");
+  assert.equal(await migrate(), false);
 });

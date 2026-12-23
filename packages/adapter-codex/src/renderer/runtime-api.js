@@ -39,6 +39,9 @@
         attachVideoFile() {
             return video.attach();
         },
+        canResumeVideo(element) {
+            return videoEnabled && video.canResume(element);
+        },
         ensureImageInput() {
             if (videoEnabled)
                 return false;

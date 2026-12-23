@@ -215,4 +215,46 @@ test("Linux theme roots follow the Codex store and the DSH bridge separately", t
     const vars = host === "codex" ? { ...env, LOCALAPPDATA: path.join(home, "launcher") } : env;
     assert.equal(inspectDoctorFiles(host, { platform: "linux", home, env: vars }).theme, "empty");
   }
+  const fallbackDir = path.join(home, ".local", "share", "beautiCode", "hosts", "codex", "active");
+  fs.mkdirSync(fallbackDir, { recursive: true });
+  fs.writeFileSync(path.join(fallbackDir, "background.json"), JSON.stringify({ schema: "beauticode.background/v1", background: null }));
+  assert.equal(inspectDoctorFiles("codex", { platform: "linux", home, env: { XDG_DATA_HOME: "" } }).theme, "empty");
+  assert.equal(inspectDoctorFiles("codex", { platform: "linux", home, env: { XDG_DATA_HOME: "relative/path" } }).theme, "empty");
+});
+
+test("active video manifests verify managed poster presence, size and basename safety", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-video-active-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const options = { home, env: { LOCALAPPDATA: home, XDG_DATA_HOME: home }, platform: process.platform };
+  const dir = path.join(home, "beautiCode", "hosts", "codex", "active");
+  fs.mkdirSync(dir, { recursive: true });
+  const video = path.join(dir, "video.mp4");
+  const poster = path.join(dir, "poster.png");
+  fs.writeFileSync(video, "video-bytes");
+  const save = background => fs.writeFileSync(path.join(dir, "background.json"),
+    JSON.stringify({ schema: "beauticode.background/v1", background }));
+  const inspect = () => inspectDoctorFiles("codex", options).theme;
+
+  save({ type: "video", video: "video.mp4", image: "../outside.png" });
+  assert.equal(inspect(), "invalid");
+  save({ type: "video", video: "video.mp4", image: "poster.png" });
+  assert.equal(inspect(), "missing");
+  fs.writeFileSync(poster, "");
+  assert.equal(inspect(), "invalid-media");
+  fs.writeFileSync(poster, "poster-bytes");
+  assert.equal(inspect(), "present");
+
+  const localVideo = path.join(home, "local.mp4");
+  fs.writeFileSync(localVideo, "local-video");
+  fs.unlinkSync(poster);
+  save({ type: "video", image: "poster.png", source: { kind: "local", path: localVideo } });
+  assert.equal(inspect(), "missing");
+  fs.writeFileSync(poster, "poster-bytes");
+  assert.equal(inspect(), "present");
+});
+
+test("media metadata checks reject trailing-slash directories cleanly", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-dir-check-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.equal(inspectMedia(home + path.sep, process.platform), "invalid-media");
 });

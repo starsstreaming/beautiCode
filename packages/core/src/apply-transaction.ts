@@ -94,6 +94,8 @@ export interface ApplyTransactionHooks {
   beforeFinalize?: (manifest: BackgroundManifest) => Promise<void>;
   /** Best-effort cleanup for state created by beforeFinalize. */
   onRollback?: () => Promise<void>;
+  /** Optional verified saved-theme selection to pin in the rollback snapshot. */
+  snapshotThemeId?: string | null | undefined;
 }
 
 /**
@@ -191,7 +193,7 @@ export class ApplyTransaction {
     let finalizeStarted = false;
     try {
       await measure("initialize", () => this.store.init());
-      snapshot = await measure("snapshot", () => this.store.snapshot());
+      snapshot = await measure("snapshot", () => this.store.snapshot(hooks.snapshotThemeId));
 
       const manifest = await measure("commitImport", () => this.store.commitImport(input));
       const sourceMode: AppliedSourceMode = !manifest.background

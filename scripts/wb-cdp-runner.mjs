@@ -34,6 +34,7 @@ import os from 'node:os';
 import { shouldApplyDefaultWallpaper } from './wb-startup-media.mjs';
 import { createWorkBuddyLogger } from './wb-runner-log.mjs';
 import { compareThemeNameStages } from './wb-theme-name-diagnostic.mjs';
+import { readGuardianProcess } from './guardian-process.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -754,6 +755,24 @@ async function cleanupAll(c) {
 }
 
 // ── 守护轮询：entry 丢失 / 主题切换 → 重新应用 ────────────────────────
+function writePersistState(file, raw) {
+  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 256 * 1024) throw new Error('背景状态缺失或过大。');
+  const value = JSON.parse(raw);
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
+    throw new Error('背景状态格式无效。');
+  }
+  const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+  const handle = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(handle, raw);
+      fs.fsyncSync(handle);
+    } finally { fs.closeSync(handle); }
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
 function startWatcher(c, state) {
   let inflight = false;
   const mediaProbe = core.buildMediaHealthProbe(A.BACKDROP_SELECTORS);
@@ -829,7 +848,7 @@ function startWatcher(c, state) {
       if (v.persist && v.persist !== state.lastPersist) {
         if (!blankLive) {
           fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-          fs.writeFileSync(STATE_FILE, v.persist);
+          writePersistState(STATE_FILE, v.persist);
           log.info('state-saved');
           if (pendingNameDiagnostic) {
             const pending = pendingNameDiagnostic;
@@ -1033,7 +1052,7 @@ async function runWatchdog() {
     startedAtMs: Date.now(), image: process.execPath,
     runner: fileURLToPath(import.meta.url), pidFile: RUNNER_PID_FILE,
   };
-  try { owner.createdAtMs = readWindowsProcess(process.pid)?.createdAtMs; } catch { /* non-Windows */ }
+  owner.createdAtMs = readGuardianProcess(process.pid)?.createdAtMs;
   fs.writeFileSync(RUNNER_PID_FILE, JSON.stringify(owner), 'utf8');
   const releasePid = () => {
     try {

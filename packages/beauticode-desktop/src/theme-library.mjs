@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { changeState, desktopState, inspectState, refreshAfterCommit } from "./theme-state.mjs";
-import { activeGenerationFence, isGenerationFenced } from "./theme-binding.mjs";
+import { activeGenerationFence, isGenerationFenced, themeIdKey } from "./theme-binding.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
@@ -95,8 +95,9 @@ export async function inspectLibrary(store, host) {
     if (await directory(savedDir)) {
       const ids = await fs.readdir(savedDir);
       if (ids.length > 512) throw new Error("主题数量超过读取限制。");
+      const bundledIds = new Set([BUNDLED_GALLERY_THEME_ID, ...(store.bundledThemes ?? []).map(spec => spec.id)].map(themeIdKey));
       for (const id of ids.sort()) {
-        if (id === BUNDLED_GALLERY_THEME_ID) continue;
+        if (bundledIds.has(themeIdKey(id))) continue;
         rows.push(await readTheme(path.join(savedDir, id), id));
       }
     }
@@ -123,6 +124,7 @@ export async function inspectLibrary(store, host) {
     const bytes = (builtin || local ? 0 : media?.size ?? 0) + (poster?.size ?? 0);
     version.update(JSON.stringify([id, meta, manifest, media?.identity, poster?.identity]));
     const matches = current === id && active?.background?.type === bg.type &&
+      (active.background.source?.kind ?? "managed") === (bg.source?.kind ?? "managed") &&
       (bg.source?.kind !== "local" || active.background.source?.path === bg.source.path);
     themes.push({ id, name: meta.name, type: bg.type, builtin: !!builtin, current: matches,
       favorite: meta.favorite === true, tags: Array.isArray(meta.tags) ? meta.tags.filter(tag => typeof tag === "string") : [],
@@ -141,7 +143,7 @@ function edit(meta, patch) {
   }
   if ("name" in patch) {
     if (typeof patch.name !== "string" || !patch.name.trim() || patch.name.trim().length > 80 ||
-        /[<>:"/\\|?*\x00-\x1f]/.test(patch.name)) throw new Error("名称须为 1–80 个字符且不含路径符号。");
+        /[<>:"/\\|?*\x00-\x1f\x7f]/.test(patch.name)) throw new Error("名称须为 1–80 个字符且不含路径符号。");
     meta.name = patch.name.trim();
   }
   if ("favorite" in patch) {
@@ -166,8 +168,11 @@ function select(rows, ids) {
 
 function validateEditSelection(patch, count) {
   if (count > 1 && patch?.name != null) throw new Error("请单独重命名主题。");
-  if (patch && Object.hasOwn(patch, "names") && (!Array.isArray(patch.names) || patch.names.length !== count)) {
-    throw new Error("名称列表不完整。");
+  if (patch && Object.hasOwn(patch, "names")) {
+    if (Object.keys(patch).length !== 1) throw new Error("批量重命名不可同时修改其他属性。");
+    if (!Array.isArray(patch.names) || patch.names.length !== count) {
+      throw new Error("名称列表不完整。");
+    }
   }
 }
 
@@ -264,7 +269,7 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
       const active = await store.readActiveManifest();
       for (const item of changes) {
         const dir = path.join(staged, item.id);
-        const { manifest, file } = await readTheme(dir, item.id);
+        const { manifest, meta, file } = await readTheme(dir, item.id);
         const bg = manifest.background;
         if (bg.source?.kind !== "local" || file !== item.old || await inspectMedia(bg.type, file)) {
           throw new Error("原媒体已变化，请重新预览。");
@@ -273,7 +278,6 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
         if ((await checkMedia(bg.type, item.target, "full")).identity !== item.identity) throw new Error("媒体在操作期间发生了变化。");
         bg.source.path = item.target;
         await writeJson(path.join(dir, "background.json"), manifest);
-        const meta = rows.find(row => row.id === item.id)?.meta;
         const fence = activeGenerationFence(active, item.id, meta);
         if (fence != null) {
           const nextMeta = { ...meta, minActiveGeneration: fence };

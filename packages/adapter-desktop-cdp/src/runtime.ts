@@ -225,7 +225,7 @@ var pendingBackgroundSwitches=[];
 window.__bcDesktopTakeBackgroundSwitches=function(){return pendingBackgroundSwitches.splice(0)};
 var mediaGeneration=0, pendingMedia=new Set(), disposed=false;
 // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
+function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause, onPolicyPause) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
   let retry, attempts = 0, resuming = false;
@@ -234,11 +234,13 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
   let policyPauses = 0, cancelled = false;
   function onPause() {
     if (policyPauses > 0) { policyPauses--; return; }
+    if (away || document.hidden || document.visibilityState === "hidden") return;
     cancelled = true;
     pausedHere = false;
     attempts = 0;
     if (retry) clearTimeout(retry);
     retry = null;
+    onUserPause?.();
   }
   function interrupted() {
     resuming = false;
@@ -256,9 +258,10 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
       if (!video.paused && !video.ended) {
         pausedHere = true;
         policyPauses++;
+        onPolicyPause?.();
         video.pause();
       }
-    } else if ((pausedHere || pendingStart?.()) && !resuming) {
+    } else if ((pausedHere || (!cancelled && pendingStart?.())) && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
         cancelled = false;
@@ -273,13 +276,17 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
       }
     }
   }
+  function onPlay() {
+    cancelled = false;
+    sync();
+  }
   const hide = () => { away = true; sync(); };
   const show = () => { away = false; sync(); };
   const view = document.defaultView;
   view?.addEventListener("pagehide", hide);
   view?.addEventListener("pageshow", show);
   document.addEventListener?.("visibilitychange", sync);
-  video.addEventListener("play", sync);
+  video.addEventListener("play", onPlay);
   video.addEventListener("pause", onPause);
   sync();
   try {
@@ -298,7 +305,7 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
     view?.removeEventListener("pagehide", hide);
     view?.removeEventListener("pageshow", show);
     document.removeEventListener?.("visibilitychange", sync);
-    video.removeEventListener("play", sync);
+    video.removeEventListener("play", onPlay);
     video.removeEventListener("pause", onPause);
     battery?.removeEventListener?.("chargingchange", sync);
     battery?.removeEventListener?.("levelchange", sync);
@@ -503,16 +510,26 @@ async function applyFile(file,meta){
   var storedType=settingsMode&&kind==='image'&&meta.themeType==='scene'?'scene':kind;
   var storedPath=meta.themePath||meta.path;
   var previousPath=old.length?PERSIST.wallpaper:null;
-  PERSIST.wallpaper=storedPath;PERSIST.cleared=false;
+  var next=Object.assign({},PERSIST,{schema:CFG.schema,wallpaper:storedPath,cleared:false,themes:PERSIST.themes.slice()});
+  var warning='';
   if(meta.save){
-    var found=PERSIST.themes.find(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
-    if(!found){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};PERSIST.themes.push(found)}
-    found.name=themeName;found.type=storedType;found.path=storedPath;
-    if(meta.provenance)found.provenance=meta.provenance;
-    PERSIST.activeThemeId=found.id;
-  }else if(meta.themeId){PERSIST.activeThemeId=meta.themeId}
-  persist();syncThemes();
-  say(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage);
+    var index=next.themes.findIndex(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
+    var found=index<0?null:(next.themes[index]=Object.assign({},next.themes[index]));
+    if(!found&&PERSIST.themes.length<200){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};next.themes.push(found)}
+    if(found){
+      found.name=themeName;found.type=storedType;found.path=storedPath;
+      if(meta.provenance)found.provenance=meta.provenance;
+      next.activeThemeId=found.id;
+    }else{next.activeThemeId=null;warning='已应用背景，主题已达 200 条，未加入列表。'}
+  }else if(meta.themeId){next.activeThemeId=meta.themeId}
+  var fits=function(){return new TextEncoder().encode(JSON.stringify(next)).length<=256*1024};
+  if(!fits()){
+    next.themes=PERSIST.themes;next.activeThemeId=null;
+    warning='已应用背景，配置容量不足，主题信息未保存。';
+  }
+  if(fits()){Object.assign(PERSIST,next);persist();syncThemes()}
+  else warning='配置容量不足，本次背景仅在当前窗口生效。';
+  say(warning||(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage));
   var userSelected=meta.mode==='import'||meta.mode==='gallery'||meta.mode==='theme'||meta.mode==='library';
   // Three pending switches suffice to exhaust the shared, one-time invitation.
   if(userSelected&&previousPath&&storedPath&&previousPath!==storedPath&&pendingBackgroundSwitches.length<3){

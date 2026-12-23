@@ -282,6 +282,10 @@ pop.appendChild(menuItem(ICONS.media, '导入背景', pill('选择文件', 'medi
 var themesBtn = pill('选择', 'themes');
 themesBtn.setAttribute('data-id', 'themesBtn');
 pop.appendChild(menuItem(ICONS.media, '已保存主题', themesBtn, true));
+var capacityWarning = document.createElement('div');
+capacityWarning.setAttribute('role', 'alert');
+capacityWarning.hidden = true;
+pop.appendChild(capacityWarning);
 pop.appendChild(menuItem(ICONS.store, '皮肤中心', pill('打开', 'store'), true));
 pop.appendChild(menuItem(ICONS.clear, '清除背景', pill('清除', 'clear'), true));
 
@@ -554,7 +558,7 @@ function media(tag) {
 }
 var mediaGeneration = 0, pendingMedia = new Set();
 // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
+function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause, onPolicyPause) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
   let retry, attempts = 0, resuming = false;
@@ -563,11 +567,13 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
   let policyPauses = 0, cancelled = false;
   function onPause() {
     if (policyPauses > 0) { policyPauses--; return; }
+    if (away || document.hidden || document.visibilityState === "hidden") return;
     cancelled = true;
     pausedHere = false;
     attempts = 0;
     if (retry) clearTimeout(retry);
     retry = null;
+    onUserPause?.();
   }
   function interrupted() {
     resuming = false;
@@ -585,9 +591,10 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
       if (!video.paused && !video.ended) {
         pausedHere = true;
         policyPauses++;
+        onPolicyPause?.();
         video.pause();
       }
-    } else if ((pausedHere || pendingStart?.()) && !resuming) {
+    } else if ((pausedHere || (!cancelled && pendingStart?.())) && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
         cancelled = false;
@@ -602,13 +609,17 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
       }
     }
   }
+  function onPlay() {
+    cancelled = false;
+    sync();
+  }
   const hide = () => { away = true; sync(); };
   const show = () => { away = false; sync(); };
   const view = document.defaultView;
   view?.addEventListener("pagehide", hide);
   view?.addEventListener("pageshow", show);
   document.addEventListener?.("visibilitychange", sync);
-  video.addEventListener("play", sync);
+  video.addEventListener("play", onPlay);
   video.addEventListener("pause", onPause);
   sync();
   try {
@@ -627,7 +638,7 @@ function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
     view?.removeEventListener("pagehide", hide);
     view?.removeEventListener("pageshow", show);
     document.removeEventListener?.("visibilitychange", sync);
-    video.removeEventListener("play", sync);
+    video.removeEventListener("play", onPlay);
     video.removeEventListener("pause", onPause);
     battery?.removeEventListener?.("chargingchange", sync);
     battery?.removeEventListener?.("levelchange", sync);
@@ -743,19 +754,18 @@ function readThemeProvenance(value) {
 }
 function rememberImportedTheme(name, path, kind, source) {
   var rows = themeRows();
-  var theme = rows.find(function (t) { return t.path === path; });
-  if (theme) {
-    theme.name = name;
-    theme.type = kind;
+  var index = rows.findIndex(function (t) { return t.path === path; });
+  var theme;
+  if (index >= 0) {
+    theme = rows[index] = Object.assign({}, rows[index], { name: name, type: kind });
   } else {
+    if (rows.length >= 200) return null;
     theme = { id: newThemeId(), name: name, path: path, type: kind, savedAt: new Date().toISOString() };
     rows.push(theme);
   }
   var provenance = readThemeProvenance(source);
   if (provenance) theme.provenance = provenance;
-  PERSIST.themes = rows;
-  PERSIST.activeThemeId = theme.id;
-  syncThemesButton();
+  return rows;
 }
 function applyBlob(file, themeName, realPath) {
   var kind = isVideo(file.name) ? 'video' : isImage(file.name) ? 'image' : null;
@@ -763,9 +773,7 @@ function applyBlob(file, themeName, realPath) {
   window.__bcPendingPickPath = '';
   // blob URL 用于播放，真实路径用于重启后恢复；两者都在媒体就绪后提交。
   applyUserMedia(realPath, URL.createObjectURL(file), kind, function () {
-    PERSIST.blob = false;
-    rememberImportedTheme(themeName, realPath, kind);
-    persistMark(realPath, PERSIST.activeThemeId, true);
+    persistMark(realPath, null, true, rememberImportedTheme(themeName, realPath, kind), true);
   }).catch(function () { msg('导入的背景无法加载。'); });
 }
 
@@ -807,18 +815,31 @@ if (!Array.isArray(PERSIST.themes)) PERSIST.themes = [];
 if (typeof PERSIST.activeThemeId !== 'string') PERSIST.activeThemeId = null;
 syncThemesButton();
 window.__bcPersistGet = function () { return JSON.stringify(PERSIST); };
-function persistMark(wallpaper, themeId, userApplied) {
-  if (wallpaper === null) {
-    PERSIST.cleared = true;
-    PERSIST.wallpaper = null;
-    PERSIST.activeThemeId = null;
-  } else {
-    PERSIST.cleared = false;
-    PERSIST.wallpaper = wallpaper;
-    var matched = themeRows().find(function (t) { return t.id === themeId || (!themeId && t.path === wallpaper); });
-    if (matched && userApplied) matched.lastUsedAt = new Date().toISOString();
-    PERSIST.activeThemeId = matched ? matched.id : null;
+function fitsState(state) {
+  return state.themes.length <= 200 && new TextEncoder().encode(JSON.stringify(state)).length <= 256 * 1024;
+}
+function persistMark(wallpaper, themeId, userApplied, importedRows, fromBlob) {
+  var rows = importedRows || themeRows();
+  var next = Object.assign({}, PERSIST, { wallpaper: wallpaper, cleared: wallpaper === null, activeThemeId: null, themes: rows });
+  if (fromBlob) next.blob = false;
+  var index = rows.findIndex(function (t) { return themeId ? t.id === themeId : t.path === wallpaper; });
+  if (index >= 0) {
+    if (userApplied) rows[index] = Object.assign({}, rows[index], { lastUsedAt: new Date().toISOString() });
+    next.activeThemeId = rows[index].id;
   }
+  // Stage the entire serialized state. A long path can exceed the byte
+  // budget even when the number of saved entries is well below 200.
+  var warning = importedRows === null ? '已应用背景，主题已达 200 条，未加入列表。' : '';
+  if (!fitsState(next)) {
+    next.themes = PERSIST.themes;
+    next.activeThemeId = null;
+    warning = '已应用背景，配置容量不足，主题信息未保存。';
+  }
+  if (fitsState(next)) Object.assign(PERSIST, next);
+  else warning = '配置容量不足，本次背景仅在当前窗口生效。';
+  capacityWarning.textContent = warning;
+  capacityWarning.hidden = !warning;
+  syncThemesButton();
 }
 window.__bcRestoreState = function (stRaw) {
   try {
@@ -936,9 +957,7 @@ function applyGalleryPath(p, meta) {
   if (!kind) return Promise.reject(new Error('不认识的皮肤媒体格式。'));
   return applyUserMedia(p, filePathToUrl(p), kind, function () {
     var name = String(meta && meta.themeName || '皮肤主题').trim().slice(0, 80);
-    rememberImportedTheme(name, p, kind, meta && meta.provenance);
-    // PERSIST is read and saved by the guardian; there is no renderer persist().
-    persistMark(p, PERSIST.activeThemeId, true);
+    persistMark(p, null, true, rememberImportedTheme(name, p, kind, meta && meta.provenance));
   });
 }
 

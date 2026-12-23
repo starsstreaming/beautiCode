@@ -413,3 +413,39 @@ test("preview rejects atomic savedDir swap or pending journal appearing during p
     items: [{ id: idA, action: "keep" }],
   });
 });
+
+test("rejects zero-byte referenced managed media in snapshots and tolerates concurrently removed snapshots while listing", async t => {
+  const { store, save } = await fixture(t);
+  const { id } = await save("Managed", { bytes: pngA });
+  const snapshot = await snapshotAfter(store, async staged => {
+    await fs.rm(path.join(staged, id), { recursive: true });
+  });
+  const poster = path.join(store.paths.snapshotsDir, snapshot, id, "poster.png");
+  const originalPoster = await fs.readFile(poster);
+  await fs.truncate(poster, 0);
+  await assert.rejects(recoverDeleted(store, { snapshot, ids: [id] }));
+  await assert.rejects(recoverDeleted(store, { snapshot, ids: [id], confirm: true }));
+  await fs.writeFile(poster, originalPoster);
+
+  // Listing skips a snapshot that disappears between readdir and lstat.
+  const ghost = "library-" + randomUUID();
+  const ghostDir = path.join(store.paths.snapshotsDir, ghost);
+  await fs.mkdir(ghostDir);
+  const originalLstat = fs.lstat;
+  const lstatMock = mock.method(fs, "lstat", async function (target, ...args) {
+    if (path.resolve(String(target)) === path.resolve(ghostDir)) {
+      const err = new Error("ENOENT");
+      err.code = "ENOENT";
+      throw err;
+    }
+    return originalLstat.call(fs, target, ...args);
+  });
+  try {
+    const listed = await recoverDeleted(store, {});
+    assert.equal(listed.some(item => item.snapshot === snapshot), true);
+    assert.equal(listed.some(item => item.snapshot === ghost), false);
+  } finally {
+    lstatMock.mock.restore();
+    await fs.rm(ghostDir, { recursive: true, force: true });
+  }
+});

@@ -93,4 +93,82 @@ for (const mode of ["on", "off"]) {
             lifecycle.dispose();
         }
     });
+
+    test("Codex respects manual pause during pending first-frame recovery without delayed retry, energy " + mode, async () => {
+        let video, plays = 0, pendingPlayReject = null;
+        class Video extends EventTarget {
+            constructor() {
+                super();
+                Object.assign(this, { style: {}, src: "blob:background", currentTime: 0, readyState: 0, paused: true });
+            }
+            setAttribute() {}
+            removeAttribute() {}
+            play() {
+                plays++;
+                this.paused = false;
+                return new Promise((_resolve, reject) => { pendingPlayReject = reject; });
+            }
+            pause() {
+                this.paused = true;
+                const reject = pendingPlayReject;
+                pendingPlayReject = null;
+                if (reject) {
+                    const err = new Error("The play() request was interrupted by a call to pause().");
+                    err.name = "AbortError";
+                    reject(err);
+                }
+                this.dispatchEvent(new Event("pause"));
+            }
+        }
+        const document = Object.assign(new EventTarget(), {
+            hidden: true, documentElement: { getAttribute: () => mode }, createElement: () => new Video(),
+        });
+        const context = { document, setTimeout, clearTimeout };
+        const controls = { applyPendingStartAt() {}, applyMuteState() {} };
+        const options = { isCurrent: () => true, isDocHidden: () => document.hidden, controls };
+        const lifecycle = vm.runInNewContext(lifecycleSource, context)({
+            ...options, getVideo: () => video, hasHandoff: () => false, onChange() {}, onReady() {},
+            toChineseMediaError: e => String(e?.message || e),
+        });
+        const binding = vm.runInNewContext(elementSource, context)({
+            ...options, lifecycle, getHandoff: () => null, stage: { children: [], appendChild(v) { video = v; } },
+        });
+        try {
+            // 1-2. First frame not loaded yet while window is hidden.
+            video.dispatchEvent(new Event("abort"));
+            assert.equal(lifecycle.ready, false);
+            assert.equal(lifecycle.pending, true);
+
+            // 3. User reveals window -> recovery starts play() (still pending).
+            document.hidden = false;
+            document.dispatchEvent(new Event("visibilitychange"));
+            assert.equal(plays, 1);
+
+            // 4. User manually pauses before recovery finishes.
+            video.pause();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(video.paused, true);
+            assert.equal(lifecycle.userPaused, true);
+            assert.equal(lifecycle.pending, false);
+
+            // 5. Wait past the 500ms retry timer and emit stall/visibility churn.
+            video.dispatchEvent(new Event("stalled"));
+            await new Promise(resolve => setTimeout(resolve, 680));
+            assert.equal(plays, 1, "delayed retry must never override user pause");
+            document.hidden = true;
+            document.dispatchEvent(new Event("visibilitychange"));
+            document.hidden = false;
+            document.dispatchEvent(new Event("visibilitychange"));
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(plays, 1, "subsequent visibility changes must stay paused");
+
+            // Explicit user play clears the manual pause guard.
+            video.paused = false;
+            video.dispatchEvent(new Event("play"));
+            assert.equal(lifecycle.userPaused, false);
+        } finally {
+            binding.dispose();
+            lifecycle.dispose();
+        }
+    });
 }

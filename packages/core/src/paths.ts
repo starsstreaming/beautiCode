@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 import { pendingLibrary, recoverLibrary } from "./library-transaction.js";
 import {
   ACTIVE_DIR_NAME,
+  COMMIT_MARKER_NAME,
+  COMMIT_MARKER_STALE_MS,
   MANIFEST_NAME,
   RUNTIME_MEDIA_DIR_NAME,
   SAVED_DIR_NAME,
@@ -24,8 +26,11 @@ export function defaultDataRoot(): string {
   if (process.platform === "darwin") {
     return path.join(os.homedir(), "Library", "Application Support", "beautiCode");
   }
-  const xdg = process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local", "share");
-  return path.join(xdg, "beautiCode");
+  const xdg = process.env.XDG_DATA_HOME;
+  const base = xdg && path.isAbsolute(xdg)
+    ? xdg
+    : path.join(os.homedir(), ".local", "share");
+  return path.join(base, "beautiCode");
 }
 
 export type HostDataNamespace = "codex" | "dsh" | "workbuddy" | "cursor" | "doubao" | "doubaowork";
@@ -63,6 +68,25 @@ async function copyLegacyTree(source: string, destination: string): Promise<void
   await fs.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
 }
 
+async function pendingLegacyTransaction(sourceRoot: string): Promise<boolean> {
+  if (await pendingLibrary(resolveDataPaths(sourceRoot))) return true;
+  for (const marker of [".beauticode-commit.json", COMMIT_MARKER_NAME]) {
+    let st;
+    try {
+      st = await fs.lstat(path.join(sourceRoot, marker));
+    } catch (error) {
+      if ((error as { code?: string })?.code !== "ENOENT") throw error;
+      continue;
+    }
+    if (marker !== COMMIT_MARKER_NAME || !st.isFile() || Date.now() - st.mtimeMs <= COMMIT_MARKER_STALE_MS) return true;
+    // A crash between marker and journal creation leaves an orphan. Never
+    // initialize the legacy store here: initialization would delete evidence.
+    const { BackgroundStore } = await import("./background-store.js");
+    if (!await BackgroundStore.hasCompleteActiveTree(sourceRoot)) return true;
+  }
+  return false;
+}
+
 /**
  * Copy legacy shared-root media into a host namespace exactly once. The old
  * root is never moved, removed, or rewritten; an existing namespaced root is
@@ -98,7 +122,7 @@ export async function migrateLegacyDataRoot(
   // An initialized host no longer consumes the legacy library. Its own startup
   // must not be blocked by a pending transaction belonging to that other root.
   if (destinationEntries.length > 0) return false;
-  if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Recover the legacy library before migrating.");
+  if (await pendingLegacyTransaction(sourceRoot)) throw new Error("Recover the legacy library before migrating.");
 
   const available = [] as string[];
   for (const entry of LEGACY_MIGRATION_ENTRIES) {
@@ -118,7 +142,7 @@ export async function migrateLegacyDataRoot(
     for (const entry of available) {
       await copyLegacyTree(path.join(sourceRoot, entry), path.join(staging, entry));
     }
-    if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Legacy library changed.");
+    if (await pendingLegacyTransaction(sourceRoot)) throw new Error("Legacy library changed.");
     try {
       await fs.rmdir(destinationRoot); // Only an empty destination may be replaced.
     } catch (error) {

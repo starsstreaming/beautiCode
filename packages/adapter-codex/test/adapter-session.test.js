@@ -293,6 +293,32 @@ test("Codex continues saving the restored video's progress after a failed switch
   assert.equal(await session.store.getSavedThemeVideoPosition(first.theme.id), 18);
 });
 
+test("Codex unbinds a fenced video theme instead of inheriting rolled-back generation", async (t) => {
+  const { session, a } = await themeFixture(t);
+  const videoPath = path.join(path.dirname(a.imagePath), "clip.mp4");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d70343156494431", "hex"));
+  const first = await session.applyAndSaveTheme({ type: "video", videoPath, startAt: 12 }, "First");
+  assert.equal(first.ok, true, first.error);
+
+  // Simulate an offline same-ID replacement that fences the active generation.
+  const metaPath = path.join(session.store.paths.savedDir, first.theme.id, "theme.json");
+  const meta = JSON.parse(await fs.readFile(metaPath, "utf8"));
+  meta.minActiveGeneration = first.generation + 1;
+  meta.videoPositionSec = 45;
+  delete meta.savedGeneration;
+  delete meta.activeUpdatedAt;
+  await fs.writeFile(metaPath, JSON.stringify(meta, null, 2) + "\n", "utf8");
+
+  const failed = await session.applyAndSaveTheme(a, "invalid/name");
+  assert.equal(failed.rolledBack, true);
+  assert.equal((await session.status()).themeId, null);
+
+  t.mock.method(session.host, "getPlaybackPosition", async () =>
+    ({ ok: true, hasVideo: true, currentTime: 99, duration: 100 }));
+  await session.persistBoundThemeProgress();
+  assert.equal(await session.store.getSavedThemeVideoPosition(first.theme.id), 45);
+});
+
 test("Codex ignores a late playback sample from the previous video theme", async (t) => {
   const { session, a } = await themeFixture(t);
   const videoPath = path.join(path.dirname(a.imagePath), "clip.mp4");

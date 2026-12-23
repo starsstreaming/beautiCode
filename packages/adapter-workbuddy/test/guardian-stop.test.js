@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   findWindowsRunnerPids,
+  installWorkBuddy,
   startDaemon,
   stopManagedDaemon,
   uninstallManagedWorkBuddy,
@@ -31,6 +35,7 @@ function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
   }
   const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
   const calls = [];
+  let listed = [];
   const spawnCalls = [];
   let unlinked = 0;
 
@@ -57,7 +62,9 @@ function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
 
   const spawnSync = (cmd, args, options) => {
     calls.push({ cmd, args, options });
-    return onSpawnSync(cmd, args, options, { files, fs });
+    const result = onSpawnSync(cmd, args, options, { files, fs });
+    if (cmd === 'powershell.exe') listed = String(result.stdout ?? '').trim().split(/\s+/).map(Number);
+    return result;
   };
 
   const spawn = (command, args, options) => {
@@ -77,6 +84,9 @@ function createHarness({ pidText, symlink = false, onSpawnSync } = {}) {
     env: {},
     fs,
     spawnSync,
+    inspectWindowsProcess: pid => listed.includes(pid)
+      ? { found: true, process: { pid, image: FAKE_NODE, commandLine: `node "${FAKE_RUNNER}" --watchdog`, createdAtMs: 1_700_000_000_000 } }
+      : { found: false, process: null },
     spawn,
     log: () => {},
   };
@@ -390,4 +400,241 @@ test('findWindowsRunnerPids excludes probing PowerShell $PID, keeps narrow scope
     assert.match(script, /Contains\(\$needle\)/);
     assert.match(script, /Contains\(\$stableNeedle\)/);
   }
+});
+
+test('installWorkBuddy rolls back wiring, port, pointer, launcher and discards staged runtime when guardian stop fails', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-wb-install-stop-fail-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = {
+    pointerPath: path.join(root, 'current.json'),
+    launcher: path.join(root, 'launcher.ps1'),
+    version: 'v-new',
+  };
+  const portFile = path.join(root, 'workbuddy-port.json');
+  fs.writeFileSync(runtime.pointerPath, '{"version":"v-old"}');
+  fs.writeFileSync(runtime.launcher, 'old launcher');
+  fs.writeFileSync(portFile, '{"port":9335}\n');
+
+  let wired = false;
+  let discarded = false;
+  let spawned = false;
+  let broadcasts = 0;
+
+  await assert.rejects(
+    installWorkBuddy({
+      platform: 'win32',
+      runtime,
+      expectedLauncher: 'new launcher',
+      portFile,
+      portText: '{"port":9336}\n',
+      install: () => {
+        wired = true;
+        return { rollback() { wired = false; } };
+      },
+      activate: () => {
+        fs.writeFileSync(runtime.launcher, 'new launcher');
+        fs.writeFileSync(runtime.pointerPath, '{"version":"v-new"}');
+      },
+      discard: () => { discarded = true; },
+      stopManagedDaemon: () => { throw new Error('无法停止 WorkBuddy 守护进程 4242（exit 1）。'); },
+      startDaemon: () => { spawned = true; },
+      broadcastEnvironment: () => { broadcasts += 1; },
+    }),
+    /无法停止 WorkBuddy 守护进程 4242/,
+  );
+
+  assert.equal(wired, false, 'startup wiring and HKCU env must roll back');
+  assert.equal(discarded, true, 'staged runtime must be discarded after rollback');
+  assert.equal(spawned, false, 'new daemon must not spawn when old daemon stop failed');
+  assert.equal(broadcasts, 1, 'Windows environment rollback must broadcast');
+  assert.equal(fs.readFileSync(runtime.pointerPath, 'utf8'), '{"version":"v-old"}');
+  assert.equal(fs.readFileSync(runtime.launcher, 'utf8'), 'old launcher');
+  assert.equal(fs.readFileSync(portFile, 'utf8'), '{"port":9335}\n');
+});
+
+test('Windows cross-directory upgrade/uninstall stops verified old-dir guardian and preserves PID on query failure', () => {
+  const oldRunner = 'D:\\old-beauticode\\scripts\\wb-cdp-runner.mjs';
+  const crossDirRecord = JSON.stringify({
+    schema: 'beauticode.wb-runner/v1',
+    pid: 8181,
+    startedAtMs: 1_700_000_000_000,
+    createdAtMs: 1_700_000_000_050,
+    image: FAKE_NODE,
+    runner: oldRunner,
+    pidFile: FAKE_PID_FILE,
+  });
+
+  // 1. Verified cross-directory guardian is discovered via PID record, killed, re-verified, and PID removed.
+  let alive = true;
+  const h1 = createHarness({
+    pidText: crossDirRecord,
+    onSpawnSync: (cmd) => {
+      if (cmd === 'powershell.exe') return { status: 0, stdout: '' };
+      alive = false;
+      return { status: 0, stdout: '' };
+    },
+  });
+  let teardownCalled = false;
+  uninstallManagedWorkBuddy({
+    ...h1.deps,
+    inspectWindowsProcess: (pid) => (
+      alive && pid === 8181
+        ? {
+            found: true,
+            process: {
+              pid: 8181,
+              image: FAKE_NODE,
+              commandLine: `"${FAKE_NODE}" "${oldRunner}" --watchdog`,
+              createdAtMs: 1_700_000_000_050,
+            },
+          }
+        : { found: false, process: null }
+    ),
+    teardown: () => { teardownCalled = true; },
+  });
+  assert.equal(teardownCalled, true);
+  assert.equal(h1.files.has(FAKE_PID_FILE), false);
+  assert.deepEqual(
+    h1.calls.filter((c) => c.cmd === 'taskkill').map((c) => c.args),
+    [['/PID', '8181', '/T', '/F']],
+  );
+
+  // 2. If cross-directory process query fails, abort and retain PID record.
+  const h2 = createHarness({
+    pidText: crossDirRecord,
+    onSpawnSync: () => ({ status: 0, stdout: '' }),
+  });
+  assert.throws(
+    () => stopManagedDaemon({
+      ...h2.deps,
+      inspectWindowsProcess: () => { throw new Error('无法查询 WorkBuddy 守护进程（exit 1）。'); },
+    }),
+    /无法查询 WorkBuddy 守护进程/,
+  );
+  assert.equal(h2.files.get(FAKE_PID_FILE), crossDirRecord);
+
+  // 3. Recycled or unrelated PID in cross-directory record must NOT be killed.
+  const h3 = createHarness({
+    pidText: crossDirRecord,
+    onSpawnSync: () => ({ status: 0, stdout: '' }),
+  });
+  stopManagedDaemon({
+    ...h3.deps,
+    inspectWindowsProcess: () => ({
+      found: true,
+      process: {
+        pid: 8181,
+        image: 'C:\\Windows\\notepad.exe',
+        commandLine: 'notepad.exe notes.txt',
+        createdAtMs: 1_700_999_000_000,
+      },
+    }),
+  });
+  assert.deepEqual(h3.calls.filter((c) => c.cmd === 'taskkill'), []);
+  assert.equal(h3.files.has(FAKE_PID_FILE), false);
+});
+
+test('Linux stopManagedDaemon fails closed on timeout and stops verified cross-directory guardian', () => {
+  const linuxPidFile = '/home/fixture/.config/beauticode/wb-runner.pid';
+  const linuxStableRoot = '/home/fixture/.local/share/beautiCode/runtime/workbuddy';
+  const oldRunner = '/opt/old-beauticode/scripts/wb-cdp-runner.mjs';
+  const newRunner = '/opt/new-beauticode/scripts/wb-cdp-runner.mjs';
+  const linuxNode = '/usr/bin/node';
+  const recordText = JSON.stringify({
+    schema: 'beauticode.wb-runner/v1',
+    pid: 9001,
+    startedAtMs: 1_700_000_000_000,
+    image: linuxNode,
+    runner: oldRunner,
+    pidFile: linuxPidFile,
+  });
+  const liveProc = {
+    pid: 9001,
+    image: linuxNode,
+    commandLine: `${linuxNode} ${oldRunner} --watchdog`,
+    createdAtMs: 1_700_000_000_100,
+  };
+
+  // Timeout while process refuses to exit must throw and keep PID file.
+  const files1 = new Map([[linuxPidFile, recordText]]);
+  const fs1 = {
+    lstatSync: (p) => { if (!files1.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return { isFile: () => true, isSymbolicLink: () => false }; },
+    readFileSync: (p) => files1.get(p),
+    unlinkSync: (p) => files1.delete(p),
+  };
+  let killed = [];
+  assert.throws(
+    () => stopManagedDaemon({
+      platform: 'linux',
+      pidFile: linuxPidFile,
+      runner: newRunner,
+      stableHostRoot: linuxStableRoot,
+      fs: fs1,
+      readGuardianProcess: () => liveProc,
+      kill: (pid, sig) => killed.push([pid, sig]),
+      stopTimeoutMs: 5,
+      pollIntervalMs: 1,
+    }),
+    /仍在运行/,
+  );
+  assert.deepEqual(killed, [[9001, 'SIGTERM']]);
+  assert.equal(files1.get(linuxPidFile), recordText);
+
+  // Clean exit stops cross-directory guardian and removes PID file.
+  let alive = true;
+  const files2 = new Map([[linuxPidFile, recordText]]);
+  const fs2 = {
+    lstatSync: (p) => { if (!files2.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return { isFile: () => true, isSymbolicLink: () => false }; },
+    readFileSync: (p) => files2.get(p),
+    unlinkSync: (p) => files2.delete(p),
+  };
+  stopManagedDaemon({
+    platform: 'linux',
+    pidFile: linuxPidFile,
+    runner: newRunner,
+    stableHostRoot: linuxStableRoot,
+    fs: fs2,
+    readGuardianProcess: () => (alive ? liveProc : null),
+    kill: () => { alive = false; },
+    stopTimeoutMs: 50,
+    pollIntervalMs: 1,
+  });
+  assert.equal(files2.has(linuxPidFile), false);
+});
+
+test('missing identity fields never authorize record cleanup or teardown', () => {
+  for (const platform of ['win32', 'linux']) {
+    const pidText = JSON.stringify({ ...JSON.parse(ownerRecord(8123)), runner: 'D:\\old\\scripts\\wb-cdp-runner.mjs' });
+    const h = createHarness({ pidText, onSpawnSync: () => ({ status: 0, stdout: '' }) });
+    for (const missing of ['image', 'commandLine', 'createdAtMs']) {
+      const proc = { pid: 8123, image: FAKE_NODE, commandLine: 'node old --watchdog', createdAtMs: 1700000000000 };
+      delete proc[missing];
+      assert.throws(() => uninstallManagedWorkBuddy({
+        ...h.deps, platform, readGuardianProcess: () => proc,
+        inspectWindowsProcess: () => ({ found: true, process: proc }),
+        kill: () => assert.fail('unexpected signal'), teardown: () => assert.fail('unexpected teardown'),
+      }), /无法核实/);
+      assert.equal(h.files.get(FAKE_PID_FILE), pidText);
+      assert.ok(!h.calls.some(call => call.cmd === 'taskkill'));
+    }
+  }
+});
+
+test('startup rejection restores installation files without claiming the stopped guardian resumed', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-failed-launch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = { launcher: path.join(root, 'launcher'), pointerPath: path.join(root, 'current'), version: 'next' };
+  const portFile = path.join(root, 'port');
+  const events = [];
+  await assert.rejects(installWorkBuddy({
+    platform: 'linux', runtime, portFile, portText: '9335', expectedLauncher: 'new',
+    install: () => ({ rollback: () => events.push('rollback') }),
+    activate: () => fs.writeFileSync(runtime.launcher, 'new'),
+    stopManagedDaemon: () => events.push('stopped'),
+    startDaemon: () => { throw new Error('launch failed'); },
+    discard: () => events.push('discard'),
+  }), /launch failed/);
+  assert.deepEqual(events, ['stopped', 'rollback', 'discard']);
+  assert.equal(fs.existsSync(portFile), false);
+  assert.equal(fs.existsSync(runtime.launcher), false);
 });

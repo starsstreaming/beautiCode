@@ -10,7 +10,8 @@ export function desktopState(host, root) {
   if (!["cursor", "doubao", "doubaowork", "workbuddy"].includes(host)) throw new Error("未知的客户端。");
   const config = process.platform === "win32"
     ? process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming")
-    : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+    : (process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME)
+      ? process.env.XDG_CONFIG_HOME : path.join(os.homedir(), ".config"));
   const dir = path.resolve(root || (host === "workbuddy" ? path.join(config, "beauticode") : hostDataRoot(host)));
   return { stateFile: path.join(dir, "state.json"), paths: { root: dir },
     runner: path.join(dir, host === "workbuddy" ? "wb-runner.pid" : "runner.pid") };
@@ -87,6 +88,10 @@ export async function changeState(store, host, checkMedia, change, remember) {
     if (hash(await fs.readFile(backup)) !== initial.view.revision) throw new Error("备份校验失败。");
     await fs.writeFile(tmp, body, { flag: "wx", mode: 0o600, flush: true });
     await idle();
+    const currentInfo = await existing(stateFile);
+    if (!currentInfo?.isFile() || currentInfo.isSymbolicLink() || currentInfo.size > 262144) {
+      throw new Error("宿主配置无效。");
+    }
     if (hash(await fs.readFile(stateFile)) !== initial.view.revision) throw new Error("宿主配置已变化，请刷新。");
     await fs.rename(tmp, stateFile);
     return remember ? await refreshAfterCommit(() => inspectState(store, host, checkMedia), remember) : result;
