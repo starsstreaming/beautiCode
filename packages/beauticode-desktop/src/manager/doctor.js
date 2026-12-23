@@ -1,4 +1,4 @@
-"use strict";
+import { canRelink, relinkCommand, rootHint } from './relink.js';
 const get = id => document.getElementById(id);
 const names = { codex:"Codex", dsh:"DeepSeek Harness", cursor:"Cursor", doubao:"豆包", doubaowork:"豆包工作", workbuddy:"WorkBuddy" };
 const states = { OK:"正常", NO_BACKGROUND:"未设背景", CLEARED:"已清除", NOT_INSTALLED:"未安装",
@@ -38,8 +38,9 @@ function libraryView(lib) {
   for (const item of missing) {
     const block = node("div");
     block.append(node("strong", item.name));
-    if (!item.builtin && item.local && /^[-a-zA-Z0-9_]+$/.test(item.id)) {
-      const command = "beauticode-desktop themes relink --host " + lib.host + " --id " + item.id + ' --file "新文件路径"';
+    if (canRelink(item)) {
+      if (lib.customRoot !== false) block.append(node("p", rootHint, "facts"));
+      const command = relinkCommand(lib, item.id, "新文件路径");
       const copy = node("button", "复制修复命令");
       copy.onclick = () => copyText(command);
       block.append(node("code", command), copy, node("p","先替换文件路径并核对预览。确认无误后追加 --confirm。","facts"));

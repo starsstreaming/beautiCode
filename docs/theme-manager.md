@@ -22,6 +22,8 @@ beauticode-desktop doctor --ui --host codex
 
 在 `doctor --ui --host <宿主>` 中，`--host` 只决定下方展示哪个宿主的主题库。上方诊断列表仍来自原有只读 Doctor，且会检查全部六个宿主。复制报告只包含 Doctor 输出，独立诊断端会拒绝所有写入。页面上的修复命令仅生成文本，需要在终端中核对后再手动执行。
 
+使用 `--root` 打开独立目录时，管理器和 Doctor 的修复命令会保留 `--root "ROOT"` 占位符，避免将实际目录写入剪贴板。请把 `ROOT` 替换为启动时使用的本机绝对目录。保留占位符会导致命令被拒绝，删除整个参数则会指向默认主题库。独立目录模式只提供预览命令，核对目录和预览结果后再手动追加 `--confirm`。
+
 ![主题库示例](screenshots/library-light.png)
 
 ## 客户端兼容性
@@ -89,7 +91,13 @@ beauticode-desktop themes relink --host codex --id THEME_ID --file "D:\Wallpaper
 beauticode-desktop themes relink --host dsh --from "D:\Old" --to "E:\Moved"
 ```
 
-重连只处理失效的本地引用主题，外部原文件保持原地不动。
+重连只处理失效的本地引用，外部原文件保持原地不动。Codex 和 DSH 的视频封面由主题库保管。封面丢失或损坏时，批量重连会跳过该主题，单项重连会提示先恢复封面。
+
+如果丢失的是库内图片、视频或封面，且主题配置仍然完好，请使用导出时带有 `--media` 的备份。下面的命令只预览指定 ID 的替换操作。确认预览为 `replace` 后再追加 `--confirm`。替换会恢复该保存项的媒体和设置，若需更新当前背景，请重新启用。没有媒体备份时，可在客户端重新导入原文件。
+
+```shell
+beauticode-desktop themes import --host codex --directory ./portable --id THEME_ID --mode replace
+```
 
 1. 选择匹配方式。使用 `--file` 时必须指定单个 `--id`，且不能与 `--from` 或 `--to` 同时使用。使用 `--from` 和 `--to` 时可省略 `--id`，也可重复指定多项。目录映射只按完整相对路径匹配，不会搜索同名文件。
 2. 先运行预览命令，核对旧路径、新路径和文件摘要。

@@ -571,16 +571,17 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     // videoReady=false means the poster is live and the first frame upgrades
     // in place. Only ok=false is a renderer verdict the host will act on.
     const videoReady = extra.videoReady !== false;
+    const shown = visible && !document.hidden && document.visibilityState !== "hidden";
     await postAck({
       kind: "render",
       generation: payload.generation,
       media: payload.media,
       ok,
-      visible,
+      visible: shown,
       error,
       ...(payload.media === "video" ? { videoReady } : {}),
       playback:
-        ok && committedPayload === payload && payload.media === "video" && videoReady
+        ok && shown && committedPayload === payload && payload.media === "video" && videoReady
           ? playbackSnapshot(activeVideo())
           : null,
     });
@@ -1958,7 +1959,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     events.onmessage = onEvent;
   }
 
-  const heartbeat = setInterval(() => {
+  function reportCurrentRender() {
     if (
       !committedPayload ||
       activePayload !== committedPayload ||
@@ -1998,12 +1999,17 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         videoReady: slot.dataset.bcVideoReady === "true",
       }).catch(() => {});
     }
-  }, 1_000);
+  }
+  // Hidden tabs may throttle or freeze the heartbeat. Relinquish ownership
+  // on the visibility event while the renderer is still scheduled.
+  document.addEventListener?.("visibilitychange", reportCurrentRender);
+  const heartbeat = setInterval(reportCurrentRender, 1_000);
 
   function disposeBridge(event) {
     if (event?.persisted || disposed) return;
     disposed = true;
     window.removeEventListener?.("pagehide", disposeBridge);
+    document.removeEventListener?.("visibilitychange", reportCurrentRender);
     clearInterval(heartbeat);
     events?.close?.();
     applyController?.abort();

@@ -61,7 +61,7 @@ export async function runThemes([command, ...args]) {
   if (command === "manage" || command === "doctor") {
     if (!store.stateFile && command === "manage" && await fs.lstat(path.join(store.paths.root, ".library-pending")).catch(() => false)) await store.init();
     const { serveManager } = await import("./theme-server.mjs");
-    const { url } = await serveManager(store, host, { readOnly: command === "doctor" });
+    const { url } = await serveManager(store, host, { readOnly: command === "doctor", customRoot: !!v.root });
     return console.log("在本机浏览器打开以下私有地址，按 Ctrl+C 停止。请勿分享地址。\n" + url);
   }
   if (command === "list") return print((await inspectLibrary(store, host)).view);

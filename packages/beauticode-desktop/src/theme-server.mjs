@@ -8,7 +8,9 @@ import { runDoctor } from "./index.mjs";
 const assets = new Map([
   ["", "text/html"], ["index.html", "text/html"], ["doctor.html", "text/html"],
   ["manager.css", "text/css"], ["doctor.css", "text/css"],
-  ["manager.js", "text/javascript"], ["doctor.js", "text/javascript"],
+  ["manager-preview.js", "text/javascript"], ["manager-format.js", "text/javascript"],
+  ["manager-list.js", "text/javascript"], ["manager-detail.js", "text/javascript"],
+  ["manager.js", "text/javascript"], ["doctor.js", "text/javascript"], ["relink.js", "text/javascript"],
 ]);
 
 async function streamPreview(req, res, row) {
@@ -42,7 +44,7 @@ async function streamPreview(req, res, row) {
   }
 }
 
-export async function serveManager(store, host, { readOnly = false, diagnose = runDoctor } = {}) {
+export async function serveManager(store, host, { readOnly = false, customRoot = true, diagnose = runDoctor } = {}) {
   const prefix = "/" + randomBytes(24).toString("hex") + "/";
   let origin, diagnosis;
   const previews = new Map();
@@ -51,7 +53,7 @@ export async function serveManager(store, host, { readOnly = false, diagnose = r
       previews.set(view.revision, rows);
       if (previews.size > 8) previews.delete(previews.keys().next().value);
     }
-    return view;
+    return { ...view, customRoot };
   }
   const server = http.createServer({ requestTimeout: 15_000 }, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -85,7 +87,7 @@ export async function serveManager(store, host, { readOnly = false, diagnose = r
       if (route === "library") {
         return send(200, remember(await inspectLibrary(store, host)));
       }
-      if (readOnly && !["doctor.html", "doctor.css", "doctor.js"].includes(route)) return send(403, {});
+      if (readOnly && !["doctor.html", "doctor.css", "doctor.js", "relink.js"].includes(route)) return send(403, {});
       const match = /^preview\/(\d+)\?v=([a-f0-9]{64})$/.exec(route);
       const row = match && previews.get(match[2])?.[+match[1]];
       if (row) {

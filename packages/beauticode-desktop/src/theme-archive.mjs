@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   assertSafeBasename, DEFAULT_VIDEO_BASENAME, MANIFEST_NAME, MAX_IMAGE_BYTES,
-  MAX_VIDEO_BYTES, normalizeBackgroundEffects, normalizeVideoPositionSec,
+  MAX_VIDEO_BYTES, MediaValidationError, normalizeBackgroundEffects, normalizeVideoPositionSec,
   SAVED_META_NAME, SCHEMA_ID, validateImageFile, validateVideoFile, mutateLibrary,
 } from "./theme-core.mjs";
 import { activeGenerationFence, themeIdKey as key } from "./theme-binding.mjs";
@@ -102,7 +102,7 @@ function sameNames(actual, expected) {
 async function regular(file, limit, inventory) {
   const stat = await fs.lstat(file);
   // Only the conflict inventory may see hard links to a backup or stage.
-  check(stat.isFile() && (inventory || stat.nlink === 1) && stat.size > 0 && stat.size <= limit);
+  check(stat.isFile() && (inventory || (stat.nlink === 1 && stat.size > 0)) && stat.size <= limit);
   return stat;
 }
 
@@ -151,10 +151,18 @@ function metadata(raw, id, type) {
 async function inspectMedia(file, kind, budget, inventory) {
   const video = kind === "video";
   const limit = video ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
-  const stat = await regular(file, Math.min(limit, budget.remaining), inventory);
-  budget.remaining -= stat.size;
   const validate = video ? validateVideoFile : validateImageFile;
-  const result = await validate(file, { mode: "full", maxBytes: stat.size });
+  let stat, result;
+  try {
+    stat = await regular(file, Math.min(limit, budget.remaining), inventory);
+    budget.remaining -= stat.size;
+    result = await validate(file, { mode: "full", maxBytes: stat.size });
+  } catch (error) {
+    // A damaged destination still owns its ID, but cannot identify duplicates.
+    // Incoming files, structural checks and quota errors must always fail closed.
+    if (inventory && (error.code === "ENOENT" || error instanceof MediaValidationError)) return null;
+    throw error;
+  }
   check(result.size === stat.size && result.inode === stat.ino && result.device === stat.dev);
   const name = video ? DEFAULT_VIDEO_BASENAME : "poster" + result.extension;
   return { file, name, validate, hash: result.identity, size: stat.size };
@@ -192,10 +200,12 @@ async function inspectTheme(parent, id, budget, { media = false, inventory = fal
   }
   const poster = type === "image" ? primary : path.join(dir, assertSafeBasename(bg.image, "poster"));
   const image = await inspectMedia(poster, "image", budget, inventory);
+  if (!image) return null;
   const assets = [image];
   const background = { type, image: image.name };
   if (type === "video") {
     const video = await inspectMedia(primary, "video", budget, inventory);
+    if (!video) return null;
     background.video = video.name;
     assets.push(video);
   } else if (bg.effects != null) {

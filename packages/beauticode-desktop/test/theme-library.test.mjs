@@ -36,6 +36,11 @@ for (const host of ["workbuddy","cursor","doubao","doubaowork"]) {
     assert.equal(state.alpha, 80);
     assert.equal(state.dim, 45);
     assert.equal(state.themes[0].favorite, true);
+    const file = path.join(from, "移动后.png");
+    await fs.rename(state.wallpaper, file);
+    assert.equal((await inspectLibrary(store, host)).view.themes[0].relinkable, true);
+    await relink(store, host, { ids: ["one"], file, confirm: true });
+    assert.equal(JSON.parse(await fs.readFile(store.stateFile)).wallpaper, file);
   });
 
   test(host + " batch rename requires exactly one name per selected theme", async t => {
@@ -76,6 +81,23 @@ async function fixture(t) {
   return { temp, store, ids, from, to, inspect, change };
 }
 
+test("a saved library edit is not rejected if refreshing its previews fails", async t => {
+  const { store, ids, inspect } = await fixture(t);
+  const request = { revision: (await inspect()).view.revision, ids: [ids[0]], action: "edit", patch: { name: "Saved" } };
+  const result = await changeLibrary(store, "codex", request, () => { throw new Error("preview unavailable"); });
+  assert.deepEqual(result, { committed: true, refreshFailed: true });
+  assert.equal((await inspect()).view.themes.find(row => row.id === ids[0]).name, "Saved");
+  await assert.rejects(changeLibrary(store, "codex", request), /刷新/);
+});
+
+function failAfterApply(t, store) {
+  const apply = store.useSavedTheme.bind(store);
+  t.mock.method(store, "useSavedTheme", async id => {
+    await apply(id);
+    throw new Error("ENOSPC");
+  });
+}
+
 test("failed second edit, stale requests and failed apply preserve previous selection", async t => {
   const { store, change, ids, inspect } = await fixture(t);
   const before = (await inspect()).view;
@@ -84,15 +106,27 @@ test("failed second edit, stale requests and failed apply preserve previous sele
   assert.deepEqual((await inspect()).view, before);
   await change({ action: "edit", patch: { favorite: true, tags: ["雨"] } });
   await assert.rejects(change({ action: "delete", revision: before.revision }), /刷新/);
-  const apply = store.useSavedTheme.bind(store);
-  store.useSavedTheme = async id => { await apply(id); throw new Error("ENOSPC"); };
+  failAfterApply(t, store);
   const previous = await store.readActiveManifest();
   await assert.rejects(change({ action: "apply", ids: [ids[0]] }), /ENOSPC/);
   assert.deepEqual((await store.readActiveManifest()).background, previous.background);
-  store.useSavedTheme = apply;
+  assert.equal((await inspect()).view.themes.find(x => x.current)?.id, ids[1]);
+  t.mock.restoreAll();
   const active = await change({ action: "apply", ids: [ids[0]] });
   assert.equal(active.themes.find(x => x.current).id, ids[0]);
   assert.equal((await store.loadSavedTheme(ids[0])).input.provenance.sourceSkinId, "skin-abcdefgh");
+});
+
+test("rollback keeps the newest save of an already applied theme across a restart", async t => {
+  const { store, ids, inspect, change } = await fixture(t);
+  await change({ action: "apply", ids: [ids[0]] });
+  const copy = await store.saveCurrentTheme("晨光副本");
+  assert.equal((await inspect()).view.themes.find(theme => theme.current)?.id, copy.id);
+  failAfterApply(t, store);
+  await assert.rejects(change({ action: "apply", ids: [ids[1]] }), /ENOSPC/);
+  const restarted = openLibrary("codex", store.paths.root);
+  const { view } = await inspectLibrary(restarted, "codex");
+  assert.deepEqual(view.themes.filter(theme => theme.current).map(theme => theme.id), [copy.id]);
 });
 
 test("relink maps exact relative paths with media validation and an independent original", async t => {
@@ -126,6 +160,38 @@ test("relink maps exact relative paths with media validation and an independent 
   assert.equal((await store.loadSavedTheme(ids[1])).input.imagePath, second);
   assert.ok((await recoverDeleted(store, { snapshot, ids })).items.every(item => item.action === "keep"));
   await assert.rejects(recoverDeleted(store, { snapshot: "../other", confirm: true }));
+});
+
+test("a missing poster never redirects a healthy local video or advertises a usable repair", async t => {
+  const { store, ids, inspect, from, to } = await fixture(t);
+  const videoPath = path.join(from, "雨.mov");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex"));
+  await store.commitImport({ type: "video", imagePath: path.join(from, "夜雨.png"), videoPath, source: "local" });
+  const { id } = await store.saveCurrentTheme("雨");
+  const poster = (await store.loadSavedTheme(id)).input.imagePath;
+  const video = async () => (await inspect()).view.themes.find(item => item.id === id);
+  await fs.mkdir(to);
+  const file = path.join(to, "雨.mov");
+  await fs.copyFile(videoPath, file);
+  await fs.unlink(poster);
+  const fix = confirm => relink(store, "codex", { ids: [id], file, confirm });
+  await assert.rejects(fix(false), /封面/);
+  await assert.rejects(fix(true), /封面/);
+  assert.equal((await video()).missing, true);
+  assert.equal((await video()).relinkable, false);
+  await fs.rename(path.join(from, "晨光.png"), path.join(to, "晨光.png"));
+  const moved = await relink(store, "codex", { from, to, confirm: true });
+  assert.deepEqual(moved.changes.map(item => item.id), [ids[0]]);
+  assert.equal((await inspect()).rows.find(row => row.id === id).file, videoPath);
+
+  await fs.unlink(videoPath);
+  await fs.writeFile(poster, "invalid");
+  await assert.rejects(fix(true), /封面/);
+  await fs.writeFile(poster, png);
+  assert.equal((await video()).relinkable, true);
+  assert.equal((await fix(true)).confirmed, true);
+  assert.equal((await video()).missing, false);
+  assert.equal((await store.loadSavedTheme(id)).input.videoPath, file);
 });
 
 test("interruption between directory renames restores originals before initialization", async t => {

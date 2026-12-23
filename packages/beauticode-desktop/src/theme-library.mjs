@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { changeState, desktopState, inspectState } from "./theme-state.mjs";
+import { changeState, desktopState, inspectState, refreshAfterCommit } from "./theme-state.mjs";
 import { activeGenerationFence, isGenerationFenced, themeIdKey } from "./theme-binding.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -55,6 +55,15 @@ export function checkMedia(type, file, mode = "fast") {
   return type === "video" ? validateVideoFile(file, { mode }) : validateImageFile(file, { mode });
 }
 
+async function inspectMedia(type, file) {
+  try {
+    return await checkMedia(type, file);
+  } catch {
+    // Invalid media remains visible as an unavailable item in the library.
+    return null;
+  }
+}
+
 async function readTheme(dir, id) {
   assertSafeBasename(id, "theme id");
   if (!await directory(dir)) throw new Error("主题已移除。");
@@ -105,17 +114,15 @@ export async function inspectLibrary(store, host) {
   for (const [index, row] of rows.entries()) {
     const { id, meta, manifest, file, builtin } = row;
     const bg = manifest.background;
-    let missing = false;
-    let bytes = 0;
-    try {
-      const media = await checkMedia(bg.type, file);
-      version.update(JSON.stringify([media.size, media.mtimeMs, media.ctimeMs]));
-      if (!builtin && bg.source?.kind !== "local") bytes += media.size;
-      if (bg.type === "video") bytes += (await checkMedia("image", resolveBackgroundImagePath(row.dir, bg))).size;
-    } catch {
-      missing = true;
-    }
-    version.update(JSON.stringify([id, meta, manifest, missing]));
+    const local = bg.source?.kind === "local";
+    const media = await inspectMedia(bg.type, file);
+    const poster = bg.type === "video" ? await inspectMedia("image", resolveBackgroundImagePath(row.dir, bg)) : null;
+    // A managed poster cannot be repaired by redirecting a local video.
+    const posterMissing = bg.type === "video" && !poster;
+    const missing = !media || posterMissing;
+    const relinkable = local && !media && !posterMissing;
+    const bytes = (builtin || local ? 0 : media?.size ?? 0) + (poster?.size ?? 0);
+    version.update(JSON.stringify([id, meta, manifest, media?.identity, poster?.identity]));
     const matches = current === id && active?.background?.type === bg.type &&
       (active.background.source?.kind ?? "managed") === (bg.source?.kind ?? "managed") &&
       (bg.source?.kind !== "local" || active.background.source?.path === bg.source.path);
@@ -123,7 +130,7 @@ export async function inspectLibrary(store, host) {
       favorite: meta.favorite === true, tags: Array.isArray(meta.tags) ? meta.tags.filter(tag => typeof tag === "string") : [],
       savedAt: meta.savedAt || "", lastUsedAt: matches ? active.updatedAt : meta.lastUsedAt || "",
       videoPositionSec: meta.videoPositionSec == null ? null : normalizeVideoPositionSec(meta.videoPositionSec),
-      effects: !!bg.effects, local: bg.source?.kind === "local", bytes, missing, preview: missing ? null : "./preview/" + index });
+      effects: !!bg.effects, local, bytes, missing, relinkable, preview: missing ? null : "./preview/" + index });
   }
   const revision = version.digest("hex");
   for (const theme of themes) if (theme.preview) theme.preview += "?v=" + revision;
@@ -225,7 +232,7 @@ export async function changeLibrary(store, host, request, remember = result => r
         }
       });
     }
-    return remember(await inspectLibrary(store, host));
+    return refreshAfterCommit(() => inspectLibrary(store, host), remember);
   });
 }
 
@@ -236,7 +243,9 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
     const changes = [];
     for (const row of ids ? select(rows, ids) : rows) {
       const bg = row.manifest.background;
-      if (bg.source?.kind !== "local" || !view.themes.find(item => item.id === row.id).missing) {
+      const theme = view.themes.find(item => item.id === row.id);
+      if (!theme.relinkable) {
+        if (ids && theme.local && theme.missing) throw new Error("视频封面失效，请从备份恢复或重新导入。");
         if (ids) throw new Error("只重新关联失效的本地引用。");
         continue;
       }
@@ -245,7 +254,7 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
       if (!file && !isPathInsideRoot(to, target)) throw new Error("映射超出目标根目录。");
       const media = await checkMedia(bg.type, target, "full");
       changes.push({ id: row.id, old: row.file, target, identity: media.identity,
-        reapplyRequired: view.themes.find(item => item.id === row.id).current });
+        reapplyRequired: theme.current });
     }
     if (!changes.length) throw new Error("没有匹配的失效媒体。");
     if (confirm && state) {
@@ -260,8 +269,12 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
       const active = await store.readActiveManifest();
       for (const item of changes) {
         const dir = path.join(staged, item.id);
-        const { manifest, meta } = await readTheme(dir, item.id);
+        const { manifest, meta, file } = await readTheme(dir, item.id);
         const bg = manifest.background;
+        if (bg.source?.kind !== "local" || file !== item.old || await inspectMedia(bg.type, file)) {
+          throw new Error("原媒体已变化，请重新预览。");
+        }
+        if (bg.type === "video") await checkMedia("image", resolveBackgroundImagePath(dir, bg), "full");
         if ((await checkMedia(bg.type, item.target, "full")).identity !== item.identity) throw new Error("媒体在操作期间发生了变化。");
         bg.source.path = item.target;
         await writeJson(path.join(dir, "background.json"), manifest);

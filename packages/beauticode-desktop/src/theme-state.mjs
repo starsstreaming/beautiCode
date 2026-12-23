@@ -44,16 +44,27 @@ export async function inspectState(store, host, checkMedia) {
     seen.add(id);
     const scene = type === "scene";
     const media = scene ? null : await checkMedia(type, file).catch(() => null);
+    const missing = !media && !scene;
     const current = !state.cleared && state.activeThemeId === id && state.wallpaper === file;
     themes.push({ id, name, type, effects: scene, builtin: scene, local: !scene, current,
       savedAt: item.savedAt || "", lastUsedAt: item.lastUsedAt || "", favorite: item.favorite === true,
       tags: Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string") : [],
-      bytes: media?.size ?? 0, missing: !media && !scene, videoPositionSec: null,
+      bytes: media?.size ?? 0, missing, relinkable: missing, videoPositionSec: null,
       preview: media ? "./preview/" + rows.length + "?v=" + revision : null });
     rows.push({ id, file, meta: item, builtin: scene,
       manifest: { background: { type, source: { kind: "local", path: file } } } });
   }
   return { state, bytes, rows, view: { host, revision, themes } };
+}
+
+// Both stores refresh after their atomic commit. A failed refresh must not
+// turn a successful write into a retryable rejection.
+export async function refreshAfterCommit(inspect, remember) {
+  try {
+    return await remember(await inspect());
+  } catch {
+    return { committed: true, refreshFailed: true };
+  }
 }
 
 // v1 guardian processes do not take the new manager's lock. Never edit their
@@ -83,7 +94,7 @@ export async function changeState(store, host, checkMedia, change, remember) {
     }
     if (hash(await fs.readFile(stateFile)) !== initial.view.revision) throw new Error("宿主配置已变化，请刷新。");
     await fs.rename(tmp, stateFile);
-    return remember ? remember(await inspectState(store, host, checkMedia)) : result;
+    return remember ? await refreshAfterCommit(() => inspectState(store, host, checkMedia), remember) : result;
   } finally {
     try { await fs.rm(tmp, { force: true }); } finally { await lock.release(); }
   }

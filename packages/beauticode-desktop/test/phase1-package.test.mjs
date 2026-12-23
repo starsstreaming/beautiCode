@@ -7,6 +7,19 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { stageDesktopAggregate } from '../../../scripts/pack-desktop-aggregate.mjs';
 import { verifyArtifactManifest } from '../../../scripts/artifact-manifest.mjs';
+import { readPackResult } from '../../../scripts/npm-pack-result.mjs';
+
+test('packaging accepts one expected archive from npm 11 arrays and npm 12 name maps', () => {
+  const name = 'beauticode-desktop';
+  const artifact = { name, version: '1.1.0-rc.0', filename: 'beauticode-desktop-1.1.0-rc.0.tgz' };
+  for (const result of [[artifact], { [name]: artifact }]) {
+    assert.deepEqual(readPackResult(JSON.stringify(result), name), artifact);
+  }
+  for (const result of [[], {}, null, [artifact, artifact], { other: artifact },
+    [{ ...artifact, name: 'other' }], [{ ...artifact, filename: '../other.tgz' }]]) {
+    assert.throws(() => readPackResult(JSON.stringify(result), name));
+  }
+});
 
 test('packed tarball covers its full file inventory and detects modified content', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-phase1-pack-'));
@@ -16,7 +29,7 @@ test('packed tarball covers its full file inventory and detects modified content
   const npm = process.env.npm_execpath || (process.platform === 'win32' ? path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js') : null);
   const pack = spawnSync(npm ? process.execPath : 'npm', npm ? [npm, 'pack', '--ignore-scripts', '--json'] : ['pack', '--ignore-scripts', '--json'], { cwd: stage, encoding: 'utf8', windowsHide: true });
   assert.equal(pack.status, 0, pack.stderr);
-  const artifact = JSON.parse(pack.stdout)[0];
+  const artifact = readPackResult(pack.stdout, 'beauticode-desktop');
   const unpack = path.join(root, 'unpacked');
   await fs.mkdir(unpack);
   const extracted = spawnSync('tar', ['-xf', path.join(stage, artifact.filename), '-C', unpack], { encoding: 'utf8', windowsHide: true });

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { stageDshPlugin } from '../../../scripts/pack-dsh-plugin.mjs';
+import { readPackResult } from '../../../scripts/npm-pack-result.mjs';
 
 test('packaged DSH help and version remain read-only after tarball extraction', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-cli-tarball-'));
@@ -18,7 +19,7 @@ test('packaged DSH help and version remain read-only after tarball extraction', 
     cwd: stage, encoding: 'utf8', windowsHide: true, shell: useShell,
   });
   assert.equal(pack.status, 0, pack.stderr);
-  const artifact = JSON.parse(pack.stdout)[0];
+  const artifact = readPackResult(pack.stdout, 'beauticode-dsh');
   const unpack = path.join(root, 'unpacked');await fs.mkdir(unpack);
   assert.equal(spawnSync('tar', ['-xf', path.join(stage, artifact.filename), '-C', unpack], { encoding: 'utf8', windowsHide: true }).status, 0);
   const { runCli } = await import(pathToFileURL(path.join(unpack, 'package/cli.js')).href);

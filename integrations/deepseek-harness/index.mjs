@@ -163,9 +163,12 @@ function publicStatus(current, modes, clients, clientStates) {
       (modes.tone === "auto" || ack.resolvedTone === modes.tone) &&
       (ack.muted === modes.muted || (modes.muted === false && ack.blocked === true)),
   );
-  const playback =
-    activeAcks.find((ack) => ack.ok === true && ack.playback?.hasVideo === true)
-      ?.playback ?? null;
+  // A hidden player's paused frame may be minutes behind. Never turn it
+  // into a new progress sample, even when every window is in the background.
+  const visiblePlayers = activeAcks.filter(ack =>
+    ack.ok && ack.visible && ack.videoReady && ack.playback?.hasVideo);
+  const owner = visiblePlayers.find(ack => !ack.playback.paused) ?? visiblePlayers[0];
+  const playback = owner?.playback ?? null;
   // Only an explicit renderer error is terminal. Older clients may send a
   // transient ok:false heartbeat while a large video is still warming up.
   const failedAcks = activeAcks.filter(
