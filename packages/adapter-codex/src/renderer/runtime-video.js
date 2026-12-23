@@ -133,7 +133,7 @@
             await waiter.wait(video, ["loadeddata", "canplay", "playing"], () => video.readyState >= 2);
             if (!isCurrent() || lifecycle.failed)
                 return false;
-            if (video.paused && video.readyState >= 2) {
+            if (video.paused && video.readyState >= 2 && !lifecycle.userPaused) {
                 try {
                     const p2 = video.play();
                     if (p2 && typeof p2.then === "function")
@@ -147,7 +147,7 @@
         if (video.readyState >= 2 || !video.paused || video.currentTime > 0) {
             lifecycle.markReady();
         }
-        else {
+        else if (!lifecycle.userPaused) {
             // Still decoding — keep pending; events / retry will reveal.
             lifecycle.setPending(true);
             lifecycle.retryTransientVideo();
@@ -286,7 +286,7 @@
                         lifecycle.markReady();
                     }
                 }).catch((err) => {
-                    if (!isCurrent())
+                    if (!isCurrent() || lifecycle.userPaused)
                         return;
                     if (lifecycle.isTransientVideoError(err, video) && lifecycle.retryTransientVideo())
                         return;

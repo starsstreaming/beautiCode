@@ -1,13 +1,26 @@
 /* Private state belongs to this module; callers receive operations and read-only views. */
 (({ stage, getHandoff, isCurrent, isDocHidden, lifecycle, controls, revoke }) => {
     // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-    function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
+    function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause) {
       if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
       let disposed = false, away = false, battery, pausedHere = false;
       let retry, attempts = 0, resuming = false;
+      // Media events arrive asynchronously. A pause we queued while hidden
+      // can still arrive after play() starts, before a user's own pause.
+      let policyPauses = 0, cancelled = false;
+      function onPause() {
+        if (policyPauses > 0) { policyPauses--; return; }
+        if (away || document.hidden || document.visibilityState === "hidden") return;
+        cancelled = true;
+        pausedHere = false;
+        attempts = 0;
+        if (retry) clearTimeout(retry);
+        retry = null;
+        onUserPause?.();
+      }
       function interrupted() {
         resuming = false;
-        if (disposed || !video.paused || video.error || video.ended) return;
+        if (disposed || cancelled || !video.paused || video.error || video.ended) return;
         pausedHere = true;
         if (!retry && attempts < 2) {
           attempts++;
@@ -20,11 +33,13 @@
         if (away || document.hidden || document.visibilityState === "hidden" || low) {
           if (!video.paused && !video.ended) {
             pausedHere = true;
+            policyPauses++;
             video.pause();
           }
-        } else if ((pausedHere || pendingStart?.()) && !resuming) {
+        } else if ((pausedHere || (!cancelled && pendingStart?.())) && !resuming) {
           pausedHere = false;
           if (video.paused && !video.ended && !video.error) {
+            cancelled = false;
             resuming = true;
             try {
               Promise.resolve(resume()).then(() => {
@@ -36,13 +51,18 @@
           }
         }
       }
+      function onPlay() {
+        cancelled = false;
+        sync();
+      }
       const hide = () => { away = true; sync(); };
       const show = () => { away = false; sync(); };
       const view = document.defaultView;
       view?.addEventListener("pagehide", hide);
       view?.addEventListener("pageshow", show);
       document.addEventListener?.("visibilitychange", sync);
-      video.addEventListener("play", sync);
+      video.addEventListener("play", onPlay);
+      video.addEventListener("pause", onPause);
       sync();
       try {
         globalThis.navigator?.getBattery?.().then(manager => {
@@ -60,7 +80,8 @@
         view?.removeEventListener("pagehide", hide);
         view?.removeEventListener("pageshow", show);
         document.removeEventListener?.("visibilitychange", sync);
-        video.removeEventListener("play", sync);
+        video.removeEventListener("play", onPlay);
+        video.removeEventListener("pause", onPause);
         battery?.removeEventListener?.("chargingchange", sync);
         battery?.removeEventListener?.("levelchange", sync);
       };
@@ -138,26 +159,26 @@
         lifecycle.markFailed(err);
     };
     const onStalled = () => {
-        if (!isCurrent() || lifecycle.failed)
+        if (!isCurrent() || lifecycle.failed || lifecycle.userPaused)
             return;
         lifecycle.setPending(true);
         lifecycle.retryTransientVideo();
     };
     const onAbort = () => {
-        if (!isCurrent() || lifecycle.failed)
+        if (!isCurrent() || lifecycle.failed || lifecycle.userPaused)
             return;
         // Abort during source swap is normal — never hard-fail.
         lifecycle.setPending(true);
         lifecycle.retryTransientVideo();
     };
     const onEmptied = () => {
-        if (!isCurrent() || lifecycle.failed || !video.src)
+        if (!isCurrent() || lifecycle.failed || lifecycle.userPaused || !video.src)
             return;
         lifecycle.setPending(true);
         lifecycle.retryTransientVideo();
     };
     const onEnded = () => {
-        if (!isCurrent() || lifecycle.failed || isDocHidden())
+        if (!isCurrent() || lifecycle.failed || lifecycle.userPaused || isDocHidden())
             return;
         try {
             video.currentTime = 0;
@@ -165,16 +186,24 @@
         catch (_) { }
         Promise.resolve(video.play?.())
             .then(() => {
-            if (isCurrent()) {
+            if (isCurrent() && !lifecycle.userPaused) {
                 lifecycle.setPending(false);
                 if (!lifecycle.ready)
                     lifecycle.markReady();
             }
         })
             .catch(() => {
+            if (!isCurrent() || lifecycle.userPaused)
+                return;
             lifecycle.setPending(true);
             lifecycle.retryTransientVideo();
         });
+    };
+    const onPlay = () => {
+        if (!isCurrent() || lifecycle.failed)
+            return;
+        if (lifecycle.userPaused)
+            lifecycle.clearUserPaused?.();
     };
     const onTimeUpdate = () => {
         if (!isCurrent() || lifecycle.failed)
@@ -193,6 +222,7 @@
         loadeddata: onReady,
         canplay: onReady,
         playing: onReady,
+        play: onPlay,
         loadedmetadata: onLoadedMetadata,
         error: onError,
         stalled: onStalled,
@@ -207,13 +237,25 @@
     stage.appendChild(video);
     // Hidden-shell startup can suspend before the first play event, so the
     // energy policy never acquired a pause. Recover only that pending startup.
-    const pendingStart = () => lifecycle.pending && !lifecycle.ready && !lifecycle.failed;
-    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility, pendingStart);
+    const pendingStart = () => lifecycle.pending && !lifecycle.ready && !lifecycle.failed && !lifecycle.userPaused;
+    const onUserPause = () => {
+        if (!isCurrent() || lifecycle.failed)
+            return;
+        lifecycle.markUserPaused?.();
+    };
+    const stopEnergy = bindSmartEnergy(video, lifecycle.onVisibility, pendingStart, onUserPause);
     const onReveal = () => { if (pendingStart() && !isDocHidden()) lifecycle.onVisibility(); };
-    if (!stopEnergy) document.addEventListener?.("visibilitychange", onReveal);
+    const onNoEnergyPause = () => { if (!isDocHidden()) onUserPause(); };
+    if (!stopEnergy) {
+        document.addEventListener?.("visibilitychange", onReveal);
+        video.addEventListener("pause", onNoEnergyPause);
+    }
     return { video, dispose() {
             stopEnergy?.();
-            if (!stopEnergy) document.removeEventListener?.("visibilitychange", onReveal);
+            if (!stopEnergy) {
+                document.removeEventListener?.("visibilitychange", onReveal);
+                video.removeEventListener("pause", onNoEnergyPause);
+            }
             for (const [event, handler] of Object.entries(handlers))
                 video.removeEventListener(event, handler);
         } };

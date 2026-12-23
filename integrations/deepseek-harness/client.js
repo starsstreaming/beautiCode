@@ -1303,13 +1303,26 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
   }
 
   // Standalone renderer payloads share this policy (checked by smart-energy.test.js).
-  function bindSmartEnergy(video, resume = () => video.play(), pendingStart) {
+  function bindSmartEnergy(video, resume = () => video.play(), pendingStart, onUserPause) {
     if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
     let disposed = false, away = false, battery, pausedHere = false;
     let retry, attempts = 0, resuming = false;
+    // Media events arrive asynchronously. A pause we queued while hidden
+    // can still arrive after play() starts, before a user's own pause.
+    let policyPauses = 0, cancelled = false;
+    function onPause() {
+      if (policyPauses > 0) { policyPauses--; return; }
+      if (away || document.hidden || document.visibilityState === "hidden") return;
+      cancelled = true;
+      pausedHere = false;
+      attempts = 0;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      onUserPause?.();
+    }
     function interrupted() {
       resuming = false;
-      if (disposed || !video.paused || video.error || video.ended) return;
+      if (disposed || cancelled || !video.paused || video.error || video.ended) return;
       pausedHere = true;
       if (!retry && attempts < 2) {
         attempts++;
@@ -1322,11 +1335,13 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       if (away || document.hidden || document.visibilityState === "hidden" || low) {
         if (!video.paused && !video.ended) {
           pausedHere = true;
+          policyPauses++;
           video.pause();
         }
-      } else if ((pausedHere || pendingStart?.()) && !resuming) {
+      } else if ((pausedHere || (!cancelled && pendingStart?.())) && !resuming) {
         pausedHere = false;
         if (video.paused && !video.ended && !video.error) {
+          cancelled = false;
           resuming = true;
           try {
             Promise.resolve(resume()).then(() => {
@@ -1338,13 +1353,18 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         }
       }
     }
+    function onPlay() {
+      cancelled = false;
+      sync();
+    }
     const hide = () => { away = true; sync(); };
     const show = () => { away = false; sync(); };
     const view = document.defaultView;
     view?.addEventListener("pagehide", hide);
     view?.addEventListener("pageshow", show);
     document.addEventListener?.("visibilitychange", sync);
-    video.addEventListener("play", sync);
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
     sync();
     try {
       globalThis.navigator?.getBattery?.().then(manager => {
@@ -1362,7 +1382,8 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       view?.removeEventListener("pagehide", hide);
       view?.removeEventListener("pageshow", show);
       document.removeEventListener?.("visibilitychange", sync);
-      video.removeEventListener("play", sync);
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("pause", onPause);
       battery?.removeEventListener?.("chargingchange", sync);
       battery?.removeEventListener?.("levelchange", sync);
     };
