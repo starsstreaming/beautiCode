@@ -558,9 +558,20 @@ function bindSmartEnergy(video, resume = () => video.play()) {
   if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
   let disposed = false, away = false, battery, pausedHere = false;
   let retry, attempts = 0, resuming = false;
+  // Media events arrive asynchronously. A pause we queued while hidden
+  // can still arrive after play() starts, before a user's own pause.
+  let policyPauses = 0, cancelled = false;
+  function onPause() {
+    if (policyPauses > 0) { policyPauses--; return; }
+    cancelled = true;
+    pausedHere = false;
+    attempts = 0;
+    if (retry) clearTimeout(retry);
+    retry = null;
+  }
   function interrupted() {
     resuming = false;
-    if (disposed || !video.paused || video.error || video.ended) return;
+    if (disposed || cancelled || !video.paused || video.error || video.ended) return;
     pausedHere = true;
     if (!retry && attempts < 2) {
       attempts++;
@@ -573,11 +584,13 @@ function bindSmartEnergy(video, resume = () => video.play()) {
     if (away || document.hidden || document.visibilityState === "hidden" || low) {
       if (!video.paused && !video.ended) {
         pausedHere = true;
+        policyPauses++;
         video.pause();
       }
     } else if (pausedHere && !resuming) {
       pausedHere = false;
       if (video.paused && !video.ended && !video.error) {
+        cancelled = false;
         resuming = true;
         try {
           Promise.resolve(resume()).then(() => {
@@ -596,6 +609,7 @@ function bindSmartEnergy(video, resume = () => video.play()) {
   view?.addEventListener("pageshow", show);
   document.addEventListener?.("visibilitychange", sync);
   video.addEventListener("play", sync);
+  video.addEventListener("pause", onPause);
   sync();
   try {
     globalThis.navigator?.getBattery?.().then(manager => {
@@ -614,6 +628,7 @@ function bindSmartEnergy(video, resume = () => video.play()) {
     view?.removeEventListener("pageshow", show);
     document.removeEventListener?.("visibilitychange", sync);
     video.removeEventListener("play", sync);
+    video.removeEventListener("pause", onPause);
     battery?.removeEventListener?.("chargingchange", sync);
     battery?.removeEventListener?.("levelchange", sync);
   };

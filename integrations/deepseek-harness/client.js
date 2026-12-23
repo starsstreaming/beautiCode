@@ -571,16 +571,17 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     // videoReady=false means the poster is live and the first frame upgrades
     // in place. Only ok=false is a renderer verdict the host will act on.
     const videoReady = extra.videoReady !== false;
+    const shown = visible && !document.hidden && document.visibilityState !== "hidden";
     await postAck({
       kind: "render",
       generation: payload.generation,
       media: payload.media,
       ok,
-      visible,
+      visible: shown,
       error,
       ...(payload.media === "video" ? { videoReady } : {}),
       playback:
-        ok && committedPayload === payload && payload.media === "video" && videoReady
+        ok && shown && committedPayload === payload && payload.media === "video" && videoReady
           ? playbackSnapshot(activeVideo())
           : null,
     });
@@ -1307,9 +1308,20 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     if (document.documentElement?.getAttribute?.("data-bc-smart-energy") === "off") return;
     let disposed = false, away = false, battery, pausedHere = false;
     let retry, attempts = 0, resuming = false;
+    // Media events arrive asynchronously. A pause we queued while hidden
+    // can still arrive after play() starts, before a user's own pause.
+    let policyPauses = 0, cancelled = false;
+    function onPause() {
+      if (policyPauses > 0) { policyPauses--; return; }
+      cancelled = true;
+      pausedHere = false;
+      attempts = 0;
+      if (retry) clearTimeout(retry);
+      retry = null;
+    }
     function interrupted() {
       resuming = false;
-      if (disposed || !video.paused || video.error || video.ended) return;
+      if (disposed || cancelled || !video.paused || video.error || video.ended) return;
       pausedHere = true;
       if (!retry && attempts < 2) {
         attempts++;
@@ -1322,11 +1334,13 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       if (away || document.hidden || document.visibilityState === "hidden" || low) {
         if (!video.paused && !video.ended) {
           pausedHere = true;
+          policyPauses++;
           video.pause();
         }
       } else if (pausedHere && !resuming) {
         pausedHere = false;
         if (video.paused && !video.ended && !video.error) {
+          cancelled = false;
           resuming = true;
           try {
             Promise.resolve(resume()).then(() => {
@@ -1345,6 +1359,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     view?.addEventListener("pageshow", show);
     document.addEventListener?.("visibilitychange", sync);
     video.addEventListener("play", sync);
+    video.addEventListener("pause", onPause);
     sync();
     try {
       globalThis.navigator?.getBattery?.().then(manager => {
@@ -1363,6 +1378,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
       view?.removeEventListener("pageshow", show);
       document.removeEventListener?.("visibilitychange", sync);
       video.removeEventListener("play", sync);
+      video.removeEventListener("pause", onPause);
       battery?.removeEventListener?.("chargingchange", sync);
       battery?.removeEventListener?.("levelchange", sync);
     };
@@ -1936,7 +1952,7 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
     events.onmessage = onEvent;
   }
 
-  const heartbeat = setInterval(() => {
+  function reportCurrentRender() {
     if (
       !committedPayload ||
       activePayload !== committedPayload ||
@@ -1976,12 +1992,17 @@ html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;
         videoReady: slot.dataset.bcVideoReady === "true",
       }).catch(() => {});
     }
-  }, 1_000);
+  }
+  // Hidden tabs may throttle or freeze the heartbeat. Relinquish ownership
+  // on the visibility event while the renderer is still scheduled.
+  document.addEventListener?.("visibilitychange", reportCurrentRender);
+  const heartbeat = setInterval(reportCurrentRender, 1_000);
 
   function disposeBridge(event) {
     if (event?.persisted || disposed) return;
     disposed = true;
     window.removeEventListener?.("pagehide", disposeBridge);
+    document.removeEventListener?.("visibilitychange", reportCurrentRender);
     clearInterval(heartbeat);
     events?.close?.();
     applyController?.abort();

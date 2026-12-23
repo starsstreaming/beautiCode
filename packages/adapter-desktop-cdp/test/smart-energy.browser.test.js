@@ -46,7 +46,7 @@ test("disposal removes listeners even with late, rejected or missing Battery API
     deferred.resolve(battery);
     await Promise.resolve();
     assert.equal(video.paused, false);
-    for (const [target, event] of [[document, "visibilitychange"], [video, "play"],
+    for (const [target, event] of [[document, "visibilitychange"], [video, "play"], [video, "pause"],
       [document.defaultView, "pageshow"], [document.defaultView, "pagehide"],
       [battery, "chargingchange"], [battery, "levelchange"]]) {
       assert.equal(getEventListeners(target, event).length, 0, event);
@@ -114,7 +114,12 @@ async function mount(page, host, disabled = false) {
         return { close() { window.closedStreams = (window.closedStreams || 0) + 1; } };
       }};
       const nativeFetch = window.fetch.bind(window);
-      window.fetch = (url, opts) => url === "/__beauticode/ack" ? Promise.resolve(new Response("{}")) : nativeFetch(url, opts);
+      window.fetch = (url, opts) => {
+        if (url !== "/__beauticode/ack") return nativeFetch(url, opts);
+        const ack = JSON.parse(opts.body);
+        if (ack.kind === "render") window.lastRender = ack;
+        return Promise.resolve(new Response("{}"));
+      };
     });
     await page.addScriptTag({ content: client });
     await page.evaluate(async ({ videoUrl, poster }) => {
@@ -167,6 +172,16 @@ browserTest("real videos pause only for active constraints and release their own
         window.v = stage?.querySelector("video") || stage?.querySelector("iframe")?.contentDocument?.querySelector("video");
         return v?.readyState >= 2 && !v.paused && v.currentTime > 0;
       }, null, { timeout: 5000 });
+      if (host === "dsh") {
+        const hidden = await page.evaluate(() => {
+          visibility(true);
+          return lastRender;
+        });
+        assert.equal(hidden.visible, false);
+        assert.equal(hidden.playback, null);
+        await page.evaluate(() => visibility(false));
+        await page.waitForFunction(() => lastRender.visible && lastRender.playback?.paused === false);
+      }
       assert.deepEqual(await page.evaluate(() => {
         v.muted = false;
         visibility(true);
@@ -221,6 +236,30 @@ browserTest("real videos pause only for active constraints and release their own
       assert.deepEqual(errors, []);
     });
   }
+  await t.test("manual pause during a pending seek cancels the energy resume", async t => {
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    const dispose = await mount(page, "desktop");
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0);
+    const result = await page.evaluate(async () => {
+      const video = document.querySelector("video");
+      video.muted = true;
+      visibility(true);
+      // Seeking stalls play() until Chromium has a new frame, so the pause
+      // interrupts a real pending promise rather than a completed resume.
+      video.currentTime = video.duration / 2;
+      visibility(false);
+      const resuming = !video.paused;
+      video.pause();
+      await new Promise(resolve => setTimeout(resolve, 800));
+      const stillPaused = video.paused;
+      visibility(true);
+      visibility(false);
+      return { resuming, stillPaused, afterShow: video.paused };
+    });
+    assert.deepEqual(result, { resuming: true, stillPaused: true, afterShow: true });
+    await dispose();
+  });
   await t.test("opt out before mounting", async () => {
     const page = await browser.newPage();
     const dispose = await mount(page, "desktop", true);
