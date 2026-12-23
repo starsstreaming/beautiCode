@@ -215,12 +215,17 @@ test("manager preserves detail drafts and distinguishes post-commit read failure
   assert.doesNotMatch(bannerText, /未提交/);
   assert.equal(await saveButton.isDisabled(), true);
   assert.equal(await page.locator("#batch-favorite").isDisabled(), true);
+  const favoriteButton = page.locator('.theme-card[data-id="a"] [data-mutation="favorite"]');
+  assert.equal(await favoriteButton.isDisabled(), true);
+  await page.selectOption("#sort-select", "name-desc");
+  assert.equal(await favoriteButton.isDisabled(), true);
 
   // Recover via refresh
   await page.locator("#refresh-button").click();
   await page.waitForFunction(() => !document.querySelector("#refresh-button").disabled && !document.querySelector("#banner.error"));
   assert.equal(await nameField.inputValue(), "persisted");
   assert.equal(await saveButton.isDisabled(), false);
+  assert.equal(await favoriteButton.isDisabled(), false);
 
   // Guard across revision
   await nameField.fill("stale-draft");

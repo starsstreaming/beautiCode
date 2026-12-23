@@ -282,6 +282,9 @@ function render() {
 }
 
 function syncSelectionControls(cards) {
+  if (state.refreshRequired) {
+    for (const button of elements.list.querySelectorAll('[data-mutation]')) button.disabled = true;
+  }
   const visibleIds = cards.filter(card => !card.querySelector('.card-select').disabled).map(card => card.dataset.id);
   const selectedVisible = visibleIds.filter(id => state.selected.has(id));
   elements.selectAll.checked = visibleIds.length > 0 && selectedVisible.length === visibleIds.length;

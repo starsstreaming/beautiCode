@@ -82,6 +82,7 @@ export function createCard(theme, { selectDetail, setSelected, changeLibrary, ap
   const favorite = document.createElement('button');
   favorite.type = 'button';
   favorite.className = 'button button-small';
+  favorite.dataset.mutation = 'favorite';
   favorite.textContent = theme.favorite ? '取消收藏' : '收藏';
   favorite.addEventListener('click', () => changeLibrary('edit', [theme.id], { favorite: !theme.favorite }, {
     success: theme.favorite ? '已取消收藏' : '已加入收藏',
@@ -89,6 +90,7 @@ export function createCard(theme, { selectDetail, setSelected, changeLibrary, ap
   const apply = document.createElement('button');
   apply.type = 'button';
   apply.className = 'button button-small';
+  apply.dataset.mutation = 'apply';
   apply.textContent = '启用';
   apply.disabled = theme.missing;
   favorite.disabled = theme.builtin;

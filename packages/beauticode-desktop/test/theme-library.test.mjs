@@ -81,6 +81,15 @@ async function fixture(t) {
   return { temp, store, ids, from, to, inspect, change };
 }
 
+test("a saved library edit is not rejected if refreshing its previews fails", async t => {
+  const { store, ids, inspect } = await fixture(t);
+  const request = { revision: (await inspect()).view.revision, ids: [ids[0]], action: "edit", patch: { name: "Saved" } };
+  const result = await changeLibrary(store, "codex", request, () => { throw new Error("preview unavailable"); });
+  assert.deepEqual(result, { committed: true, refreshFailed: true });
+  assert.equal((await inspect()).view.themes.find(row => row.id === ids[0]).name, "Saved");
+  await assert.rejects(changeLibrary(store, "codex", request), /刷新/);
+});
+
 function failAfterApply(t, store) {
   const apply = store.useSavedTheme.bind(store);
   t.mock.method(store, "useSavedTheme", async id => {
