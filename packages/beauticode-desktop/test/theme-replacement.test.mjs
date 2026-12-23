@@ -3,9 +3,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { BackgroundStore } from "../src/theme-core.mjs";
+import { BackgroundStore, mutateLibrary } from "../src/theme-core.mjs";
 import { exportThemes, importThemes } from "../src/theme-archive.mjs";
 import { changeLibrary, inspectLibrary, relink } from "../src/theme-library.mjs";
+import { recoverDeleted } from "../src/theme-recovery.mjs";
 
 const png = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
@@ -314,4 +315,121 @@ test("relinking an active local video to a different local video fences old guar
     assert.equal(resumed.ok, true);
     assert.equal(await store.getSavedThemeVideoPosition(id), 36.75);
   }
+});
+
+test("rollback after same-ID replacement cannot un-fence old video progress or current marker", async t => {
+  const { target, imagePath, video1Path, video2Path, exportVideoWithId } = await fixture(t);
+
+  await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const { id } = await target.saveCurrentTheme("Video One", { videoPositionSec: 12.5 });
+  const applied = await target.useSavedTheme(id);
+  const oldGen = applied.manifest.generation;
+
+  const archive = await exportVideoWithId(id, "Video Two", video2Path, 47.25);
+  await importThemes(target, { directory: archive, mode: "replace", confirm: true });
+
+  // A failed switch rollback bumps active.generation past minActiveGeneration.
+  const snap = await target.snapshot();
+  assert.equal(snap.manifest.savedThemeId, undefined);
+  await target.commitImport({ type: "image", imagePath });
+  const restored = await target.restoreSnapshot(snap);
+  assert.ok(restored.generation > oldGen + 1);
+  assert.equal(restored.savedThemeId, undefined);
+  assert.equal((await inspectLibrary(target, "codex")).view.themes.find(item => item.id === id)?.current, false);
+
+  const staleAfterRollback = await target.updateSavedThemeVideoPosition(id, 99.5, {
+    expectedGeneration: restored.generation,
+    sampledAt: Date.now() + 5000,
+  });
+  assert.equal(staleAfterRollback.ok, false);
+  assert.equal(staleAfterRollback.stale, "generation");
+  assert.equal(await target.getSavedThemeVideoPosition(id), 47.25);
+});
+
+test("guarded writes require positive active binding even after delete-and-reimport or across sibling themes", async t => {
+  const { target, imagePath, video1Path, video2Path, exportVideoWithId } = await fixture(t);
+
+  // Active video saved via saveCurrentTheme (active.savedThemeId is absent).
+  const initial = await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const { id } = await target.saveCurrentTheme("Original", { videoPositionSec: 11 });
+  const archive = await exportVideoWithId(id, "Replacement", video2Path, 44.5);
+
+  // Delete then re-import with same ID (action === "import", not "replace").
+  assert.equal(await target.deleteSavedTheme(id), true);
+  const imported = await importThemes(target, { directory: archive, mode: "keep", confirm: true });
+  assert.equal(imported.items[0].action, "import");
+
+  const stale = await target.updateSavedThemeVideoPosition(id, 88.5, {
+    expectedGeneration: initial.generation,
+    sampledAt: Date.now() + 5000,
+  });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.stale, "generation");
+  assert.equal(await target.getSavedThemeVideoPosition(id), 44.5);
+
+  // Unrelated video theme B cannot receive guarded writes from active video theme A.
+  await target.useSavedTheme(id);
+  const activeGen = (await target.readActiveManifest()).generation;
+  const archiveB = await exportVideoWithId("theme-sibling-b", "Sibling B", video1Path, 7.25);
+  await importThemes(target, { directory: archiveB, confirm: true });
+  const crossTheme = await target.updateSavedThemeVideoPosition("theme-sibling-b", 60, {
+    expectedGeneration: activeGen,
+    sampledAt: Date.now() + 5000,
+  });
+  assert.equal(crossTheme.ok, false);
+  assert.equal(crossTheme.stale, "generation");
+  assert.equal(await target.getSavedThemeVideoPosition("theme-sibling-b"), 7.25);
+});
+
+test("loadSavedTheme to commitImport rejects a concurrent same-ID replacement", async t => {
+  const { target, imagePath, video1Path, video2Path, exportVideoWithId } = await fixture(t);
+
+  await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const { id } = await target.saveCurrentTheme("Video One", { videoPositionSec: 15 });
+  const loaded = await target.loadSavedTheme(id);
+
+  // Another process replaces the saved theme before commitImport runs.
+  const archive = await exportVideoWithId(id, "Video Two", video2Path, 55);
+  await importThemes(target, { directory: archive, mode: "replace", confirm: true });
+
+  await assert.rejects(() => target.commitImport(loaded.input), /changed during apply/i);
+});
+
+test("recoverDeleted fences stale older snapshots of an active ID while preserving exact undo", async t => {
+  const { target, imagePath, video1Path, video2Path, exportVideoWithId } = await fixture(t);
+
+  await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const { id } = await target.saveCurrentTheme("Video One", { videoPositionSec: 10 });
+  // Snapshot 1 holds Video One.
+  await mutateLibrary(target, async staged => {
+    await fs.rm(path.join(staged, id), { recursive: true });
+  });
+  const snapVideo1 = (await fs.readdir(target.paths.snapshotsDir)).find(name => name.startsWith("library-"));
+
+  // Import & activate Video Two under the same ID, then delete it (creates Snapshot 2 with Video Two).
+  const archive2 = await exportVideoWithId(id, "Video Two", video2Path, 50);
+  await importThemes(target, { directory: archive2, confirm: true });
+  const applied2 = await target.useSavedTheme(id);
+  const gen2 = applied2.manifest.generation;
+  const beforeSnap2 = new Set(await fs.readdir(target.paths.snapshotsDir));
+  await mutateLibrary(target, async staged => {
+    await fs.rm(path.join(staged, id), { recursive: true });
+  });
+  const snapVideo2 = (await fs.readdir(target.paths.snapshotsDir)).find(name => name.startsWith("library-") && !beforeSnap2.has(name));
+
+  // Recovering OLD Video One while Video Two is active must fence it.
+  await recoverDeleted(target, { snapshot: snapVideo1, ids: [id], confirm: true });
+  assert.equal((await inspectLibrary(target, "codex")).view.themes.find(item => item.id === id)?.current, false);
+  const blocked = await target.updateSavedThemeVideoPosition(id, 99, { expectedGeneration: gen2 });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.stale, "generation");
+  assert.equal(await target.getSavedThemeVideoPosition(id), 10);
+
+  // Deleting and recovering exact active Video Two (undo) preserves binding seamlessly.
+  await target.deleteSavedTheme(id);
+  await recoverDeleted(target, { snapshot: snapVideo2, ids: [id], confirm: true });
+  assert.equal((await inspectLibrary(target, "codex")).view.themes.find(item => item.id === id)?.current, true);
+  const allowed = await target.updateSavedThemeVideoPosition(id, 52.5, { expectedGeneration: gen2 });
+  assert.equal(allowed.ok, true);
+  assert.equal(await target.getSavedThemeVideoPosition(id), 52.5);
 });

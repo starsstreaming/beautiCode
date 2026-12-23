@@ -171,17 +171,26 @@ export class DshSession implements HostSession {
   }
 
   // Rollback creates a new generation. Only inherit it if the snapshot was
-  // ours, checked under the same re-entrant lease as the transaction.
-  private async runTransaction(run: () => Promise<ApplyResult>): Promise<ApplyResult> {
+  // ours and the theme is still bound (not replaced, relinked, or deleted),
+  // checked under the same re-entrant lease as the transaction.
+  private async runTransaction(
+    run: (snapshotThemeId?: string | null) => Promise<ApplyResult>,
+  ): Promise<ApplyResult> {
     const theme = this.activeTheme;
     if (!theme) return run();
     try {
       return await this.store.withExclusiveMutation(async () => {
         const before = await this.store.readActiveManifest();
-        const result = await run();
+        const stillBound =
+          before.generation === theme.generation &&
+          (await this.store.isSavedThemeBoundToActive(theme.id, before));
+        const result = await run(stillBound ? theme.id : null);
         if (!result.ok && result.rolledBack && this.activeTheme === theme) {
-          const { generation } = await this.store.readActiveManifest();
-          this.bindTheme(before.generation === theme.generation ? { ...theme, generation } : null);
+          const restored = await this.store.readActiveManifest();
+          const restoredBound =
+            stillBound &&
+            (await this.store.isSavedThemeBoundToActive(theme.id, restored));
+          this.bindTheme(restoredBound ? { ...theme, generation: restored.generation } : null);
         }
         return result;
       });
@@ -224,10 +233,11 @@ export class DshSession implements HostSession {
         reportBackgroundSwitch: true,
       });
       const saved = { theme: null as SavedThemeInfo | null };
-      const result = await this.runTransaction(() => tx.run(
+      const result = await this.runTransaction((snapshotThemeId) => tx.run(
         input,
         themeName
           ? {
+              snapshotThemeId,
               beforeFinalize: async () => {
                 // Persist the initial seek so a restore before the periodic
                 // progress writer runs still resumes at the requested position.
@@ -265,7 +275,7 @@ export class DshSession implements HostSession {
                 }
               },
             }
-          : undefined,
+          : { snapshotThemeId },
       ));
       if (result.ok) {
         const id = saved.theme?.id ?? restoredId;

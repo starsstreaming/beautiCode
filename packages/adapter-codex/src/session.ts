@@ -351,17 +351,26 @@ export class BeautiSession implements HostSession {
   }
 
   // Rollback creates a new generation. Only inherit it if the snapshot was
-  // ours, checked under the same re-entrant lease as the transaction.
-  private async runTransaction(run: () => Promise<ApplyResult>): Promise<ApplyResult> {
+  // ours and the theme is still bound (not replaced, relinked, or deleted),
+  // checked under the same re-entrant lease as the transaction.
+  private async runTransaction(
+    run: (snapshotThemeId?: string | null) => Promise<ApplyResult>,
+  ): Promise<ApplyResult> {
     const theme = this.activeTheme;
     if (!theme) return run();
     try {
       return await this.store.withExclusiveMutation(async () => {
         const before = await this.store.readActiveManifest();
-        const result = await run();
+        const stillBound =
+          before.generation === theme.generation &&
+          (await this.store.isSavedThemeBoundToActive(theme.id, before));
+        const result = await run(stillBound ? theme.id : null);
         if (!result.ok && result.rolledBack && this.activeTheme === theme) {
-          const { generation } = await this.store.readActiveManifest();
-          this.bindTheme(before.generation === theme.generation ? { ...theme, generation } : null);
+          const restored = await this.store.readActiveManifest();
+          const restoredBound =
+            stillBound &&
+            (await this.store.isSavedThemeBoundToActive(theme.id, restored));
+          this.bindTheme(restoredBound ? { ...theme, generation: restored.generation } : null);
         }
         return result;
       });
@@ -403,7 +412,8 @@ export class BeautiSession implements HostSession {
       });
       // Keep the store lease and rollback snapshot until the theme is durable.
       const saved: { theme?: SavedThemeInfo } = {};
-      const result = await this.runTransaction(() => tx.run(input, themeName === undefined ? undefined : {
+      const result = await this.runTransaction((snapshotThemeId) => tx.run(input, themeName === undefined ? { snapshotThemeId } : {
+        snapshotThemeId,
         beforeFinalize: async () => {
           this.savingTheme = true;
           try {
@@ -772,7 +782,7 @@ export class BeautiSession implements HostSession {
         offline: false,
         reportBackgroundSwitch: true,
       });
-      const result = await this.runTransaction(() => tx.run(saved.input));
+      const result = await this.runTransaction((snapshotThemeId) => tx.run(saved.input, { snapshotThemeId }));
       if (!result.ok) return result;
 
       this.bindTheme(saved.input.type === "clear" ? null : {

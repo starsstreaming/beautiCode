@@ -534,10 +534,27 @@ export class BackgroundStore {
     return this.#withWriteLock(fn);
   }
 
-  async snapshot(): Promise<BackgroundSnapshot> {
+  // A save-as can supersede the active manifest's id without changing its generation.
+  // Pin the library selection observed under this lease before rollback advances it,
+  // and drop any savedThemeId that has already been fenced or removed.
+  async snapshot(selectedThemeId?: string | null): Promise<BackgroundSnapshot> {
     return this.#withWriteLock(async () => {
       await this.init();
       const manifest = await this.readActiveManifest();
+      if (selectedThemeId === null) delete manifest.savedThemeId;
+      else if (selectedThemeId !== undefined) {
+        if (!manifest.background || !isSafeThemeId(selectedThemeId)) {
+          throw new MediaValidationError("Invalid saved theme id.");
+        }
+        manifest.savedThemeId = selectedThemeId;
+      }
+      if (
+        manifest.savedThemeId &&
+        !this.#isBundledThemeId(manifest.savedThemeId) &&
+        await this.#isSavedThemeFencedOrMissing(manifest.savedThemeId, manifest.generation)
+      ) {
+        delete manifest.savedThemeId;
+      }
       const id = `snap-${Date.now()}-${process.pid}-${crypto.randomUUID()}`;
       const dir = path.join(this.paths.snapshotsDir, id);
       if (!isPathInsideRoot(this.paths.root, dir)) {
@@ -597,6 +614,33 @@ export class BackgroundStore {
   async commitImport(input: ApplyInput): Promise<BackgroundManifest> {
     return this.#withWriteLock(async () => {
       await this.init();
+      if (input.type !== "clear" && input.savedThemeId && input.savedThemeFingerprint) {
+        const savedDir = await this.#resolveSavedThemeDir(input.savedThemeId);
+        if (!savedDir) {
+          throw new MediaValidationError("Saved theme was removed during apply.");
+        }
+        await this.#assertSafeSavedThemeDir(savedDir);
+        const currentRaw = await fs.readFile(path.join(savedDir, MANIFEST_NAME), "utf8");
+        const currentParsed = JSON.parse(currentRaw) as BackgroundManifest;
+        if (!isManifest(currentParsed) || !currentParsed.background) {
+          throw new MediaValidationError("Saved theme manifest is invalid.");
+        }
+        let currentMetaRaw: string | null = null;
+        try {
+          currentMetaRaw = await fs.readFile(path.join(savedDir, SAVED_META_NAME), "utf8");
+        } catch {
+          currentMetaRaw = null;
+        }
+        const currentFingerprint = await this.#savedThemeFingerprint(
+          savedDir,
+          currentRaw,
+          currentParsed,
+          currentMetaRaw,
+        );
+        if (currentFingerprint !== input.savedThemeFingerprint) {
+          throw new MediaValidationError("Saved theme changed during apply.");
+        }
+      }
       const previous = await this.readActiveManifest();
       const generation = previous.generation + 1;
 
@@ -730,6 +774,15 @@ export class BackgroundStore {
         generation: (await this.readActiveManifest()).generation + 1,
         updatedAt: nowIso(),
       };
+      // Never let a rollback generation bump un-fence a saved theme that was
+      // replaced, relinked, or deleted relative to the snapshotted generation.
+      if (
+        restored.savedThemeId &&
+        !this.#isBundledThemeId(restored.savedThemeId) &&
+        await this.#isSavedThemeFencedOrMissing(restored.savedThemeId, manifest.generation)
+      ) {
+        delete restored.savedThemeId;
+      }
 
       const stagingDir = await this.#createStagingDir();
       try {
@@ -1103,6 +1156,9 @@ export class BackgroundStore {
         ) {
           return { ok: false, positionSec: null, stale: "generation", error: "Saved theme changed after active generation." };
         }
+        if (!this.#isMetaBoundToActive(id, path.basename(dir), meta, active)) {
+          return { ok: false, positionSec: null, stale: "generation", error: "Saved theme is not bound to active generation." };
+        }
         const updatedAt = Date.parse(meta.videoPositionUpdatedAt ?? "");
         if (guard.sampledAt !== undefined &&
             (!Number.isSafeInteger(guard.sampledAt) || guard.sampledAt < 0 ||
@@ -1181,12 +1237,20 @@ export class BackgroundStore {
     const sourceMode = isLocalBackgroundSource(parsed.background)
       ? ("local" as const)
       : ("managed" as const);
+    let metaRaw: string | null = null;
+    try {
+      metaRaw = await fs.readFile(path.join(dir, SAVED_META_NAME), "utf8");
+    } catch {
+      metaRaw = null;
+    }
+    const savedThemeFingerprint = await this.#savedThemeFingerprint(dir, raw, parsed, metaRaw);
     if (parsed.background.type === "image") {
       const input: Extract<ApplyInput, { type: "image" }> = {
         type: "image",
         imagePath,
         source: sourceMode,
         savedThemeId: id,
+        savedThemeFingerprint,
         ...(parsed.background.provenance ? { provenance: parsed.background.provenance } : {}),
       };
       const effects = normalizeBackgroundEffects(parsed.background.effects);
@@ -1202,12 +1266,13 @@ export class BackgroundStore {
       throw new MediaValidationError("Saved video theme has no video file.");
     }
     let videoPositionSec: number | null = null;
-    try {
-      const metaRaw = await fs.readFile(path.join(dir, SAVED_META_NAME), "utf8");
-      const meta = JSON.parse(metaRaw) as SavedThemeMeta;
-      videoPositionSec = normalizeVideoPositionSec(meta?.videoPositionSec);
-    } catch {
-      videoPositionSec = null;
+    if (metaRaw !== null) {
+      try {
+        const meta = JSON.parse(metaRaw) as SavedThemeMeta;
+        videoPositionSec = normalizeVideoPositionSec(meta?.videoPositionSec);
+      } catch {
+        videoPositionSec = null;
+      }
     }
     const input: Extract<ApplyInput, { type: "video" }> = {
       type: "video",
@@ -1215,6 +1280,7 @@ export class BackgroundStore {
       videoPath,
       source: sourceMode,
       savedThemeId: id,
+      savedThemeFingerprint,
       ...(parsed.background.provenance ? { provenance: parsed.background.provenance } : {}),
     };
     if (videoPositionSec != null && videoPositionSec > 0) {
@@ -1299,6 +1365,121 @@ export class BackgroundStore {
         await rmrf(stagingDir);
       }
     });
+  }
+
+  /**
+   * Check whether a saved theme is still bound to the given (or current) active
+   * manifest without being fenced by replacement or relink.
+   */
+  async isSavedThemeBoundToActive(
+    themeId: string,
+    activeManifest?: BackgroundManifest,
+  ): Promise<boolean> {
+    const id = String(themeId ?? "").trim();
+    if (!isSafeThemeId(id)) return false;
+    const active = activeManifest ?? (await this.readActiveManifest());
+    if (!active.background) return false;
+    if (this.#isBundledThemeId(id)) {
+      return typeof active.savedThemeId === "string" &&
+        active.savedThemeId.normalize("NFC").toLowerCase() === id.normalize("NFC").toLowerCase();
+    }
+    const dir = await this.#resolveSavedThemeDir(id);
+    if (!dir) return false;
+    try {
+      const metaRaw = await fs.readFile(path.join(dir, SAVED_META_NAME), "utf8");
+      const meta = JSON.parse(metaRaw) as SavedThemeMeta;
+      if (!meta || typeof meta.name !== "string") return false;
+      if (
+        typeof meta.minActiveGeneration === "number" &&
+        Number.isSafeInteger(meta.minActiveGeneration) &&
+        active.generation < meta.minActiveGeneration
+      ) {
+        return false;
+      }
+      return this.#isMetaBoundToActive(id, path.basename(dir), meta, active);
+    } catch {
+      return false;
+    }
+  }
+
+  #isMetaBoundToActive(
+    requestedId: string,
+    dirId: string,
+    meta: SavedThemeMeta,
+    active: BackgroundManifest,
+  ): boolean {
+    if (!active.background) return false;
+    const norm = (value: string) => value.normalize("NFC").toLowerCase();
+    const activeId = typeof active.savedThemeId === "string" ? norm(active.savedThemeId) : null;
+    const boundByActiveId = activeId != null && (
+      activeId === norm(dirId) ||
+      (typeof meta.id === "string" && activeId === norm(meta.id) && norm(requestedId) === norm(meta.id))
+    );
+    const boundBySave =
+      meta.savedGeneration === active.generation &&
+      meta.activeUpdatedAt === active.updatedAt;
+    return boundByActiveId || boundBySave;
+  }
+
+  async #isSavedThemeFencedOrMissing(
+    themeId: string,
+    activeGeneration: number,
+  ): Promise<boolean> {
+    const id = String(themeId ?? "").trim();
+    if (!isSafeThemeId(id)) return true;
+    const dir = await this.#resolveSavedThemeDir(id);
+    if (!dir) return true;
+    try {
+      const metaRaw = await fs.readFile(path.join(dir, SAVED_META_NAME), "utf8");
+      const meta = JSON.parse(metaRaw) as SavedThemeMeta;
+      if (!meta || typeof meta.name !== "string") return true;
+      return (
+        typeof meta.minActiveGeneration === "number" &&
+        Number.isSafeInteger(meta.minActiveGeneration) &&
+        activeGeneration < meta.minActiveGeneration
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  async #savedThemeFingerprint(
+    dir: string,
+    manifestRaw: string,
+    manifest: BackgroundManifest,
+    metaRaw: string | null,
+  ): Promise<string> {
+    const hash = crypto.createHash("sha256");
+    const dirStat = await fs.lstat(dir, { bigint: true });
+    hash.update(`dir:${dirStat.dev}:${dirStat.ino}\n`);
+    hash.update(manifestRaw);
+    hash.update("\n");
+    let metaFence: number | null = null;
+    let metaType: string | null = null;
+    if (metaRaw !== null) {
+      try {
+        const meta = JSON.parse(metaRaw) as SavedThemeMeta;
+        if (typeof meta?.minActiveGeneration === "number" && Number.isSafeInteger(meta.minActiveGeneration)) {
+          metaFence = meta.minActiveGeneration;
+        }
+        if (typeof meta?.type === "string") metaType = meta.type;
+      } catch {
+        metaType = "invalid";
+      }
+    }
+    hash.update(JSON.stringify({ metaFence, metaType }));
+    const bg = manifest.background;
+    if (bg) {
+      for (const candidate of [
+        resolveBackgroundImagePath(dir, bg),
+        bg.type === "video" ? resolveBackgroundVideoPath(dir, bg) : null,
+      ]) {
+        if (!candidate || !isPathInsideRoot(dir, candidate)) continue;
+        const st = await fs.lstat(candidate, { bigint: true });
+        hash.update(`\n${path.basename(candidate)}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`);
+      }
+    }
+    return hash.digest("hex");
   }
 
   /**

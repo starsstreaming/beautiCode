@@ -121,6 +121,8 @@ export type ApplyInput =
   | {
       type: "image";
       savedThemeId?: string;
+      /** Internal stamp from loadSavedTheme() verified inside commitImport(). */
+      savedThemeFingerprint?: string | undefined;
       imagePath: string;
       /** local avoids browser/upload and active-media copies; managed is legacy behavior. */
       source?: MediaImportMode;
@@ -130,6 +132,8 @@ export type ApplyInput =
   | {
       type: "video";
       savedThemeId?: string;
+      /** Internal stamp from loadSavedTheme() verified inside commitImport(). */
+      savedThemeFingerprint?: string | undefined;
       /** Optional poster. When omitted, active poster is reused or a tiny PNG is staged. */
       imagePath?: string;
       videoPath: string;

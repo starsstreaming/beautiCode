@@ -47,3 +47,16 @@ test("an already migrated host stays usable while a different legacy library nee
   await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
   assert.ok((await fs.stat(pending)).isDirectory());
 });
+
+test("legacy migration refuses to copy while an active commit journal marker is present", async t => {
+  for (const marker of [".beauticode-commit.json", ".beauticode-commit-in-progress"]) {
+    const legacy = await fs.mkdtemp(path.join(os.tmpdir(), "bc-host-commit-"));
+    t.after(() => fs.rm(legacy, { recursive: true, force: true }));
+    const dsh = hostDataRoot("dsh", legacy);
+    await fs.mkdir(path.join(legacy, "saved"));
+    await fs.writeFile(path.join(legacy, "saved", "theme.json"), "old");
+    await fs.writeFile(path.join(legacy, marker), "{}");
+    await assert.rejects(migrateLegacyDataRoot(legacy, dsh), /Recover the legacy library/);
+    await assert.rejects(fs.stat(dsh), { code: "ENOENT" });
+  }
+});

@@ -63,6 +63,19 @@ async function copyLegacyTree(source: string, destination: string): Promise<void
   await fs.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
 }
 
+async function pendingLegacyTransaction(sourceRoot: string): Promise<boolean> {
+  if (await pendingLibrary(resolveDataPaths(sourceRoot))) return true;
+  for (const marker of [".beauticode-commit.json", ".beauticode-commit-in-progress"]) {
+    try {
+      await fs.lstat(path.join(sourceRoot, marker));
+      return true;
+    } catch (error) {
+      if ((error as { code?: string })?.code !== "ENOENT") throw error;
+    }
+  }
+  return false;
+}
+
 /**
  * Copy legacy shared-root media into a host namespace exactly once. The old
  * root is never moved, removed, or rewritten; an existing namespaced root is
@@ -98,7 +111,7 @@ export async function migrateLegacyDataRoot(
   // An initialized host no longer consumes the legacy library. Its own startup
   // must not be blocked by a pending transaction belonging to that other root.
   if (destinationEntries.length > 0) return false;
-  if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Recover the legacy library before migrating.");
+  if (await pendingLegacyTransaction(sourceRoot)) throw new Error("Recover the legacy library before migrating.");
 
   const available = [] as string[];
   for (const entry of LEGACY_MIGRATION_ENTRIES) {
@@ -118,7 +131,7 @@ export async function migrateLegacyDataRoot(
     for (const entry of available) {
       await copyLegacyTree(path.join(sourceRoot, entry), path.join(staging, entry));
     }
-    if (await pendingLibrary(resolveDataPaths(sourceRoot))) throw new Error("Legacy library changed.");
+    if (await pendingLegacyTransaction(sourceRoot)) throw new Error("Legacy library changed.");
     try {
       await fs.rmdir(destinationRoot); // Only an empty destination may be replaced.
     } catch (error) {
