@@ -131,10 +131,16 @@ async function loadLibrary(options = {}) {
     }
     if (sequence !== state.requestSequence) return;
     showLibrary(payload);
-    if (state.themes.some(theme => theme.missing)) {
+    const corruptCount = Number.isInteger(payload.corruptCount) && payload.corruptCount > 0 ? payload.corruptCount : 0;
+    const hasMissing = state.themes.some(theme => theme.missing);
+    if (corruptCount && hasMissing) {
+      setBanner(`已隔离 ${corruptCount} 个损坏的主题配置（未自动修改，暂不认定当前主题归属）；另有缺失媒体主题，请选择该主题查看修复建议或使用诊断 Doctor。`);
+    } else if (corruptCount) {
+      setBanner(`有 ${corruptCount} 个主题配置损坏，已保留原文件。可查看其余主题，写入前请先备份并修复损坏项。`);
+    } else if (hasMissing) {
       setBanner('检测到缺失媒体主题。请选择该主题查看修复建议，或使用诊断 Doctor 进一步排查。');
     }
-    setStatus(options.silent ? '' : `已加载 ${state.themes.length} 个主题`);
+    setStatus(options.silent ? '' : `已加载 ${state.themes.length} 个主题${corruptCount ? `（已隔离 ${corruptCount} 个损坏配置）` : ''}`);
   } catch (error) {
     if (sequence !== state.requestSequence) return;
     setBanner(`加载失败：${error.message}`, 'error');

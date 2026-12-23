@@ -382,6 +382,12 @@ export class ApplyTransaction {
   ): Promise<void> {
     await this.#abortPair(staged);
     const restored = await this.store.restoreSnapshot(snapshot);
+    // The prior disk state was already incomplete. It can be restored,
+    // but cannot be published as a playable replacement to the host.
+    if (snapshot.missingManagedFiles?.length) {
+      await this.store.clearSnapshot(snapshot);
+      return;
+    }
     let restoredMedia: StagedMediaPair | null = null;
     try {
       restoredMedia = await this.#stageMediaFor(restored);

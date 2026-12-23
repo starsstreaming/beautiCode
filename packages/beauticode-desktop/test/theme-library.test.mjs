@@ -297,3 +297,58 @@ test("config archive rejects symlinked ancestors, bad dates, pending journals an
   assert.equal(metaAfter.videoPositionSec, 12);
   assert.equal(metaAfter.videoPositionUpdatedAt, undefined);
 });
+
+test("manager applies healthy saved theme when active managed media is missing and preserves readable parts on rollback", async t => {
+  const { temp, from, store, inspect } = await fixture(t);
+  const posterPath = path.join(from, "晨光.png");
+  const videoPath = path.join(temp, "active.mp4");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d70343156494431", "hex"));
+
+  await store.commitImport({ type: "image", imagePath: posterPath });
+  const healthy = await store.saveCurrentTheme("Healthy");
+  await store.commitImport({ type: "video", imagePath: posterPath, videoPath });
+  await fs.unlink(await store.activeVideoPath());
+
+  // EACCES on remaining active poster must fail without leaving residual snap-* directories.
+  const activePoster = await store.activeImagePath();
+  const activePosterBytes = await fs.readFile(activePoster);
+  const realCopyFile = fs.copyFile;
+  const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  const copyMock = t.mock.method(fs, "copyFile", (src, dst, ...rest) => {
+    if (String(src) === activePoster) return Promise.reject(eacces);
+    return realCopyFile.call(fs, src, dst, ...rest);
+  });
+  await assert.rejects(
+    changeLibrary(store, "codex", { revision: (await inspect()).view.revision, ids: [healthy.id], action: "apply" }),
+    /EACCES/,
+  );
+  copyMock.mock.restore();
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
+
+  // Rollback after useSavedTheme succeeds preserves original video manifest and readable poster.
+  const realRename = fs.rename;
+  const healthyMeta = path.join(store.paths.savedDir, healthy.id, "theme.json");
+  const renameMock = t.mock.method(fs, "rename", (src, dst, ...rest) => {
+    if (String(dst) === healthyMeta) return Promise.reject(Object.assign(new Error("EIO: disk write"), { code: "EIO" }));
+    return realRename.call(fs, src, dst, ...rest);
+  });
+  await assert.rejects(
+    changeLibrary(store, "codex", { revision: (await inspect()).view.revision, ids: [healthy.id], action: "apply" }),
+    /EIO/,
+  );
+  renameMock.mock.restore();
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
+  const rolledBack = await store.readActiveManifest();
+  assert.equal(rolledBack.background?.type, "video");
+  assert.deepEqual(await fs.readFile(await store.activeImagePath()), activePosterBytes);
+
+  // Explicit apply of healthy saved theme succeeds cleanly with no residual snap-* directories.
+  const applied = await changeLibrary(store, "codex", {
+    revision: (await inspect()).view.revision,
+    ids: [healthy.id],
+    action: "apply",
+  });
+  assert.equal(applied.themes.find(item => item.id === healthy.id)?.current, true);
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
+  assert.equal((await store.readActiveManifest()).background?.type, "image");
+});

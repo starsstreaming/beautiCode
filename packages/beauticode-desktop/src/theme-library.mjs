@@ -64,15 +64,42 @@ async function inspectMedia(type, file) {
   }
 }
 
-async function readTheme(dir, id) {
+async function readThemeMeta(file, isolateCorruptMeta) {
+  const info = await stat(file);
+  if (!info?.isFile() || info.size === 0 || info.size > 256 * 1024) {
+    if (isolateCorruptMeta) return null;
+    throw new Error("主题配置缺失、过大或为链接。");
+  }
+  let raw;
+  try {
+    raw = await fs.readFile(file, "utf8");
+  } catch (error) {
+    if (isolateCorruptMeta && error?.code === "ENOENT") return null;
+    throw error;
+  }
+  let meta;
+  try {
+    meta = JSON.parse(raw);
+  } catch (error) {
+    if (isolateCorruptMeta && error instanceof SyntaxError) return null;
+    throw error;
+  }
+  if (!meta || typeof meta !== "object" || Array.isArray(meta) || typeof meta.name !== "string") {
+    if (isolateCorruptMeta) return null;
+    throw new Error("主题名称无效。");
+  }
+  return meta;
+}
+
+async function readTheme(dir, id, { isolateCorruptMeta = false } = {}) {
   assertSafeBasename(id, "theme id");
   if (!await directory(dir)) throw new Error("主题已移除。");
   const manifest = await json(path.join(dir, "background.json"));
   if (!isManifest(manifest) || !manifest.background) throw new Error("主题配置无效。");
   const bg = manifest.background;
   for (const name of [bg.image, bg.video]) if (name != null) assertSafeBasename(name, "media");
-  const meta = await json(path.join(dir, "theme.json"));
-  if (typeof meta?.name !== "string") throw new Error("主题名称无效。");
+  const meta = await readThemeMeta(path.join(dir, "theme.json"), isolateCorruptMeta);
+  if (!meta) return null;
   const file = bg.type === "video" ? resolveBackgroundVideoPath(dir, bg) : resolveBackgroundImagePath(dir, bg);
   return { id, meta, manifest, file, dir };
 }
@@ -85,6 +112,7 @@ export async function inspectLibrary(store, host) {
   const themes = [];
   const version = createHash("sha256");
   let active;
+  let corruptCount = 0;
   if (await directory(root)) {
     if (await stat(path.join(root, ".library-pending"))) throw new Error("主题库需要恢复，请重新运行管理命令。");
     if (await directory(activeDir) && await stat(path.join(activeDir, "background.json"))) {
@@ -98,7 +126,12 @@ export async function inspectLibrary(store, host) {
       const bundledIds = new Set([BUNDLED_GALLERY_THEME_ID, ...(store.bundledThemes ?? []).map(spec => spec.id)].map(themeIdKey));
       for (const id of ids.sort()) {
         if (bundledIds.has(themeIdKey(id))) continue;
-        rows.push(await readTheme(path.join(savedDir, id), id));
+        const row = await readTheme(path.join(savedDir, id), id, { isolateCorruptMeta: true });
+        if (row) rows.push(row);
+        else {
+          corruptCount += 1;
+          version.update(JSON.stringify(["corrupt", id]));
+        }
       }
     }
   }
@@ -106,11 +139,15 @@ export async function inspectLibrary(store, host) {
     if (await stat(spec.imagePath)) rows.unshift({ id: spec.id, builtin: true, file: spec.imagePath,
       meta: { name: spec.name }, manifest: { background: { type: "image", effects: spec.effects } } });
   }
-  const saved = rows.filter(row => active?.background && !isGenerationFenced(row.meta, active) &&
-    row.meta.activeUpdatedAt === active.updatedAt &&
-    row.meta.savedGeneration === active.generation).sort((a,b) => String(b.meta.savedAt).localeCompare(String(a.meta.savedAt)));
-  let current = saved[0]?.id ?? active?.savedThemeId;
-  if (current && isGenerationFenced(rows.find(row => row.id === current)?.meta, active)) current = undefined;
+  const saved = active?.background && !corruptCount
+    ? rows.filter(row => !row.builtin && !isGenerationFenced(row.meta, active) &&
+        row.meta.activeUpdatedAt === active.updatedAt &&
+        row.meta.savedGeneration === active.generation)
+      .sort((a, b) => Date.parse(b.meta.savedAt) - Date.parse(a.meta.savedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    : [];
+  let current = corruptCount ? undefined : (saved[0]?.id ?? active?.savedThemeId);
+  // Apply and rollback must use the same ownership decision as progress writes.
+  if (current && !await store.isSavedThemeBoundToActive(current, active)) current = undefined;
   for (const [index, row] of rows.entries()) {
     const { id, meta, manifest, file, builtin } = row;
     const bg = manifest.background;
@@ -134,7 +171,7 @@ export async function inspectLibrary(store, host) {
   }
   const revision = version.digest("hex");
   for (const theme of themes) if (theme.preview) theme.preview += "?v=" + revision;
-  return { rows, view: { host, revision, themes } };
+  return { rows, view: { host, revision, themes, ...(corruptCount ? { corruptCount } : {}) } };
 }
 
 function edit(meta, patch) {
