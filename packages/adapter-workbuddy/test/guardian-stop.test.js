@@ -638,3 +638,43 @@ test('startup rejection restores installation files without claiming the stopped
   assert.equal(fs.existsSync(portFile), false);
   assert.equal(fs.existsSync(runtime.launcher), false);
 });
+
+test('Linux shutdown accepts both a previously exited guardian and exit after SIGTERM', () => {
+  const runner = '/opt/beauticode/scripts/wb-cdp-runner.mjs';
+  const image = '/usr/bin/node';
+  const pidFile = '/tmp/fixture/wb-runner.pid';
+  const record = { schema: 'beauticode.wb-runner/v1', pid: 9001, image, runner, pidFile, createdAtMs: 1700000000100 };
+  for (const state of ['Z', 'X']) for (const alreadyExited of [false, true]) {
+    const h = createHarness();
+    h.files.set(pidFile, JSON.stringify(record));
+    const signals = [];
+    let tornDown = false;
+    uninstallManagedWorkBuddy({
+      platform: 'linux', pidFile, runner, fs: h.deps.fs,
+      readGuardianProcess: () => alreadyExited || signals.length
+        ? { pid: 9001, state }
+        : { ...record, state: 'S', commandLine: [image, runner, '--watchdog'].join(' ') },
+      kill: (pid, signal) => signals.push([pid, signal]),
+      teardown: () => { tornDown = true; },
+      stopTimeoutMs: 5, pollIntervalMs: 1,
+    });
+    assert.deepEqual(signals, alreadyExited ? [] : [[9001, 'SIGTERM']]);
+    assert.equal(h.files.has(pidFile), false);
+    assert.equal(tornDown, true);
+  }
+});
+
+test('macOS fallback installation must succeed before replacing the old guardian', async () => {
+  const events = [];
+  const options = {
+    platform: 'darwin',
+    stopManagedDaemon: async () => { await Promise.resolve(); events.push('stop'); },
+    startDaemon: () => events.push('start'),
+  };
+  await assert.rejects(installWorkBuddy({
+    ...options, installFallback: () => { throw new Error('macOS fallback install failed'); },
+  }), /macOS fallback install failed/);
+  assert.deepEqual(events, []);
+  await installWorkBuddy({ ...options, installFallback: () => events.push('install') });
+  assert.deepEqual(events, ['install', 'stop', 'start']);
+});

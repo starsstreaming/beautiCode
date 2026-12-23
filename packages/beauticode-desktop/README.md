@@ -237,6 +237,14 @@ status and update time; a missing or empty log alone does not prove the
 guardian has stopped. Theme-name diagnostics use per-process keyed hashes and
 lengths only; they do not rewrite existing theme names.
 
+On Windows and Linux, a failure to stop the previous WorkBuddy guardian or
+launch its replacement triggers a rollback of the installation files and
+startup settings. This does not restart a guardian that already exited.
+After the launcher starts, the installer waits up to ten seconds for the new
+watchdog to register. A registration timeout leaves the new settings in place
+because the watchdog may still be starting. Check the runner log and run
+`beauticode-desktop workbuddy status` before retrying.
+
 On install, host runners are copied into the user-owned stable runtime under
 `%LOCALAPPDATA%\\beautiCode\\runtime`. Startup entries invoke only the stable
 launcher; they resolve an absolute Node.js >=22 at login and ignore
