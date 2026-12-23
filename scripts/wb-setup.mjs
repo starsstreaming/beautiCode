@@ -240,12 +240,12 @@ function installMac() {
   fs.writeFileSync(LAUNCHER_MAC, macPlist());
   run(`launchctl unload "${LAUNCHER_MAC}" 2>/dev/null`); // 覆盖安装
   const load = run(`launchctl load "${LAUNCHER_MAC}"`);
-  log(load.ok ? '  ✓ LaunchAgent 已装载（登录自启 + KeepAlive）'
-              : `  ✗ launchctl load 失败（沙箱限制？）请在 Terminal 里手动跑：\n      launchctl load "${LAUNCHER_MAC}"`);
+  if (!load.ok) throw new Error('launchctl load 失败，请检查 WorkBuddy LaunchAgent 的装载状态。');
+  log('  ✓ LaunchAgent 已装载（登录自启 + KeepAlive）');
   // 会话内立即生效（跨重启由 plist 的 RunAtLoad 补）
   const setenv = run(`launchctl setenv ${ENV_KEY} ${port}`);
-  log(setenv.ok ? `  ✓ launchctl setenv —— 之后点图标启动的 WorkBuddy 自带 CDP`
-                : `  ✗ setenv 需要你在 Terminal 手动跑一次：\n      launchctl setenv ${ENV_KEY} ${port}`);
+  if (!setenv.ok) throw new Error('launchctl setenv 失败，LaunchAgent 已装载，请核实当前会话的端口设置。');
+  log(`  ✓ launchctl setenv —— 之后点图标启动的 WorkBuddy 自带 CDP`);
 }
 function uninstallMac() {
   run(`launchctl unload "${LAUNCHER_MAC}" 2>/dev/null`);
@@ -479,7 +479,17 @@ export function stopManagedDaemon(deps = {}) {
   }
   if (platform === 'linux') {
     const beforePid = readPidRecordText(pidFile, fsApi);
+    if (beforePid === null) return;
     const owner = parseOwnerRecord(beforePid);
+    const pid = Number(owner?.pid);
+    const timestamp = Number(owner?.createdAtMs) || Number(owner?.startedAtMs);
+    if (!owner || !Number.isSafeInteger(pid) || pid < 1 || !Number.isFinite(timestamp) || timestamp <= 0 ||
+        typeof owner.image !== 'string' || !path.posix.isAbsolute(owner.image) ||
+        typeof owner.runner !== 'string' || !path.posix.isAbsolute(owner.runner) ||
+        !owner.runner.endsWith('/scripts/wb-cdp-runner.mjs') || owner.runner.split('/').includes('..') ||
+        typeof owner.pidFile !== 'string' || path.posix.normalize(owner.pidFile) !== path.posix.normalize(pidFile)) {
+      throw new Error('无法核实 WorkBuddy 守护 PID 记录，已保留并中止。');
+    }
     const readProcess = deps.readGuardianProcess ?? (pid => readLinuxProcess(pid, { strict: true }));
     const killFn = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
     const waitMs = deps.stopTimeoutMs ?? 5_000;
@@ -492,8 +502,6 @@ export function stopManagedDaemon(deps = {}) {
       allowCrossDirectoryRunner: true,
     };
     const readManaged = () => {
-      if (!owner) return null;
-      const pid = Number(owner.pid);
       const proc = readProcess(pid);
       if (proc === null) return null;
       if (Number.isInteger(pid) && pid >= 1 && proc.pid === pid && (proc.state === 'Z' || proc.state === 'X')) {
