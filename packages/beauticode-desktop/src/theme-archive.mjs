@@ -319,22 +319,46 @@ async function readArchive(dir, ids) {
   return themes;
 }
 
-async function planImport(store, savedDir, themes, mode, confirm) {
-  const existing = await savedIds(store, savedDir);
-  const byId = new Map(existing.map(id => [key(id), id]));
+// Match the transaction's on-disk quotas, including an old poster or unused
+// media that a replace removes. Never follow a saved theme's external source.
+async function storedSizes(savedDir) {
+  const sizes = new Map();
+  if (!await directoryAt(savedDir)) return sizes;
+  for (const id of uniqueIds(await entries(savedDir, MAX_THEMES))) {
+    const dir = path.join(savedDir, id);
+    check(await directoryAt(dir));
+    let bytes = 0;
+    for (const name of await entries(dir, 32)) {
+      if (name === MANIFEST_NAME || name === SAVED_META_NAME) continue;
+      const stat = await fs.lstat(path.join(dir, name));
+      check(stat.isFile());
+      bytes += stat.size;
+    }
+    sizes.set(id, bytes);
+  }
+  return sizes;
+}
+
+async function planImport(store, savedDir, themes, mode) {
+  const sizes = await storedSizes(savedDir);
+  const bytes = () => [...sizes.values()].reduce((a, b) => a + b, 0);
+  const withinQuota = () => sizes.size <= store.maxSavedThemes && bytes() <= store.maxSavedBytes;
+  check(withinQuota());
   const bundled = new Set((store.bundledThemes ?? []).map(theme => key(theme.id)));
+  const existing = [...sizes.keys()].filter(id => !bundled.has(key(id)));
+  const byId = new Map(existing.map(id => [key(id), id]));
   // Reserve later selections too, so a generated copy cannot displace one.
   const occupied = new Set([...byId.keys(), ...bundled, ...themes.map(theme => key(theme.meta.id))]);
   const fingerprints = new Map();
   const budget = { remaining: MAX_BYTES };
   // Never resolve the library's local references during import. A local theme
-  // still occupies its id. Rebuild this inventory inside the transaction.
+  // still occupies its id. Confirmation rebuilds this inventory under the store lease.
   for (const id of existing) {
     const theme = await inspectTheme(savedDir, id, budget, { inventory: true });
     if (theme) fingerprints.set(key(id), theme.fingerprint);
   }
   const items = [];
-  let imported = 0;
+  let planned = 0;
   for (const theme of themes) {
     const { id } = theme.meta;
     const match = byId.get(key(id));
@@ -357,15 +381,13 @@ async function planImport(store, savedDir, themes, mode, confirm) {
     }
     items.push({ id, targetId, type: theme.meta.type, action, conflict: Boolean(match || reserved), duplicate });
     if (action === "skip") continue;
-    if (confirm) await writeTheme(savedDir, targetId, theme, action === "replace");
+    sizes.set(targetId, theme.assets.reduce((n, asset) => n + asset.size, 0));
     byId.set(key(targetId), targetId);
     fingerprints.set(key(targetId), theme.fingerprint);
-    imported++;
+    planned++;
   }
-  return {
-    version: 1, preview: !confirm, mode, imported: confirm ? imported : 0,
-    planned: imported, skipped: themes.length - imported, items,
-  };
+  check(withinQuota());
+  return { version: 1, preview: true, mode, imported: 0, planned, skipped: themes.length - planned, items };
 }
 
 export async function importThemes(store, { directory, ids, mode = "keep", confirm = false } = {}) {
@@ -376,11 +398,19 @@ export async function importThemes(store, { directory, ids, mode = "keep", confi
       return { version: 1, preview: !confirm, mode, imported: 0, planned: 0, skipped: 0, items: [] };
     }
     if (!confirm) {
-      return await planImport(store, store.paths.savedDir, themes, mode, false);
+      return await planImport(store, store.paths.savedDir, themes, mode);
     }
-    return await mutateLibrary(store, async savedDir => {
-      check(path.resolve(savedDir) !== path.resolve(store.paths.savedDir));
-      return planImport(store, savedDir, themes, mode, true);
+    return await store.withExclusiveMutation(async () => {
+      await store.init();
+      const plan = await planImport(store, store.paths.savedDir, themes, mode);
+      // A confirmed no-op must not clone the library or retain a redundant snapshot.
+      if (plan.planned) await mutateLibrary(store, async savedDir => {
+        check(path.resolve(savedDir) !== path.resolve(store.paths.savedDir));
+        for (const [i, item] of plan.items.entries()) {
+          if (item.action !== "skip") await writeTheme(savedDir, item.targetId, themes[i], item.action === "replace");
+        }
+      });
+      return { ...plan, preview: false, imported: plan.planned };
     });
   } catch {
     throw new Error("Theme import failed. Check the archive, selection, conflicts and storage limits.");
