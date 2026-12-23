@@ -1,7 +1,7 @@
 import { byId, parseTags } from './manager-format.js';
 import { stopPreviews } from './manager-preview.js';
 import { createCard, renderStorage } from './manager-list.js';
-import { renderDetail } from './manager-detail.js';
+import { clearDetailDrafts, reconcileDetailDrafts, renderDetail } from './manager-detail.js';
 
 const elements = {
   host: byId('host-label'),
@@ -24,6 +24,7 @@ const elements = {
   batchPanel: byId('batch-panel'),
   batchPanelTitle: byId('batch-panel-title'),
   batchForm: byId('batch-form'),
+  batchSave: byId('batch-save'),
   batchName: byId('batch-name-input'),
   batchTags: byId('batch-tags-input'),
   batchCancel: byId('batch-cancel'),
@@ -46,6 +47,7 @@ const state = {
   selected: new Set(),
   activeId: null,
   batchMode: '',
+  pendingBatch: null,
   requestSequence: 0,
   loading: false,
   refreshRequired: false,
@@ -102,11 +104,19 @@ function setBanner(message, kind = 'info') {
 function showLibrary(payload) {
   const themes = normalizedThemes(payload);
   const validIds = new Set(themes.map(theme => theme.id));
-  state.host = String(payload.host || '');
+  const nextHost = String(payload.host || '');
+  if (state.host !== nextHost || (state.pendingBatch && !state.pendingBatch.every(id => validIds.has(id)))) {
+    closeBatchPanel();
+  } else if (state.pendingBatch) {
+    state.selected = new Set(state.pendingBatch);
+  }
+  state.host = nextHost;
   state.customRoot = payload.customRoot !== false;
   state.revision = String(payload.revision || '');
   state.themes = themes;
   state.selected = new Set([...state.selected].filter(id => validIds.has(id)));
+  state.pendingBatch = null;
+  reconcileDetailDrafts(state.host, themes);
   if (state.activeId && !validIds.has(state.activeId)) state.activeId = null;
   elements.host.textContent = state.host ? `宿主：${state.host}` : '宿主未指定';
   state.refreshRequired = false;
@@ -144,17 +154,23 @@ async function loadLibrary(options = {}) {
   }
 }
 
-function requireRefresh(message) {
+function requireRefresh(message, keepBatchDraft = false) {
   state.refreshRequired = true;
   setBanner(message, 'error');
   setStatus(message, true);
-  closeBatchPanel();
+  if (keepBatchDraft && state.batchMode) state.pendingBatch = [...state.selected];
+  else closeBatchPanel();
   lockDetailActions();
   return false;
 }
 
 function lockDetailActions() {
   for (const button of document.querySelectorAll('#detail-panel .detail-actions button')) button.disabled = true;
+}
+
+function clearCommittedDrafts(action, ids, options) {
+  if (options.committedFields) clearDetailDrafts(ids, options.committedFields);
+  else if (action === 'delete') clearDetailDrafts(ids);
 }
 
 async function changeLibrary(action, ids, patch, options = {}) {
@@ -178,7 +194,8 @@ async function changeLibrary(action, ids, patch, options = {}) {
       payload = null;
     }
     if (payload?.committed && payload.refreshFailed) {
-      return requireRefresh('修改已保存，但列表刷新失败。请刷新查看结果，无需重复提交。');
+      clearCommittedDrafts(action, ids, options);
+      return requireRefresh('修改已保存，但列表刷新失败。请刷新查看结果，无需重复提交。', false);
     }
     if (!response.ok && payload?.error) {
       setBanner(`操作失败：${payload.error}`, 'error');
@@ -186,14 +203,15 @@ async function changeLibrary(action, ids, patch, options = {}) {
       return false;
     }
     if (!response.ok || !Array.isArray(payload?.themes)) {
-      return requireRefresh('提交结果不确定，请先刷新核对。');
+      return requireRefresh('提交结果不确定，请先刷新核对。', true);
     }
+    clearCommittedDrafts(action, ids, options);
     showLibrary(payload);
     setBanner(options.success || '', options.success ? 'success' : '');
     setStatus(options.statusDone || '操作完成');
     return true;
   } catch {
-    return requireRefresh('提交结果不确定，请先刷新核对。');
+    return requireRefresh('提交结果不确定，请先刷新核对。', true);
   } finally {
     setBusy(false);
   }
@@ -282,6 +300,7 @@ function render() {
 }
 
 function syncSelectionControls(cards) {
+  elements.batchSave.disabled = state.loading || state.refreshRequired;
   if (state.refreshRequired) {
     for (const button of elements.list.querySelectorAll('[data-mutation]')) button.disabled = true;
   }
@@ -366,6 +385,7 @@ function openBatchPanel(mode) {
 }
 
 function closeBatchPanel() {
+  state.pendingBatch = null;
   state.batchMode = '';
   elements.batchPanel.open = false;
   elements.batchName.value = '';
@@ -374,6 +394,7 @@ function closeBatchPanel() {
 
 async function handleBatchSubmit(event) {
   event.preventDefault();
+  if (state.loading || state.refreshRequired) return;
   const ids = [...state.selected];
   if (!ids.length || !state.batchMode) return;
   if (state.batchMode === 'rename') {
@@ -386,7 +407,7 @@ async function handleBatchSubmit(event) {
     if (!await confirmAction('批量重命名', `为 ${ids.length} 个主题按选择顺序编号。`,
       '将保留一份操作前的备份。', '继续')) return;
     const names = ids.map((_, i) => prefix + ' ' + String(i + 1).padStart(2, '0'));
-    if (!await changeLibrary('edit', ids, { names }, { success: '批量重命名已完成' })) return;
+    if (!await changeLibrary('edit', ids, { names }, { success: '批量重命名已完成', committedFields: ['name'] })) return;
   } else if (state.batchMode === 'tag') {
     const tags = parseTags(elements.batchTags.value);
     const ok = await confirmAction(
@@ -396,7 +417,7 @@ async function handleBatchSubmit(event) {
       '继续',
     );
     if (!ok) return;
-    if (!await changeLibrary('edit', ids, { tags }, { success: '批量标签已更新' })) return;
+    if (!await changeLibrary('edit', ids, { tags }, { success: '批量标签已更新', committedFields: ['tags'] })) return;
   }
   closeBatchPanel();
 }
