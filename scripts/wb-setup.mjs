@@ -110,9 +110,15 @@ async function hasWorkBuddyCdp(value) {
     });
     if (!response.ok) return false;
     const targets = await response.json();
-    return Array.isArray(targets) && targets.some((target) =>
-      target && target.type === 'page' && typeof target.url === 'string' &&
-      target.url.includes('/resources/app.asar/renderer/index.html'));
+    return Array.isArray(targets) && targets.some((target) => {
+      if (target?.type !== 'page' || typeof target.url !== 'string') return false;
+      try {
+        // Keep the setup probe usable before dist is built. The adapter contract
+        // matches the file: renderer suffix, not the platform's Resources casing.
+        const url = new URL(target.url);
+        return url.protocol === 'file:' && decodeURIComponent(url.pathname).endsWith('/app.asar/renderer/index.html');
+      } catch { return false; }
+    });
   } catch { return false; }
 }
 
@@ -248,8 +254,17 @@ function installMac() {
   log(`  ✓ launchctl setenv —— 之后点图标启动的 WorkBuddy 自带 CDP`);
 }
 function uninstallMac() {
-  run(`launchctl unload "${LAUNCHER_MAC}" 2>/dev/null`);
-  run(`launchctl unsetenv ${ENV_KEY} 2>/dev/null`);
+  const invoke = (...args) => {
+    const result = spawnSync('launchctl', args, { encoding: 'utf8' });
+    if (result.error || result.status !== 0) throw new Error(`launchctl ${args[0]} 失败；保留 LaunchAgent 配置以便重试。`);
+    return result.stdout || '';
+  };
+  // A failed unsetenv is retryable after unload; do not try unloading an
+  // already-absent job. An unreadable job list is not proof of absence.
+  const loaded = invoke('list').split(/\r?\n/).some(line =>
+    line.trim().split(/\s+/).at(-1) === 'com.beauticode.wb-runner');
+  if (loaded) invoke('unload', LAUNCHER_MAC);
+  invoke('unsetenv', ENV_KEY);
   fs.rmSync(LAUNCHER_MAC, { force: true });
   log('  ✓ 已拆除 LaunchAgent 并 unsetenv');
 }
@@ -375,6 +390,9 @@ function isWindowsRunnerRecord(record, pidFile) {
   if (!record || typeof record.runner !== 'string' || typeof record.pidFile !== 'string') return false;
   const pid = Number(record.pid);
   if (!Number.isInteger(pid) || pid <= 0 || pid > WIN32_PID_MAX) return false;
+  const timestamp = Number(record.createdAtMs) || Number(record.startedAtMs);
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return false;
+  if (typeof record.image !== 'string' || !/^[a-zA-Z]:[\\/]/.test(record.image) || record.image.split(/[\\/]/).includes('..')) return false;
   const norm = (value) => path.win32.normalize(String(value || '')).toLowerCase();
   if (norm(record.pidFile) !== norm(pidFile)) return false;
   if (!/^[a-zA-Z]:[\\/]/.test(record.runner) || record.runner.split(/[\\/]/).includes('..')) return false;
@@ -428,6 +446,9 @@ export function stopManagedDaemon(deps = {}) {
     const beforePid = readPidRecordText(pidFile, fsApi);
     const owner = parseOwnerRecord(beforePid);
     const recorded = isWindowsRunnerRecord(owner, pidFile) ? owner : null;
+    if (beforePid !== null && !recorded) {
+      throw new Error('无法核实 WorkBuddy 守护 PID 记录，已保留并中止。');
+    }
     const crossDirContext = {
       platform: 'win32',
       stableHostRoot,
