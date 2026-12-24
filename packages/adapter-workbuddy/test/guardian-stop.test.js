@@ -678,3 +678,51 @@ test('macOS fallback installation must succeed before replacing the old guardian
   await installWorkBuddy({ ...options, installFallback: () => events.push('install') });
   assert.deepEqual(events, ['install', 'stop', 'start']);
 });
+
+test('Linux refuses teardown on truncated, legacy and incomplete ownership records', () => {
+  const pidFile = '/fixture/wb-runner.pid';
+  for (const raw of ['', '{"schema":', '1234', '{}', JSON.stringify({ schema: 'beauticode.wb-runner/v1', pid: 1234 })]) {
+    const h = createHarness();
+    h.files.set(pidFile, raw);
+    const events = [];
+    assert.throws(() => uninstallManagedWorkBuddy({
+      platform: 'linux', fs: h.deps.fs, pidFile,
+      readGuardianProcess: () => { events.push('query'); return null; },
+      kill: () => events.push('signal'),
+      teardown: () => events.push('teardown'),
+    }), /记录|核实/);
+    assert.equal(h.files.get(pidFile), raw);
+    assert.deepEqual(events, []);
+  }
+  const h = createHarness();
+  let teardown = false;
+  uninstallManagedWorkBuddy({ platform: 'linux', fs: h.deps.fs, pidFile, teardown: () => { teardown = true; } });
+  assert.equal(teardown, true);
+});
+
+test('failed launchctl commands reach the installer before the fallback guardian is replaced', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const source = fs.readFileSync(new URL('../../../scripts/wb-setup.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('function installMac('), source.indexOf('function uninstallMac('));
+  for (const failed of ['load', 'setenv', null]) {
+    const calls = [];
+    const fallback = runInNewContext('(' + code + ')', {
+      path, LAUNCHER_MAC: '/fixture/agent.plist', MAC_LOG: '/fixture/log', ENV_KEY: 'PORT', port: 9335,
+      fs: { mkdirSync() {}, writeFileSync() {} }, macPlist: () => '', log() {},
+      run(command) {
+        const action = command.split(' ')[1];
+        calls.push(action);
+        return { ok: action !== failed };
+      },
+    });
+    const install = installWorkBuddy({ platform: 'darwin', installFallback: fallback,
+      stopManagedDaemon: () => calls.push('stop'), startDaemon: () => calls.push('start') });
+    if (failed) {
+      await assert.rejects(install, /launchctl|LaunchAgent/);
+      assert.ok(!calls.includes('stop') && !calls.includes('start'));
+    } else {
+      await install;
+      assert.deepEqual(calls.slice(-2), ['stop', 'start']);
+    }
+  }
+});
