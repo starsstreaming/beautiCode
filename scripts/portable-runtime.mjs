@@ -299,6 +299,41 @@ export function startDetachedLauncher(launcher, args = [], { env = process.env }
   return child.pid ?? null;
 }
 
+/**
+ * Start a Windows Startup .vbs via Win32_Process.Create so the guardian runs
+ * under WmiPrvSE outside any parent terminal/agent Job Object that kills child
+ * trees on exit, always invoking wscript.exe //B regardless of .vbs file
+ * associations. Falls back to direct wscript.exe when CIM is unavailable.
+ */
+export function startWindowsStartupVbs(vbsPath, deps = {}) {
+  const target = String(vbsPath ?? "");
+  if (!path.win32.isAbsolute(target) || /["\r\n\x00-\x1f]/.test(target)) {
+    throw new Error("无效的 Windows 启动脚本路径。");
+  }
+  const runSync = deps.spawnSync ?? spawnSync;
+  const escaped = psQuote(target);
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    `$cmd = 'wscript.exe //B "' + ${escaped} + '"'`,
+    "$res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }",
+    "if ($res.ReturnValue -ne 0 -or -not $res.ProcessId) { exit 1 }",
+    "[Console]::WriteLine($res.ProcessId)",
+  ].join("; ");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const cim = runSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded,
+  ], { encoding: "utf8", windowsHide: true, timeout: 8_000 });
+  if (cim && !cim.error && cim.status === 0) {
+    const pid = Number(String(cim.stdout ?? "").trim());
+    return { ok: true, pid: Number.isInteger(pid) && pid > 0 ? pid : null, method: "cim" };
+  }
+  const fallback = runSync("wscript.exe", ["//B", target], { windowsHide: true, timeout: 5_000, stdio: "ignore" });
+  if (fallback && !fallback.error && fallback.status === 0) {
+    return { ok: true, pid: null, method: "wscript" };
+  }
+  return { ok: false, pid: null, method: "none" };
+}
+
 export function renderWindowsStartupVbs({ launcher, args = [] }) {
   const command = [
     "powershell.exe",

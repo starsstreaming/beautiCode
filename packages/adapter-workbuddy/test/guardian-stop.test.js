@@ -754,3 +754,68 @@ test('Windows refuses teardown on truncated, legacy and incomplete ownership rec
   uninstallManagedWorkBuddy({ ...clean.deps, teardown: () => { teardown = true; } });
   assert.equal(teardown, true);
 });
+
+test('startWindowsStartupVbs launches via CIM Win32_Process.Create and falls back to wscript.exe', async () => {
+  const { startWindowsStartupVbs } = await import('../../../scripts/portable-runtime.mjs');
+  const vbs = 'C:\\Users\\fixture\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\beauticode-wb-runner.vbs';
+
+  // Rejects relative or unsafe paths before running any process.
+  assert.throws(() => startWindowsStartupVbs('relative.vbs', { spawnSync: () => assert.fail('must not run') }), /无效/);
+  assert.throws(() => startWindowsStartupVbs('C:\\bad"path.vbs', { spawnSync: () => assert.fail('must not run') }), /无效/);
+
+  // Primary CIM path succeeds and returns PID without running fallback wscript.
+  const calls1 = [];
+  const res1 = startWindowsStartupVbs(vbs, {
+    spawnSync: (cmd, args) => {
+      calls1.push({ cmd, args });
+      return { status: 0, stdout: '54321\r\n' };
+    },
+  });
+  assert.deepEqual(res1, { ok: true, pid: 54321, method: 'cim' });
+  assert.equal(calls1.length, 1);
+  assert.equal(calls1[0].cmd, 'powershell.exe');
+  assert.equal(calls1[0].args[4], '-EncodedCommand');
+  const decoded = Buffer.from(calls1[0].args[5], 'base64').toString('utf16le');
+  assert.match(decoded, /Invoke-CimMethod -ClassName Win32_Process -MethodName Create/);
+  assert.ok(decoded.includes(vbs));
+
+  // Fallback to wscript.exe //B when CIM fails.
+  const calls2 = [];
+  const res2 = startWindowsStartupVbs(vbs, {
+    spawnSync: (cmd, args) => {
+      calls2.push({ cmd, args });
+      return cmd === 'powershell.exe' ? { status: 1, stdout: '' } : { status: 0 };
+    },
+  });
+  assert.deepEqual(res2, { ok: true, pid: null, method: 'wscript' });
+  assert.deepEqual(calls2.map(c => c.cmd), ['powershell.exe', 'wscript.exe']);
+  assert.deepEqual(calls2[1].args, ['//B', vbs]);
+
+  // Reports ok:false if both CIM and wscript fail.
+  const res3 = startWindowsStartupVbs(vbs, { spawnSync: () => ({ status: 1 }) });
+  assert.equal(res3.ok, false);
+});
+
+test('Windows startDaemon with stable runtime launches Startup VBS instead of spawning node directly', () => {
+  const startupVbs = 'C:\\Users\\fixture\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\beauticode-wb-runner.vbs';
+  const launched = [];
+  const h = createHarness({ onSpawnSync: () => ({ status: 0, stdout: '' }) });
+  startDaemon({ launcher: 'C:\\Users\\fixture\\AppData\\Local\\beautiCode\\runtime\\workbuddy\\launcher.ps1' }, {
+    ...h.deps,
+    skipStop: true,
+    startupVbs,
+    startWindowsStartupVbs: (target) => {
+      launched.push(target);
+      return { ok: true, pid: 8888, method: 'cim' };
+    },
+  });
+  assert.deepEqual(launched, [startupVbs]);
+  assert.equal(h.spawnCalls.length, 0, 'must not spawn npm-directory runner directly when stable runtime is present');
+
+  assert.throws(() => startDaemon({ launcher: 'C:\\x\\launcher.ps1' }, {
+    ...h.deps,
+    skipStop: true,
+    startupVbs,
+    startWindowsStartupVbs: () => ({ ok: false, pid: null, method: 'none' }),
+  }), /未能启动/);
+});

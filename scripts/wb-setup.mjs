@@ -46,6 +46,7 @@ import {
   resolveNodeExecutable,
   stableRuntimeRoot,
   startDetachedLauncher,
+  startWindowsStartupVbs,
   startupDirectory,
   syncStableRuntime,
 } from './portable-runtime.mjs';
@@ -585,6 +586,13 @@ export function startDaemon(runtime, deps = {}) {
     const pid = launchFn(runtime.launcher, ['--watchdog'], { env: { ...(deps.env ?? process.env), [ENV_KEY]: deps.port ?? port } });
     if (!Number.isInteger(pid) || pid < 1) throw new Error('WorkBuddy 守护启动器未能启动。');
     logFn(`  ✓ 守护启动器已调用（pid ${pid}，日志 ${path.join(beautiCodeLocalRoot(deps.env ?? process.env, home), 'logs', 'wb-runner.log')}）`);
+    return;
+  }
+  if (platform === 'win32' && runtime) {
+    const launchWinFn = deps.startWindowsStartupVbs ?? startWindowsStartupVbs;
+    const launched = launchWinFn(deps.startupVbs ?? STARTUP_VBS);
+    if (!launched?.ok) throw new Error('WorkBuddy 守护启动器未能启动。');
+    logFn(`  ✓ 守护启动器已调用（${launched.pid ? `pid ${launched.pid}，` : ''}日志 ${deps.logFile ?? WIN_LOG}）`);
     return;
   }
   const logFile = deps.logFile ?? (platform === 'darwin' ? MAC_LOG : platform === 'win32' ? WIN_LOG : '/tmp/beauticode-wb-runner.log');
