@@ -187,7 +187,7 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   // Detailed storage
   assert.equal(await page.locator('#storage-total').textContent(), '3');
   assert.equal(await page.locator('#storage-bytes').textContent(), '15 MB');
-  assert.equal(await page.locator('#storage-types').textContent(), '2 / 1');
+  assert.equal(await page.locator('#storage-types').textContent(), '2 / 1 / 0');
   assert.equal(await page.locator('#storage-missing').textContent(), '1');
   assert.equal(await page.locator('#storage-image-bytes').textContent(), '3.0 MB');
   assert.equal(await page.locator('#storage-video-bytes').textContent(), '12 MB');

@@ -1,4 +1,4 @@
-import { byId, formatBytes, formatTime } from './manager-format.js';
+import { byId, formatBytes, formatTime, typeLabel } from './manager-format.js';
 import { buildPreviewMedia } from './manager-preview.js';
 
 const elements = {
@@ -29,7 +29,7 @@ export function createCard(theme, { selectDetail, setSelected, changeLibrary, ap
     theme.current ? '<span class="badge current">当前启用</span>' : '',
     theme.favorite ? '<span class="badge favorite">收藏</span>' : '',
     theme.missing ? '<span class="badge missing">缺失媒体</span>' : '',
-    `<span class="badge">${theme.type === 'video' ? '视频' : '图片'}</span>`,
+    `<span class="badge">${typeLabel(theme.type)}</span>`,
     theme.effects ? '<span class="badge">特效</span>' : '',
   ].filter(Boolean).join('');
   preview.innerHTML = `<div class="card-badges">${badges}</div>`;
@@ -86,13 +86,15 @@ export function createCard(theme, { selectDetail, setSelected, changeLibrary, ap
   favorite.textContent = theme.favorite ? '取消收藏' : '收藏';
   favorite.addEventListener('click', () => changeLibrary('edit', [theme.id], { favorite: !theme.favorite }, {
     success: theme.favorite ? '已取消收藏' : '已加入收藏',
+    committedFields: ['favorite'],
   }));
   const apply = document.createElement('button');
   apply.type = 'button';
   apply.className = 'button button-small';
   apply.dataset.mutation = 'apply';
   apply.textContent = '启用';
-  apply.disabled = theme.missing;
+  apply.disabled = theme.missing || theme.type === 'scene';
+  if (theme.type === 'scene') apply.title = '请在原客户端启用动态场景';
   favorite.disabled = theme.builtin;
   apply.addEventListener('click', () => applyThemes([theme.id]));
   actions.append(favorite, apply);
@@ -120,7 +122,7 @@ export function renderStorage(themes, selectDetail) {
   const missing = themes.filter(theme => theme.missing).length;
   elements.storageTotal.textContent = String(total);
   elements.storageBytes.textContent = formatBytes(totalBytes);
-  elements.storageTypes.textContent = `${total - themes.filter(theme => theme.type === 'video').length} / ${themes.filter(theme => theme.type === 'video').length}`;
+  elements.storageTypes.textContent = ['image', 'video', 'scene'].map(type => themes.filter(theme => theme.type === type).length).join(' / ');
   elements.storageMissing.textContent = String(missing);
   elements.storageImageBytes.textContent = formatBytes(imageBytes);
   elements.storageVideoBytes.textContent = formatBytes(videoBytes);

@@ -38,6 +38,7 @@
           <option value="all">全部类型</option>
           <option value="image">图片</option>
           <option value="video">视频</option>
+          <option value="scene">动态场景</option>
         </select>
       </div>
       <div class="field">
@@ -91,7 +92,7 @@
           <input id="batch-name-input" type="text" placeholder="例如：工作台">
         </div>
         <div class="field">
-          <label for="batch-tags-input">标签（逗号或空格分隔）</label>
+          <label for="batch-tags-input">标签（逗号或空格分隔，复合标签用英文双引号）</label>
           <input id="batch-tags-input" type="text" placeholder="例如：工作, 夜色">
         </div>
         <div class="batch-form-actions">
@@ -121,7 +122,7 @@
         <div class="storage-grid">
           <div class="storage-card"><span>主题总数</span><strong id="storage-total">0</strong></div>
           <div class="storage-card"><span>总占用</span><strong id="storage-bytes">0 B</strong></div>
-          <div class="storage-card"><span>图片 / 视频</span><strong id="storage-types">0 / 0</strong></div>
+          <div class="storage-card"><span>图片 / 视频 / 场景</span><strong id="storage-types">0 / 0 / 0</strong></div>
           <div class="storage-card"><span>缺失媒体</span><strong id="storage-missing">0</strong></div>
         </div>
         <div class="storage-bars">
