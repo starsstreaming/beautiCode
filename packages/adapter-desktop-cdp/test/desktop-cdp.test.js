@@ -509,3 +509,33 @@ test('desktop injection enforces the 200-theme list cap on save without throwing
   assert.match(source, /!found&&PERSIST\.themes\.length<200/);
   assert.doesNotThrow(() => new Function(source));
 });
+
+test('desktop runner preserves oversized, >200-theme, or corrupt state.json instead of overwriting it', async (t) => {
+  const crypto = await import('node:crypto');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const vm = await import('node:vm');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-desktop-legacy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'state.json');
+  const source = fs.readFileSync(new URL('../../../scripts/desktop-cdp-runner.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('function parsePersistState('), source.indexOf('function openWs('));
+  const save = vm.runInNewContext(code + '\nwritePersistState', { fs, crypto, Buffer });
+  const themes = Array.from({ length: 201 }, (_, i) => ({ id: 'id-' + i, name: '主题', path: i + '.png', type: 'image' }));
+  const next = JSON.stringify({ themes: themes.slice(0, 200), activeThemeId: null });
+  for (const raw of [
+    JSON.stringify({ themes, activeThemeId: 'id-200' }),
+    JSON.stringify({ themes: [], extra: '字'.repeat(90000) }),
+    '{"themes":',
+    JSON.stringify({ themes: {} }),
+  ]) {
+    fs.writeFileSync(file, raw);
+    assert.throws(() => save(file, next), (err) => err?.code === 'BEAUTICODE_STATE_PRESERVED');
+    assert.equal(fs.readFileSync(file, 'utf8'), raw, 'original state.json must remain byte-identical');
+    assert.deepEqual(fs.readdirSync(root), ['state.json']);
+  }
+  fs.writeFileSync(file, next);
+  save(file, JSON.stringify({ ...JSON.parse(next), activeThemeId: 'id-199' }));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).activeThemeId, 'id-199');
+  assert.deepEqual(fs.readdirSync(root), ['state.json']);
+});

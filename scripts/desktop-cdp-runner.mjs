@@ -132,22 +132,55 @@ function writeRunnerLog(line) {
 log.info = (...parts) => writeRunnerLog(`[${ts()}] [${args.host}] ${parts.join(' ')}\n`);
 log.warn = (...parts) => writeRunnerLog(`[${ts()}] [${args.host}:warn] ${parts.join(' ')}\n`);
 
-function readState() {
-  try {
-    const buf = fs.readFileSync(stateFile);
-    if (buf.length > 256 * 1024) return null;
-    const value = JSON.parse(buf.toString('utf8'));
-    return value && typeof value === 'object' ? value : null;
-  } catch { return null; }
+function parsePersistState(raw) {
+  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 256 * 1024) throw new Error('背景状态缺失或过大。');
+  const value = JSON.parse(raw);
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
+    throw new Error('背景状态格式无效。');
+  }
+  return value;
 }
 
-function writeState(raw) {
-  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 256 * 1024) throw new Error('背景状态缺失或过大。');
-  const state = JSON.parse(raw);
-  if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('背景状态格式无效。');
-  const tmp = `${stateFile}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, raw, 'utf8');
-  fs.renameSync(tmp, stateFile);
+function readPersistState(file) {
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw Object.assign(new Error('旧配置无法安全读取。'), { code: 'BEAUTICODE_STATE_PRESERVED', cause: error });
+  }
+  if (!stat.isFile() || stat.size > 256 * 1024) {
+    throw Object.assign(new Error('旧配置无法安全读取。'), { code: 'BEAUTICODE_STATE_PRESERVED' });
+  }
+  try {
+    return parsePersistState(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw Object.assign(new Error('旧配置无法安全读取。'), { code: 'BEAUTICODE_STATE_PRESERVED', cause: error });
+  }
+}
+
+function writePersistState(file, raw) {
+  parsePersistState(raw);
+  // Preserve oversized, >200-theme, or corrupt on-disk state.json rather than
+  // replacing the only copy with a smaller live snapshot.
+  readPersistState(file);
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  const handle = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    fs.writeFileSync(handle, raw, 'utf8');
+    fs.fsyncSync(handle);
+  } catch (error) {
+    try { fs.closeSync(handle); } catch {}
+    try { fs.unlinkSync(tmp); } catch {}
+    throw error;
+  }
+  fs.closeSync(handle);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw error;
+  }
 }
 
 function openWs(wsUrl) {
@@ -544,7 +577,15 @@ async function applyRuntime(connection, galleryUrl) {
     throw new Error(`DOM 兼容检查失败：${result}`);
   }
   if (result === 'ok') {
-    const state = readState();
+    let state = null;
+    try {
+      state = readPersistState(stateFile);
+    } catch {
+      log.warn('旧配置无法安全载入或超过容量上限；已保留原文件。');
+      await evaluate(connection, 'window.__bcDesktopStateReadOnly?.()');
+      reportRuntimeDiagnosis('ready');
+      return result;
+    }
     if (state) await evaluate(connection, `window.__bcDesktopRestoreState(${JSON.stringify(state)})`);
     reportRuntimeDiagnosis('ready');
   }
@@ -620,7 +661,7 @@ async function runSession(endpoint, handoff) {
       })`);
       if (typeof snapshot.raw !== 'string') { lastDirty = 0; return; }
       if (snapshot.dirty === lastDirty) return;
-      writeState(snapshot.raw);
+      writePersistState(stateFile, snapshot.raw);
       lastDirty = snapshot.dirty;
       failedSaveDirty = null;
     }
@@ -673,8 +714,13 @@ async function runSession(endpoint, handoff) {
         } else if (snapshot.dirty !== lastDirty && (snapshot.dirty !== failedSaveDirty || Date.now() >= nextSaveRetry)) {
           try {
             await flushState();
-          } catch {
-            if (failedSaveDirty === null) log.warn('背景设置未能保存；保留当前窗口并稍后重试。');
+          } catch (error) {
+            if (error?.code === 'BEAUTICODE_STATE_PRESERVED') {
+              if (failedSaveDirty === null) log.warn('旧配置无法安全载入或超过容量上限；已保留原文件。');
+              await evaluate(connection, 'window.__bcDesktopStateReadOnly?.()').catch(() => {});
+            } else if (failedSaveDirty === null) {
+              log.warn('背景设置未能保存；保留当前窗口并稍后重试。');
+            }
             failedSaveDirty = snapshot.dirty;
             nextSaveRetry = Date.now() + 5000;
           }

@@ -726,3 +726,31 @@ test('failed launchctl commands reach the installer before the fallback guardian
     }
   }
 });
+
+test('Windows refuses teardown on truncated, legacy and incomplete ownership records', () => {
+  const incompleteRecords = [
+    '',
+    '{"schema":',
+    '1234',
+    '{}',
+    JSON.stringify({ schema: 'beauticode.wb-runner/v1', pid: 1234 }),
+    JSON.stringify({ schema: 'beauticode.wb-runner/v1', pid: 1234, runner: FAKE_RUNNER, pidFile: FAKE_PID_FILE }),
+    JSON.stringify({ schema: 'beauticode.wb-runner/v1', pid: 1234, startedAtMs: 1_700_000_000_000, runner: FAKE_RUNNER, pidFile: FAKE_PID_FILE }),
+  ];
+  for (const raw of incompleteRecords) {
+    const h = createHarness({ pidText: raw, onSpawnSync: () => ({ status: 0, stdout: '' }) });
+    let teardown = false;
+    assert.throws(() => uninstallManagedWorkBuddy({
+      ...h.deps,
+      teardown: () => { teardown = true; },
+    }), /记录|核实/);
+    assert.equal(h.files.get(FAKE_PID_FILE), raw);
+    assert.equal(h.calls.length, 0);
+    assert.equal(teardown, false);
+  }
+  // Absent PID file still runs query and succeeds cleanly.
+  const clean = createHarness({ onSpawnSync: () => ({ status: 0, stdout: '' }) });
+  let teardown = false;
+  uninstallManagedWorkBuddy({ ...clean.deps, teardown: () => { teardown = true; } });
+  assert.equal(teardown, true);
+});

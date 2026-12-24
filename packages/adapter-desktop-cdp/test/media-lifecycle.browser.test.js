@@ -456,3 +456,26 @@ browserTest('WorkBuddy refuses to silently trim an oversized legacy theme librar
   assert.equal(await warning.evaluate(el => el.hidden), false);
   assert.match(await warning.textContent(), /200|容量|上限/);
 });
+
+browserTest('Desktop CDP refuses to silently trim an oversized legacy library and upgrades live v1.23 payloads', async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-bc-desktop-build', 'v1.23');
+    delete window.__bcDesktopStateReadOnly;
+  });
+  assert.equal(await page.evaluate(buildDesktopBackgroundInjection(CURSOR_CDP_SPEC)), 'ok');
+  assert.equal(await page.evaluate(() => typeof window.__bcDesktopStateReadOnly), 'function');
+  assert.equal(await page.evaluate(buildDesktopBackgroundInjection(CURSOR_CDP_SPEC)), 'already-installed');
+
+  const themes = Array.from({ length: 201 }, (_, i) => ({
+    id: 'legacy-' + i, type: 'image', name: 'theme ' + i, path: i + '.png',
+  }));
+  const before = await page.evaluate(() => window.__bcDesktopPersistGet());
+  const ok = await page.evaluate(value => window.__bcDesktopRestoreState(value), {
+    themes, wallpaper: '200.png', activeThemeId: 'legacy-200',
+  });
+  assert.equal(ok, false);
+  assert.equal(await page.evaluate(() => window.__bcDesktopPersistGet()), before);
+  const alert = page.locator('#beauticode-cursor-background-panel [role="alert"]').first();
+  assert.match(await alert.textContent(), /200|容量|上限/);
+});

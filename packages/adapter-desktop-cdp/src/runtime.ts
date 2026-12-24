@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.23";
+export const DESKTOP_BACKGROUND_VERSION = "v1.24";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
@@ -706,10 +706,19 @@ if(settingsMode){
   aborter.signal.addEventListener('abort',function(){settingsObserver.disconnect()},{once:true});
 }
 
+window.__bcDesktopStateReadOnly=function(){
+  msg.setAttribute('role','alert');
+  say('旧配置无法安全载入或超过容量上限（200 条、256 KiB）。已保留原文件，请先备份并修复配置。');
+};
 window.__bcDesktopRestoreState=function(raw){
   try{
     var s=typeof raw==='string'?JSON.parse(raw):raw;
-    if(!s||typeof s!=='object'||Array.isArray(s))return false;
+    if(!s||typeof s!=='object'||Array.isArray(s)||
+      (s.themes!=null&&(!Array.isArray(s.themes)||s.themes.length>200))||
+      new TextEncoder().encode(JSON.stringify(s)).length>256*1024){
+      window.__bcDesktopStateReadOnly();
+      return false;
+    }
     PERSIST.schema=CFG.schema;
     PERSIST.wallpaper=typeof s.wallpaper==='string'?s.wallpaper:null;
     PERSIST.cleared=!!s.cleared;
@@ -720,7 +729,7 @@ window.__bcDesktopRestoreState=function(raw){
     PERSIST.readable=s.readable!==false;
     PERSIST.themes=Array.isArray(s.themes)?s.themes.filter(function(t){
       return t&&typeof t.id==='string'&&typeof t.name==='string'&&typeof t.path==='string'&&(t.type==='image'||t.type==='video'||(settingsMode&&t.type==='scene'));
-    }).slice(0,200):[];
+    }):[];
     PERSIST.activeThemeId=typeof s.activeThemeId==='string'?s.activeThemeId:null;
     syncSound();syncReadability();setVars();syncThemes();
     if(PERSIST.cleared)clearMedia();
@@ -729,7 +738,7 @@ window.__bcDesktopRestoreState=function(raw){
       window.__bcDesktopApplyRequest={requestId:'restore-'+Date.now(),mode:'restore',path:PERSIST.wallpaper,name:t?t.name:'',themeId:t?t.id:null,save:false};
     }
     return true;
-  }catch(e){return false}
+  }catch(e){window.__bcDesktopStateReadOnly();return false}
 };
 window.__bcDesktopApplyGallery=function(path,name,provenance){window.__bcDesktopApplyRequest={requestId:'gallery-'+Date.now(),mode:'gallery',path:String(path),name:String(name||'Skin'),provenance:provenance||null,themeId:null,save:true};return true};
 root.setAttribute('data-bc-desktop-host',CFG.kind);root.setAttribute('data-bc-desktop-build',CFG.build);return 'ok';
@@ -751,7 +760,7 @@ export function buildDesktopBackgroundCleanup(kind: DesktopCdpHostKind): string 
     }
     for(const name of ['--bc-scrim-val','--bc-bg-blur','--bc-surface-alpha-pct'])root.style.removeProperty(name);
     for(const key of ['Abort','ThemeObserver','ThemeMedia','SettingsObserver','HistoryRestore','PersistStore',
-      'PersistGet','PersistDirty','RestoreState','PrepareFile','ApplyResult','PendingFile','Dispose','ApplyGallery',
+      'PersistGet','PersistDirty','RestoreState','StateReadOnly','PrepareFile','ApplyResult','PendingFile','Dispose','ApplyGallery',
       'ApplyRequest','PickRequest','SkinCenterRequest','LibraryRequest','ShowLibrary','Message','TakeBackgroundSwitches']){
       delete window['__bcDesktop'+key];
     }
