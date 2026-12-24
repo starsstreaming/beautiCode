@@ -149,6 +149,11 @@
         }
         catch (_) { }
     }
+    // A file input survives visual handoff and can still contain the last
+    // generation's File. Keep the rendered node, not that selection: until
+    // this generation's CDP attach, it may not report the old file as ready.
+    if (previous && Number(previous.generation) !== gen)
+        document.getElementById(VIDEO_INPUT_ID)?.remove();
     const normalizedVideo = videoConfig && typeof videoConfig === "object" ? videoConfig : null;
     const videoMode = normalizedVideo?.mode === "blob"
         ? "blob"
@@ -184,7 +189,6 @@
         if (!isCurrent())
             return;
         const handoffReady = videoEnabled &&
-            !video.failed &&
             !video.ready &&
             Boolean(handedOffVideo?.ready && handedOffVideo.video?.parentElement);
         // Never make the host transparent while a replacement is still decoding.
@@ -195,7 +199,7 @@
             !image.failed &&
             Boolean(image.element?.isConnected && image.element.complete && image.element.naturalWidth > 0);
         const mediaReady = videoEnabled
-            ? (!video.failed && (video.ready || handoffReady))
+            ? ((!video.failed && video.ready) || handoffReady)
             : imageReady;
         const active = mediaReady;
         if (!active) {
@@ -215,7 +219,7 @@
         guest.setActive(true);
         // Keep media=video during handoff so CSS does not snap back to image-only
         // while the previous frame is still covering the stage.
-        const media = videoEnabled && !video.failed
+        const media = videoEnabled && (!video.failed || handoffReady)
             ? video.ready || handoffReady
                 ? "video"
                 : "video-pending"

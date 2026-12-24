@@ -148,6 +148,13 @@
         if (!isCurrent())
             return;
         const err = ev?.error || video.error || null;
+        // A playable handoff covers the old frame; it does not make the new
+        // source decodable. Chromium can also deliver a pause for this error,
+        // so waiting for a play retry can permanently hide the failure.
+        if (video.error?.code === 3 || video.error?.code === 4) {
+            lifecycle.markFailed(err);
+            return;
+        }
         if (lifecycle.isTransientVideoError(err, video) && lifecycle.retryTransientVideo()) {
             return;
         }
