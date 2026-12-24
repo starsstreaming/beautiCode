@@ -322,10 +322,14 @@ browserTest('WorkBuddy keeps multibyte themes under 256KiB and preserves existin
   assert.equal(fileURLToPath(await stage.locator('img[data-bc-wallpaper-ready]').getAttribute('src')), imported);
 });
 
-browserTest('WorkBuddy updates a live v10.9 payload without waiting for the sidebar to disappear', async t => {
+browserTest('WorkBuddy replaces a live v10.10 bar before restoring legacy state', async t => {
   const { page, injection } = await workBuddyFixture(t);
-  await page.evaluate(() => document.documentElement.setAttribute('data-bc-bg-ver', 'v10.9'));
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-bc-bg-ver', 'v10.10');
+    delete window.__bcStateReadOnly;
+  });
   assert.equal(await page.evaluate(injection), 'ok');
+  assert.equal(await page.evaluate(() => typeof window.__bcStateReadOnly), 'function');
   assert.equal(await page.evaluate(injection), 'already-installed');
 });
 
@@ -435,4 +439,20 @@ browserTest('atmosphere respects reduced motion and resumes when preference chan
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.waitForFunction(before=>window.draws>before,before);
   await page.evaluate(()=>window.BeauticodeAtmosphere.setWindowMode('closed'));
+});
+
+browserTest('WorkBuddy refuses to silently trim an oversized legacy theme library', async t => {
+  const { dir, page } = await workBuddyFixture(t);
+  const themes = Array.from({ length: 201 }, (_, i) => ({
+    id: 'legacy-' + i, type: 'image', name: 'theme ' + i,
+    path: path.join(dir, i === 200 ? 'wallpaper.png' : i + '.png'),
+  }));
+  const saved = { themes, wallpaper: themes[200].path, activeThemeId: themes[200].id };
+  const before = await page.evaluate(() => window.__bcPersistGet());
+  await page.evaluate(value => window.__bcRestoreState(value), saved);
+  const restored = await page.evaluate(() => window.__bcPersistGet());
+  assert.equal(restored, before, 'do not publish a truncated state to the watcher');
+  const warning = page.locator('#beauticode-workbuddy-bg-panel [role="alert"]').first();
+  assert.equal(await warning.evaluate(el => el.hidden), false);
+  assert.match(await warning.textContent(), /200|容量|上限/);
 });
