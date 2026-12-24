@@ -24,6 +24,7 @@ import {
   rewriteRuntimeWorkspaceImports,
   stableRuntimeRoot,
   startDetachedLauncher,
+  startWindowsStartupVbs,
   startupDirectory,
   syncStableRuntime,
   writeTextAtomic,
@@ -321,8 +322,8 @@ const startFromStartup = () => {
     if (!startDetachedLauncher(stableRuntime.launcher, runnerArgs)) throw new Error('startup-launch-failed');
     return;
   }
-  const result = spawnSync('wscript.exe', ['//B', startupVbs], { windowsHide: true, timeout: 5_000, stdio: 'ignore' });
-  if (result.error || result.status !== 0) throw new Error('startup-launch-failed');
+  const result = startWindowsStartupVbs(startupVbs);
+  if (!result.ok) throw new Error('startup-launch-failed');
 };
 let guardian;
 try {

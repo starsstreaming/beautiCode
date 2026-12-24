@@ -1148,14 +1148,24 @@ async function main() {
       log.warn('启动检测暂未就绪：' + e.message.slice(0, 160) + ' —— 3s 后重试');
     }
   }
+  let lastDisconnectKey = '';
+  let lastEnsureKey = '';
   for (;;) {
     let reconnectDelayMs = 3_000;
     try {
-      log.info(`连接 http://127.0.0.1:${PORT} …`);
+      if (!lastDisconnectKey) log.info(`连接 http://127.0.0.1:${PORT} …`);
       await session();
+      lastDisconnectKey = '';
+      lastEnsureKey = '';
     } catch (e) {
       if (args.once) { log.error('fatal: ' + e.message); process.exit(1); }
-      log.warn('连接断开（' + e.message.slice(0, 80) + '），3s 后重试');
+      const disconnectMsg = '连接断开（' + e.message.slice(0, 80) + '），3s 后重试';
+      if (disconnectMsg !== lastDisconnectKey) {
+        log.warn(disconnectMsg);
+        lastDisconnectKey = disconnectMsg;
+      } else {
+        log.debug(disconnectMsg);
+      }
       if (!args.noLaunch) {
         try {
           const ensured = await ensureWorkBuddyCdp({
@@ -1168,8 +1178,15 @@ async function main() {
             log,
           });
           PORT = ensured.port;
+          lastEnsureKey = '';
         } catch (ensureErr) {
-          log.warn('WorkBuddy 尚未恢复：' + ensureErr.message.slice(0, 120));
+          const ensureMsg = 'WorkBuddy 尚未恢复：' + ensureErr.message.slice(0, 120);
+          if (ensureMsg !== lastEnsureKey) {
+            log.warn(ensureMsg);
+            lastEnsureKey = ensureMsg;
+          } else {
+            log.debug(ensureMsg);
+          }
         }
       }
     }
