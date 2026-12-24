@@ -496,3 +496,70 @@ test("unreadable newest save permits media recovery but cannot rebind the previo
   const restoredVideo = await fs.readFile(await target.activeVideoPath());
   assert.equal(restoredVideo.equals(video1Bytes), true);
 });
+
+test("corrupt newest same-generation save never falls back to older playback owner", async t => {
+  const { target, imagePath, video1Path } = await fixture(t);
+  await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
+  const a = await target.saveCurrentTheme("Video A", { videoPositionSec: 11.5 });
+  const { manifest: active } = await target.useSavedTheme(a.id);
+  const b = await target.saveCurrentTheme("Video B", { videoPositionSec: 45 });
+  const bMetaPath = savedFile(target, b.id, "theme.json");
+  const originalMeta = await fs.readFile(bMetaPath, "utf8");
+
+  const modes = [
+    { label: "truncated", corruptCount: 1, apply: () => fs.writeFile(bMetaPath, "{bad") },
+    { label: "empty", corruptCount: 1, apply: () => fs.writeFile(bMetaPath, "") },
+    {
+      label: "oversized",
+      corruptCount: 1,
+      apply: () => fs.writeFile(bMetaPath, JSON.stringify({ ...JSON.parse(originalMeta), pad: "x".repeat(257 * 1024) })),
+    },
+    {
+      label: "non-regular",
+      corruptCount: 1,
+      apply: async () => {
+        await fs.rm(bMetaPath);
+        await fs.mkdir(bMetaPath);
+      },
+      revert: () => fs.rm(bMetaPath, { recursive: true, force: true }),
+    },
+    { label: "missing", corruptCount: 1, apply: () => fs.rm(bMetaPath) },
+    { label: "bad-shape", corruptCount: 1, apply: () => fs.writeFile(bMetaPath, "[]") },
+    {
+      label: "incomplete-binding",
+      corruptCount: 0,
+      apply: () => fs.writeFile(bMetaPath, JSON.stringify({ ...JSON.parse(originalMeta), activeUpdatedAt: undefined })),
+    },
+    {
+      label: "invalid-date",
+      corruptCount: 0,
+      apply: () => fs.writeFile(bMetaPath, JSON.stringify({ ...JSON.parse(originalMeta), savedAt: "not-a-date" })),
+    },
+  ];
+
+  for (const mode of modes) {
+    await mode.apply();
+    try {
+      assert.equal(await target.isSavedThemeBoundToActive(a.id), false, `${mode.label}: bound`);
+      const snap = await target.snapshot();
+      try {
+        assert.equal(snap.manifest.savedThemeId, undefined, `${mode.label}: snapshot owner`);
+      } finally {
+        await target.clearSnapshot(snap);
+      }
+      const guarded = await target.updateSavedThemeVideoPosition(a.id, 88, { expectedGeneration: active.generation });
+      assert.equal(guarded.ok, false, `${mode.label}: guarded ok`);
+      assert.equal(guarded.stale, "generation", `${mode.label}: guarded stale`);
+      assert.equal(await target.getSavedThemeVideoPosition(a.id), 11.5, `${mode.label}: position preserved`);
+      const { view } = await inspectLibrary(target, "codex");
+      assert.equal(view.corruptCount ?? 0, mode.corruptCount, `${mode.label}: manager corruptCount`);
+      assert.equal(view.themes.some(item => item.id === a.id), true, `${mode.label}: healthy listed`);
+      assert.equal(view.themes.some(item => item.id === b.id), mode.corruptCount === 0, `${mode.label}: corrupt isolated`);
+      assert.equal(view.themes.some(item => item.current), false, `${mode.label}: manager current`);
+    } finally {
+      if (mode.revert) await mode.revert();
+      await fs.writeFile(bMetaPath, originalMeta);
+    }
+    assert.equal(await target.isSavedThemeBoundToActive(a.id), false, `${mode.label}: after repair`);
+  }
+});

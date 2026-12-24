@@ -1056,3 +1056,77 @@ test("bundled 画窗 stays in the saved list and cannot be deleted", async () =>
 
   await fs.rm(root, { recursive: true, force: true });
 });
+
+test("snapshot cleans up snap-* on non-ENOENT copy failure and supports partial active rollback", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-partial-snap-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const fixtures = path.join(root, "fixtures");
+  await fs.mkdir(fixtures);
+  const { imagePath, videoPath } = await writeFixtures(fixtures);
+  const store = new BackgroundStore({ root: path.join(root, "data") });
+  await store.init();
+
+  // EIO on active managed media must not be swallowed and must leave no snap-* dir.
+  await store.commitImport({ type: "video", imagePath, videoPath });
+  const activeVideo = await store.activeVideoPath();
+  const activePoster = await store.activeImagePath();
+  const posterBytes = await fs.readFile(activePoster);
+  const realCopyFile = fs.copyFile;
+  const eio = Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+  const copyMock = t.mock.method(fs, "copyFile", (src, dst, ...rest) => {
+    if (String(src) === activeVideo) return Promise.reject(eio);
+    return realCopyFile.call(fs, src, dst, ...rest);
+  });
+  await assert.rejects(() => store.snapshot(), /EIO/);
+  copyMock.mock.restore();
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
+
+  // Confirmed ENOENT on active managed video degrades safely and rolls back readable poster + manifest.
+  await fs.unlink(activeVideo);
+  const media = new MediaServerController();
+  t.after(() => media.close());
+  const host = {
+    async apply() {},
+    async verify() {
+      return { status: "fail", reason: "rejected" };
+    },
+  };
+  const tx = new ApplyTransaction({ store, media, host });
+  const failed = await tx.run({ type: "image", imagePath });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.rolledBack, true);
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
+
+  const afterRollback = await store.readActiveManifest();
+  assert.equal(afterRollback.background?.type, "video");
+  assert.deepEqual(await fs.readFile(await store.activeImagePath()), posterBytes);
+  await assert.rejects(fs.lstat(await store.activeVideoPath()), { code: "ENOENT" });
+});
+
+test("only files absent at snapshot time may be missing on rollback", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-poster-snap-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const fixtures = path.join(root, "fixtures");
+  await fs.mkdir(fixtures);
+  const { imagePath, videoPath } = await writeFixtures(fixtures);
+  const store = new BackgroundStore({ root: path.join(root, "data") });
+  await store.commitImport({ type: "video", imagePath, videoPath });
+  const poster = await store.activeImagePath();
+  const originalVideo = await fs.readFile(await store.activeVideoPath());
+  await fs.unlink(poster);
+  const partial = await store.snapshot();
+  assert.deepEqual(partial.missingManagedFiles, [path.basename(poster)]);
+  await store.commitImport({ type: "image", imagePath });
+  await store.restoreSnapshot(partial);
+  assert.deepEqual(await fs.readFile(await store.activeVideoPath()), originalVideo);
+  await assert.rejects(fs.stat(await store.activeImagePath()), { code: "ENOENT" });
+  await store.clearSnapshot(partial);
+
+  await store.commitImport({ type: "video", imagePath, videoPath });
+  const complete = await store.snapshot();
+  await fs.unlink(path.join(complete.dir, path.basename(await store.activeVideoPath())));
+  await store.commitImport({ type: "image", imagePath });
+  await assert.rejects(store.restoreSnapshot(complete), { code: "ENOENT" });
+  assert.equal((await store.readActiveManifest()).background.type, "image");
+  await store.clearSnapshot(complete);
+});

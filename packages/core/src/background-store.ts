@@ -50,6 +50,7 @@ export interface BackgroundSnapshot {
   id: string;
   dir: string;
   manifest: BackgroundManifest;
+  readonly missingManagedFiles?: readonly string[];
 }
 
 export interface BackgroundStoreOptions {
@@ -565,15 +566,19 @@ export class BackgroundStore {
         throw new MediaValidationError("Snapshot path escaped data root.");
       }
       await emptyDir(dir);
-      await this.#writeJsonAtomic(path.join(dir, MANIFEST_NAME), manifest);
-      if (manifest.background) {
-        await this.#copyManagedBackgroundFiles(
-          this.paths.activeDir,
-          dir,
-          manifest.background,
-        );
+      try {
+        await this.#writeJsonAtomic(path.join(dir, MANIFEST_NAME), manifest);
+        const missing: string[] = [];
+        if (manifest.background) {
+          await this.#copyManagedBackgroundFiles(this.paths.activeDir, dir, manifest.background, { recordMissing: missing });
+        }
+        // These snapshots are temporary transaction handles. Keep the omission
+        // list on the handle, never infer it from a damaged on-disk snapshot.
+        return { id, dir, manifest, ...(missing.length ? { missingManagedFiles: Object.freeze(missing) } : {}) };
+      } catch (error) {
+        await rmrf(dir).catch(() => {});
+        throw error;
       }
-      return { id, dir, manifest };
     });
   }
 
@@ -772,6 +777,7 @@ export class BackgroundStore {
       if (!isManifest(manifest)) {
         throw new MediaValidationError("Snapshot manifest is invalid.");
       }
+      const allowedMissing = new Set(snapshot.missingManagedFiles);
       // Bump generation so host payloads cannot be confused with the failed attempt.
       const restored: BackgroundManifest = {
         ...manifest,
@@ -799,9 +805,10 @@ export class BackgroundStore {
             snapshot.dir,
             stagingDir,
             restored.background,
+            { allowedMissing },
           );
         }
-        await this.#validateTree(stagingDir, restored);
+        await this.#validateTree(stagingDir, restored, allowedMissing);
         await this.#promoteStagingToActive(stagingDir);
         return this.readActiveManifest();
       } finally {
@@ -835,7 +842,11 @@ export class BackgroundStore {
     }
   }
 
-  async #validateTree(dir: string, manifest: BackgroundManifest) {
+  async #validateTree(
+    dir: string,
+    manifest: BackgroundManifest,
+    allowedMissingManagedFiles?: ReadonlySet<string>,
+  ) {
     if (!manifest.background) return;
     if (manifest.background.image) assertSafeBasename(manifest.background.image, "background.image");
     if (manifest.background.video) assertSafeBasename(manifest.background.video, "background.video");
@@ -843,39 +854,49 @@ export class BackgroundStore {
     if (!imagePath) {
       throw new MediaValidationError("Background has no image source.");
     }
-    const image = await validateImageFile(imagePath, {
-      mode: manifest.background.type === "image" && isLocalBackgroundSource(manifest.background)
-        ? "fast"
-        : "full",
-    });
+    const identities: string[] = [];
+    const local = isLocalBackgroundSource(manifest.background);
+    if (!(manifest.background.image && allowedMissingManagedFiles?.has(manifest.background.image) &&
+          (manifest.background.type === "video" || !local))) {
+      const image = await validateImageFile(imagePath, {
+        mode: manifest.background.type === "image" && local ? "fast" : "full",
+      });
+      identities.push(image.identity);
+    }
     const videoPath = resolveBackgroundVideoPath(dir, manifest.background);
     if (manifest.background.type === "video" && !videoPath) throw new MediaValidationError("Missing video.");
-    if (videoPath) {
-      const video = await validateVideoFile(videoPath, {
-        mode: isLocalBackgroundSource(manifest.background) ? "fast" : "full",
-      });
-      return [image.identity, video.identity];
+    const primary = managedPrimaryFile(manifest.background);
+    if (videoPath && !(primary && allowedMissingManagedFiles?.has(primary))) {
+      const video = await validateVideoFile(videoPath, { mode: local ? "fast" : "full" });
+      identities.push(video.identity);
     }
-    return [image.identity];
+    return identities;
   }
 
   async #copyManagedBackgroundFiles(
     sourceDir: string,
     destinationDir: string,
     background: BackgroundMedia,
+    options: { recordMissing?: string[]; allowedMissing?: ReadonlySet<string> } = {},
   ): Promise<void> {
-    if (background.image) {
-      await copyFileAtomic(
-        path.join(sourceDir, background.image),
-        path.join(destinationDir, background.image),
-      );
-    }
-    const primaryFile = managedPrimaryFile(background);
-    if (primaryFile && primaryFile !== background.image) {
-      await copyFileAtomic(
-        path.join(sourceDir, primaryFile),
-        path.join(destinationDir, primaryFile),
-      );
+    for (const name of new Set([background.image, managedPrimaryFile(background)])) {
+      if (!name) continue;
+      assertSafeBasename(name, "managed media");
+      if (options.allowedMissing?.has(name)) continue;
+      const source = path.join(sourceDir, name);
+      try {
+        const st = await fs.lstat(source);
+        if (!st.isFile()) throw new MediaValidationError("Managed media must be a regular file.");
+      } catch (error) {
+        // Only an absent source in the original active directory can be
+        // omitted. Copy errors and subsequent snapshot damage are fatal.
+        if (options.recordMissing && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          options.recordMissing.push(name);
+          continue;
+        }
+        throw error;
+      }
+      await copyFileAtomic(source, path.join(destinationDir, name));
     }
   }
 
@@ -1453,23 +1474,42 @@ export class BackgroundStore {
       return null;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || this.#isBundledThemeId(entry.name)) continue;
+      if (this.#isBundledThemeId(entry.name)) continue;
+      if (!entry.isDirectory()) {
+        if (entry.isSymbolicLink()) return null;
+        continue;
+      }
       const dir = path.join(this.paths.savedDir, entry.name);
       let meta: SavedThemeMeta;
       try {
         const file = path.join(dir, SAVED_META_NAME);
         const stat = await fs.lstat(file);
-        if (!stat.isFile() || stat.size > 256 * 1024) continue;
-        meta = JSON.parse(await fs.readFile(file, "utf8"));
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code;
-        if (error instanceof SyntaxError || code === "ENOENT" || code === "ENOTDIR") continue;
+        if (!stat.isFile() || stat.size === 0 || stat.size > 256 * 1024) return null;
+        const parsed = JSON.parse(await fs.readFile(file, "utf8")) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        meta = parsed as SavedThemeMeta;
+      } catch {
         return null;
       }
-      if (meta?.savedGeneration !== active.generation || meta.activeUpdatedAt !== active.updatedAt ||
-          (meta.minActiveGeneration ?? 0) > active.generation) continue;
+      if (
+        typeof meta.name !== "string" ||
+        (meta.type !== "image" && meta.type !== "video") ||
+        (meta.id !== undefined && typeof meta.id !== "string") ||
+        typeof meta.savedAt !== "string" ||
+        (meta.savedGeneration !== undefined &&
+          (!Number.isSafeInteger(meta.savedGeneration) || meta.savedGeneration < 0)) ||
+        (meta.activeUpdatedAt !== undefined &&
+          (typeof meta.activeUpdatedAt !== "string" || !Number.isFinite(Date.parse(meta.activeUpdatedAt)))) ||
+        ((meta.savedGeneration === undefined) !== (meta.activeUpdatedAt === undefined)) ||
+        (meta.minActiveGeneration !== undefined &&
+          (!Number.isSafeInteger(meta.minActiveGeneration) || meta.minActiveGeneration < 0))
+      ) {
+        return null;
+      }
       const time = Date.parse(meta.savedAt);
-      if (!Number.isFinite(time)) continue;
+      if (!Number.isFinite(time)) return null;
+      if (meta.savedGeneration !== active.generation || meta.activeUpdatedAt !== active.updatedAt ||
+          (meta.minActiveGeneration ?? 0) > active.generation) continue;
       if (!latest || time > latest.time || (time === latest.time && entry.name < latest.id)) {
         latest = { id: entry.name, time };
       }
