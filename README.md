@@ -69,6 +69,14 @@ beautiCode 不会修改任何客户端的安装文件，也不替厂商发布补
 
 保存当前背景为主题、随时切换、删除；视频主题按主题记录播放进度，切回来时接着上次的位置播。
 
+### 主题管理 2.0 与可视化诊断（候选版）
+
+桌面聚合包 `beauticode-desktop` 的当前候选版新增了本地可视化主题管理与诊断面板（`themes` 与 `doctor --ui`；`beauticode-linux`、独立 `beauticode-dsh` 与稳定版 `1.0.1` 不含这两个入口）：
+
+* **主题管理器 2.0**：支持跨宿主检索、收藏、复合标签编辑、批量重命名/标签/删除、媒体失效重连（`relink`）、配置与媒体导入导出、Codex ↔ DSH 跨宿主复制，以及误删主题快照恢复（`recover`）
+* **Doctor 可视化面板**：只读诊断全部 6 个宿主的安装接线、守护进程、CDP 与主题库健康状态，可一键复制脱敏诊断报告与修复命令预览
+* **安全边界**：所有页面仅监听 `127.0.0.1` 随机令牌私密地址；支持 `--root <本机绝对目录>` 隔离演练；编辑实机数据前请先关闭目标客户端并停用对应守护，详见[主题管理、升级与恢复指南](docs/theme-manager.md)与[回退手册](ROLLBACK.md)
+
 ## 安装
 
 ### 直接复制发给你的Agent（最省事）
@@ -110,11 +118,13 @@ beauticode-desktop all status
 beauticode-desktop all health
 beauticode-desktop <dsh|codex|workbuddy|cursor|doubao|doubaowork> <install|status|uninstall|health>
 beauticode-desktop doctor --host workbuddy
+beauticode-desktop doctor --ui --host codex
 beauticode-desktop doctor --json
 beauticode-desktop doctor --markdown > doctor.md
+beauticode-desktop themes manage --host codex
 ```
 
-先用 `--help` 确认当前包包含 Doctor。稳定版 1.0.1 不提供此命令。新版的 [Doctor 排障指南](docs/doctor.md) 说明了诊断码、脱敏和退出码。
+先用 `--help` 确认当前包包含 Doctor 与 Theme Manager。稳定版 1.0.1 不提供这两个入口。新版的 [Doctor 排障指南](docs/doctor.md) 说明了诊断码、脱敏和退出码；主题库管理与迁移详见[主题管理指南](docs/theme-manager.md)。
 `status`、`health` 和 `doctor` 均为只读。`all install` 会跳过未安装的客户端。单独卸载可用 `beauticode-desktop cursor uninstall`。
 
 ## 安全边界
@@ -168,6 +178,11 @@ beautiCode 是非官方项目，与 DeepSeek、OpenAI、Codex、字节跳动、�
 MIT
 
 ---
+
+## 维护者
+
+* **[@starsstreaming](https://github.com/starsstreaming)** — 项目发起人与主维护者
+* **[@cangen185-sudo](https://github.com/cangen185-sudo)** — 核心维护者（Doctor 诊断系统、主题管理 2.0、跨宿主可靠性与自动化测试）
 
 ## 贡献者
 
