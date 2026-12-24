@@ -377,3 +377,63 @@ test("manager applies healthy saved theme when active managed media is missing a
   assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
   assert.equal((await store.readActiveManifest()).background?.type, "image");
 });
+test("audit: settings-only replace restores a video saved without a resume point", async t => {
+  const { temp, from, store, inspect } = await fixture(t);
+  const videoPath = path.join(temp, "sample.mp4");
+  await fs.writeFile(videoPath, Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex"));
+  await store.commitImport({ type: "video", videoPath, imagePath: path.join(from, "晨光.png") });
+  const { id } = await store.saveCurrentTheme("No resume point");
+  const dir = path.join(temp, "config-no-progress");
+  await exportConfig(await inspect(), dir, [id]);
+  assert.equal(JSON.parse(await fs.readFile(path.join(dir, "config.json"))).items[0].videoPositionSec, undefined);
+  const file = path.join(store.paths.savedDir, id, "theme.json");
+  assert.equal((await store.updateSavedThemeVideoPosition(id, 42)).ok, true);
+  assert.equal(await store.getSavedThemeVideoPosition(id), 42);
+  await importConfig(store, dir, [id], true);
+  const after = JSON.parse(await fs.readFile(file));
+  assert.equal(after.videoPositionSec, undefined);
+  assert.equal(after.videoPositionUpdatedAt, undefined);
+  assert.equal((await store.loadSavedTheme(id)).videoPositionSec, null);
+});
+
+test("audit: re-confirming identical settings does not retain another whole-library backup", async t => {
+  const { temp, store, ids, change, inspect } = await fixture(t);
+  const dir = path.join(temp, "config-replay");
+  await exportConfig(await inspect(), dir, [ids[0]]);
+  await change({ action: "edit", ids: [ids[0]], patch: { favorite: true } });
+  const snap = () => fs.readdir(store.paths.snapshotsDir).then(x => x.filter(id => id.startsWith("library-")).sort());
+  const before = await snap();
+  await importConfig(store, dir, [ids[0]], true);
+  const first = await snap();
+  assert.equal(first.length, before.length + 1);
+  assert.equal((await inspect()).view.themes.find(r => r.id === ids[0]).favorite, false);
+  await importConfig(store, dir, [ids[0]], true);
+  assert.deepEqual(await snap(), first);
+});
+
+test("audit: post-commit snapshot cleanup failure must not report a committed apply as failed", async t => {
+  const { ids, store, change, inspect } = await fixture(t);
+  const old = await store.readActiveManifest();
+  let committed = false;
+  const apply = store.useSavedTheme.bind(store);
+  t.mock.method(store, "useSavedTheme", async id => {
+    const result = await apply(id);
+    committed = true;
+    return result;
+  });
+  const rm = fs.rm;
+  t.mock.method(fs, "rm", (file, ...rest) => {
+    if (committed && path.dirname(file) === store.paths.snapshotsDir && path.basename(file).startsWith("snap-"))
+      throw Object.assign(new Error("EBUSY: temporary backup still in use"), { code: "EBUSY" });
+    return rm.call(fs, file, ...rest);
+  });
+  let result, failure;
+  try { result = await change({ action: "apply", ids: [ids[0]] }); } catch (err) { failure = err; }
+  const active = await store.readActiveManifest();
+  assert.ok(active.generation > old.generation);
+  assert.equal((await inspect()).view.themes.find(x => x.current)?.id, ids[0]);
+  assert.equal((await fs.readdir(store.paths.snapshotsDir)).filter(x => x.startsWith("snap-")).length, 1);
+  assert.ifError(failure);
+  assert.equal(result.cleanupPending, true);
+  assert.equal(result.themes.find(x => x.current)?.id, ids[0]);
+});
