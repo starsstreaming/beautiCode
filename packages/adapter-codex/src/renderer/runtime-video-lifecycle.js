@@ -63,6 +63,7 @@
             return;
         videoFailed = true;
         videoReady = false;
+        pendingPlay = false;
         videoError = {
             name: error?.name || null,
             message: toChineseMediaError(error),
@@ -221,7 +222,7 @@
             clearRetry();
         },
         setPending(value) {
-            if (value && userPaused) return;
+            if (value && (userPaused || videoFailed)) return;
             pendingPlay = Boolean(value);
         },
         progress(t) {
