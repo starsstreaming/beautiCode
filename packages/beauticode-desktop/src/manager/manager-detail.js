@@ -75,7 +75,7 @@ function updateDetailDraft(theme, baseTagsText, baseTagsKey) {
   detailDrafts.set(theme.id, { baseName, baseTagsText: baseTags, baseTagsKey: tagsKey, baseFavorite, name, tagsText, favorite, dirty });
 }
 
-export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteThemes, setStatus }) {
+export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteThemes, pickRelink, setStatus }) {
   stopPreviews('detail');
   if (!theme) {
     detail.innerHTML = '<h2 id="detail-title">主题详情</h2><p class="muted">选择一个主题以预览或编辑。</p>';
@@ -158,7 +158,8 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
     box.innerHTML = `
       <strong>媒体文件缺失</strong>
       ${scope.customRoot ? `<p>${rootHint}</p>` : ''}
-      <p>先预览重新定位，确认无误后追加 <code>--confirm</code>。下方填写本地文件路径可自动填入命令。</p>
+      ${pickRelink ? '<div class="relink-primary-row"><button id="relink-pick" class="button button-primary button-small" type="button">选择新壁纸文件一键修复</button></div>' : ''}
+      <p>也可手动定位：先预览重新定位，确认无误后追加 <code>--confirm</code>。下方填写本地文件路径可自动填入命令。</p>
       <label for="relink-file">本地媒体路径</label>
       <input id="relink-file" type="text" placeholder="例如：D:\\Media\\wallpaper.png">
       <code id="relink-command">${escapeHtml(command)}</code>
@@ -168,6 +169,7 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
       </div>
     `;
     detail.append(box);
+    byId('relink-pick')?.addEventListener('click', () => pickRelink(theme));
     const fileInput = byId('relink-file');
     const commandNode = byId('relink-command');
     const updateCommand = confirmed => {

@@ -2,56 +2,27 @@ import { byId, parseTags } from './manager-format.js';
 import { stopPreviews } from './manager-preview.js';
 import { createCard, renderStorage } from './manager-list.js';
 import { clearDetailDrafts, reconcileDetailDrafts, renderDetail } from './manager-detail.js';
+import { createControlCenter, hostFromHash, VALID_HOSTS } from './control-center.js';
 
-const elements = {
-  host: byId('host-label'),
-  banner: byId('banner'),
-  status: byId('status-message'),
-  refresh: byId('refresh-button'),
-  search: byId('search-input'),
-  filterType: byId('filter-type'),
-  filterTag: byId('filter-tag'),
-  filterStatus: byId('filter-status'),
-  sort: byId('sort-select'),
-  selectAll: byId('select-all'),
-  selectionCount: byId('selection-count'),
-  batchApply: byId('batch-apply'),
-  batchFavorite: byId('batch-favorite'),
-  batchUnfavorite: byId('batch-unfavorite'),
-  batchTag: byId('batch-tag'),
-  batchRename: byId('batch-rename'),
-  batchDelete: byId('batch-delete'),
-  batchPanel: byId('batch-panel'),
-  batchPanelTitle: byId('batch-panel-title'),
-  batchForm: byId('batch-form'),
-  batchSave: byId('batch-save'),
-  batchName: byId('batch-name-input'),
-  batchTags: byId('batch-tags-input'),
-  batchCancel: byId('batch-cancel'),
-  list: byId('theme-list'),
-  emptyState: byId('empty-state'),
-  resultSummary: byId('result-summary'),
-  confirmDialog: byId('confirm-dialog'),
-  confirmTitle: byId('confirm-title'),
-  confirmMessage: byId('confirm-message'),
-  confirmNote: byId('confirm-note'),
-  confirmCancel: byId('confirm-cancel'),
-  confirmOk: byId('confirm-ok'),
-};
+const elements = Object.fromEntries([
+  ['host', 'host-label'], ['banner', 'banner'], ['status', 'status-message'], ['refresh', 'refresh-button'],
+  ['search', 'search-input'], ['filterType', 'filter-type'], ['filterTag', 'filter-tag'],
+  ['filterStatus', 'filter-status'], ['sort', 'sort-select'], ['selectAll', 'select-all'],
+  ['selectionCount', 'selection-count'], ['batchApply', 'batch-apply'], ['batchFavorite', 'batch-favorite'],
+  ['batchUnfavorite', 'batch-unfavorite'], ['batchTag', 'batch-tag'], ['batchRename', 'batch-rename'],
+  ['batchDelete', 'batch-delete'], ['batchPanel', 'batch-panel'], ['batchPanelTitle', 'batch-panel-title'],
+  ['batchForm', 'batch-form'], ['batchSave', 'batch-save'], ['batchName', 'batch-name-input'],
+  ['batchTags', 'batch-tags-input'], ['batchCancel', 'batch-cancel'], ['list', 'theme-list'],
+  ['emptyState', 'empty-state'], ['resultSummary', 'result-summary'], ['confirmDialog', 'confirm-dialog'],
+  ['confirmTitle', 'confirm-title'], ['confirmMessage', 'confirm-message'], ['confirmNote', 'confirm-note'],
+  ['confirmCancel', 'confirm-cancel'], ['confirmOk', 'confirm-ok'],
+].map(([key, id]) => [key, byId(id)]));
 
 const state = {
-  host: '',
-  customRoot: true,
-  revision: '',
-  themes: [],
-  selected: new Set(),
-  activeId: null,
-  batchMode: '',
-  pendingBatch: null,
-  requestSequence: 0,
-  loading: false,
-  refreshRequired: false,
-  confirmResolver: null,
+  host: '', requestedHost: hostFromHash(), multiHost: false, customRoot: true,
+  revision: '', themes: [], selected: new Set(), activeId: null,
+  batchMode: '', pendingBatch: null, requestSequence: 0,
+  loading: false, refreshRequired: false, confirmResolver: null,
 };
 
 const NAVIGATION_KEYS = new Set(['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End']);
@@ -111,6 +82,7 @@ function showLibrary(payload) {
     state.selected = new Set(state.pendingBatch);
   }
   state.host = nextHost;
+  state.multiHost = Boolean(payload.multiHost);
   state.customRoot = payload.customRoot !== false;
   state.revision = String(payload.revision || '');
   state.themes = themes;
@@ -120,6 +92,7 @@ function showLibrary(payload) {
   if (state.activeId && !validIds.has(state.activeId)) state.activeId = null;
   elements.host.textContent = state.host ? `宿主：${state.host}` : '宿主未指定';
   state.refreshRequired = false;
+  controlCenter.syncActiveHost(state.host, state.multiHost);
   render();
   showDetail();
 }
@@ -129,7 +102,9 @@ async function loadLibrary(options = {}) {
   setBusy(true, options.silent ? '' : '正在读取主题库…');
   if (!options.silent) setBanner('');
   try {
-    const response = await fetch('./library', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    const queryHost = options.host ?? state.requestedHost;
+    const url = queryHost ? `./library?host=${encodeURIComponent(queryHost)}` : './library';
+    const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
     let payload = null;
     try {
       payload = await response.json();
@@ -187,6 +162,7 @@ async function changeLibrary(action, ids, patch, options = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
+        ...(state.requestedHost ? { host: state.requestedHost } : {}),
         revision: state.revision,
         action,
         ids: [...ids],
@@ -281,7 +257,8 @@ function setSelected(id, checked) {
 function showDetail() {
   const theme = state.themes.find(item => item.id === state.activeId);
   const scope = { host: state.host, customRoot: state.customRoot };
-  renderDetail(theme, scope, { changeLibrary, applyThemes, deleteThemes, setStatus });
+  const pickRelink = state.multiHost || !state.customRoot ? target => controlCenter.pickRelink(target) : null;
+  renderDetail(theme, scope, { changeLibrary, applyThemes, deleteThemes, pickRelink, setStatus });
   if (state.refreshRequired) lockDetailActions();
 }
 
@@ -449,7 +426,28 @@ function focusCard(direction, current) {
   }
 }
 
-elements.refresh.addEventListener('click', () => loadLibrary());
+const controlCenter = createControlCenter({
+  selectHost(nextHost) {
+    if (!VALID_HOSTS.has(nextHost)) return;
+    state.requestedHost = nextHost;
+    if (location.hash !== `#host=${nextHost}`) history.replaceState(null, '', `#host=${nextHost}`);
+    state.selected.clear(); state.activeId = null;
+    void loadLibrary({ host: nextHost });
+  },
+  reloadLibrary: () => loadLibrary({ silent: true }),
+  focusMissingThemes() {
+    elements.filterStatus.value = 'missing'; render();
+    const firstMissing = state.themes.find(item => item.missing);
+    if (firstMissing) selectDetail(firstMissing.id);
+    elements.list.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  },
+  confirmAction, setBanner, setStatus,
+});
+window.addEventListener('hashchange', () => {
+  const next = hostFromHash();
+  if (next && state.multiHost && next !== state.host) { state.requestedHost = next; void loadLibrary({ host: next }); }
+});
+elements.refresh.addEventListener('click', () => { void loadLibrary(); void controlCenter.refreshDiagnosis(); });
 elements.search.addEventListener('input', render);
 for (const control of [elements.filterType, elements.filterTag, elements.filterStatus, elements.sort]) {
   control.addEventListener('change', render);
@@ -488,3 +486,4 @@ document.addEventListener('keydown', event => {
 });
 
 loadLibrary();
+void controlCenter.refreshDiagnosis();

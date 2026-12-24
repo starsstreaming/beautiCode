@@ -975,6 +975,11 @@ function startPickWatcher(c) {
   return setInterval(async () => {
     if (busy) return; busy = true;
     try {
+      const wantControlCenter = await evaluate(c, 'window.__bcControlCenterRequest || 0');
+      if (wantControlCenter) {
+        await evaluate(c, 'window.__bcControlCenterRequest = 0');
+        core.launchControlCenter('workbuddy');
+      }
       const want = await evaluate(c, 'window.__bcPickRequest || 0');
       if (!want) return;
       await evaluate(c, 'window.__bcPickRequest = 0');

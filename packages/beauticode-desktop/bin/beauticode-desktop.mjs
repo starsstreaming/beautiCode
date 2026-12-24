@@ -3,9 +3,13 @@ import { doctorExitCode, formatDoctor, getAllStatus, helpText, parseCommand, run
 
 try {
   const args = process.argv.slice(2);
-  if (args[0] === "themes" || (args[0] === "doctor" && args[1] === "--ui")) {
+  if (args[0] === "themes" || args[0] === "ui" || (args[0] === "doctor" && args[1] === "--ui")) {
     const { runThemes } = await import("../src/theme-cli.mjs");
-    await runThemes(args[0] === "themes" ? args.slice(1) : ["doctor", ...args.slice(2)]);
+    await runThemes(
+      args[0] === "themes" ? args.slice(1)
+        : args[0] === "ui" ? args
+          : ["doctor", ...args.slice(2)],
+    );
   } else await runClassic(args);
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

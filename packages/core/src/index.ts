@@ -34,3 +34,4 @@ export * from "./star-invitation.js";
 export { buildStarInvitationExpression } from "./star-invitation-renderer.js";
 export { openStarProjectInDefaultBrowser } from "./star-project-browser.js";
 export { STAR_BROWSER_BINDING } from "./star-project.js";
+export { launchControlCenter, type LaunchControlCenterDeps } from "./control-center.js";

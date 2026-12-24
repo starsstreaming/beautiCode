@@ -383,12 +383,12 @@ if(settingsMode){
   var group=node('div','bc-desktop-group');
   pop.appendChild(node('h2',null,CFG.settings.title||CFG.strings.title));
   if(CFG.settings.intro)pop.appendChild(node('p','bc-desktop-intro',CFG.settings.intro));
-  [row(CFG.settings.readability,readability,null,'readability'),row(CFG.strings.dim,dim,null,'dim'),alphaRow,row(CFG.strings.blur,blur,null,'blur'),row(CFG.strings.sound,sound,null,'sound'),linkRow(CFG.strings.importBackground,CFG.strings.chooseFile,'import','图片、MP4 / MOV 视频、场景预览','import'),themePanel,linkRow(CFG.strings.skinCenter,CFG.strings.open,'skin','浏览并一键应用在线皮肤','skin'),linkRow(CFG.strings.wallpaperLibrary,'','library','使用本机已经安装的壁纸','library'),linkRow(CFG.strings.clearBackground,CFG.strings.clear,'clear','恢复原来的外观','clear')].forEach(function(item){group.appendChild(item)});
+  [row(CFG.settings.readability,readability,null,'readability'),row(CFG.strings.dim,dim,null,'dim'),alphaRow,row(CFG.strings.blur,blur,null,'blur'),row(CFG.strings.sound,sound,null,'sound'),linkRow(CFG.strings.importBackground,CFG.strings.chooseFile,'import','图片、MP4 / MOV 视频、场景预览','import'),themePanel,linkRow(CFG.strings.skinCenter,CFG.strings.open,'skin','浏览并一键应用在线皮肤','skin'),linkRow(CFG.strings.controlCenter||'主题库与诊断',CFG.strings.open,'control-center','管理全部宿主主题、体检状态并一键修复','skin'),linkRow(CFG.strings.wallpaperLibrary,'','library','使用本机已经安装的壁纸','library'),linkRow(CFG.strings.clearBackground,CFG.strings.clear,'clear','恢复原来的外观','clear')].forEach(function(item){group.appendChild(item)});
   pop.appendChild(group);
 }else{
   sound=pill(PERSIST.muted?CFG.strings.soundOff:CFG.strings.soundOn,'sound');themes=pill(CFG.strings.choose,'themes');
   alphaRow=row(CFG.strings.transparency,alpha);alphaRow.dataset.alphaRow='true';
-  var items=[row(CFG.strings.dim,dim),row(CFG.strings.blur,blur),alphaRow,row(CFG.strings.sound,sound,'sound'),row(CFG.strings.importBackground,pill(CFG.strings.chooseFile,'import'),'import'),row(CFG.strings.savedThemes,themes,'themes'),row(CFG.strings.skinCenter,pill(CFG.strings.open,'skin'),'skin'),row(CFG.strings.clearBackground,pill(CFG.strings.clear,'clear'),'clear')];
+  var items=[row(CFG.strings.dim,dim),row(CFG.strings.blur,blur),alphaRow,row(CFG.strings.sound,sound,'sound'),row(CFG.strings.importBackground,pill(CFG.strings.chooseFile,'import'),'import'),row(CFG.strings.savedThemes,themes,'themes'),row(CFG.strings.skinCenter,pill(CFG.strings.open,'skin'),'skin'),row(CFG.strings.controlCenter||'主题库与诊断',pill(CFG.strings.open,'control-center'),'control-center'),row(CFG.strings.clearBackground,pill(CFG.strings.clear,'clear'),'clear')];
   items.forEach(function(r,i){pop.appendChild(r);if(i<items.length-1){var s=document.createElement('div');s.className='bc-desktop-sep';pop.appendChild(s)}});
 }
 function syncSound(){if(settingsMode)sound.setAttribute('aria-checked',String(!PERSIST.muted));else sound.textContent=PERSIST.muted?CFG.strings.soundOff:CFG.strings.soundOn}
@@ -652,6 +652,8 @@ pop.addEventListener('click',function(e){
       renderThemes();savedDialog.hidden=false;closePop();break;
     case 'skin':
       window.__bcDesktopSkinCenterRequest=Date.now();closePop();break;
+    case 'control-center':
+      window.__bcDesktopControlCenterRequest=Date.now();say('正在打开 beautiCode 控制中心…');closePop();break;
     case 'library':
       if(requestLibrary){libraryTrigger=a;requestLibrary(0,true)}break;
     case 'dim-reset':
@@ -761,7 +763,7 @@ export function buildDesktopBackgroundCleanup(kind: DesktopCdpHostKind): string 
     for(const name of ['--bc-scrim-val','--bc-bg-blur','--bc-surface-alpha-pct'])root.style.removeProperty(name);
     for(const key of ['Abort','ThemeObserver','ThemeMedia','SettingsObserver','HistoryRestore','PersistStore',
       'PersistGet','PersistDirty','RestoreState','StateReadOnly','PrepareFile','ApplyResult','PendingFile','Dispose','ApplyGallery',
-      'ApplyRequest','PickRequest','SkinCenterRequest','LibraryRequest','ShowLibrary','Message','TakeBackgroundSwitches']){
+      'ApplyRequest','PickRequest','SkinCenterRequest','ControlCenterRequest','LibraryRequest','ShowLibrary','Message','TakeBackgroundSwitches']){
       delete window['__bcDesktop'+key];
     }
     return 'cleaned';

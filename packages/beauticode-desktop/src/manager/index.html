@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>主题管理器 2.0 · beautiCode</title>
+  <title>beautiCode 控制中心 · 主题库与运行诊断</title>
   <link rel="stylesheet" href="./manager.css">
 </head>
 <body>
@@ -13,15 +13,39 @@
       <span class="brand-mark" aria-hidden="true">bc</span>
       <div>
         <h1>主题管理器 2.0</h1>
-        <p class="subtitle">管理本地图片与视频壁纸，支持批量操作、收藏与缺失媒体修复</p>
+        <p class="subtitle">beautiCode 控制中心 · 6 宿主运行诊断、一键配置修复与本地主题库管理</p>
       </div>
     </div>
     <div class="topbar-actions">
       <span id="host-label" class="host-pill" data-role="host">宿主加载中</span>
+      <button id="cc-install-all" class="button button-primary" type="button" hidden>一键全部配置 / 修复</button>
       <a class="link-button" href="./doctor.html">打开诊断 Doctor</a>
       <button id="refresh-button" class="button" type="button">刷新</button>
     </div>
   </header>
+
+  <section id="control-center" class="control-center" aria-label="beautiCode 控制中心" hidden>
+    <div class="cc-header">
+      <div>
+        <h2>beautiCode 控制中心 · 运行体检与一键修复</h2>
+        <p id="cc-summary-line" class="muted">正在检测本机客户端运行状态…</p>
+      </div>
+      <div class="cc-toolbar">
+        <button id="cc-check-button" class="button button-small" type="button">重新体检</button>
+        <button id="cc-recover-button" class="button button-small" type="button">找回误删主题</button>
+        <button id="cc-copy-report" class="button button-small" type="button" disabled>复制脱敏报告</button>
+      </div>
+    </div>
+    <div id="cc-host-tabs" class="cc-host-tabs" role="group" aria-label="切换客户端"></div>
+    <div id="cc-host-card" class="cc-host-card" aria-live="polite"></div>
+    <div id="cc-recover-panel" class="cc-recover-panel" hidden>
+      <div class="cc-recover-head">
+        <strong>可恢复的删除备份快照</strong>
+        <span class="muted">误删主题可直接从这里一键找回</span>
+      </div>
+      <div id="cc-recover-list" class="cc-recover-list"></div>
+    </div>
+  </section>
 
   <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
   <div id="status-message" class="status-line" role="status" aria-live="polite"></div>

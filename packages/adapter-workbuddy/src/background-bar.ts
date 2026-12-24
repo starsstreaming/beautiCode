@@ -287,6 +287,7 @@ capacityWarning.setAttribute('role', 'alert');
 capacityWarning.hidden = true;
 pop.appendChild(capacityWarning);
 pop.appendChild(menuItem(ICONS.store, '皮肤中心', pill('打开', 'store'), true));
+pop.appendChild(menuItem(ICONS.store, '主题库与诊断', pill('打开', 'control-center'), true));
 pop.appendChild(menuItem(ICONS.clear, '清除背景', pill('清除', 'clear'), true));
 
 // 隐藏文件输入框（离屏定位；原生选择 → DOM.setFileInputFiles → change → blob）
@@ -948,6 +949,11 @@ pop.addEventListener('click', function (ev) {
   }
   else if (act === 'store') {
     galOpen();
+  }
+  else if (act === 'control-center') {
+    window.__bcControlCenterRequest = Date.now();
+    msg('正在打开 beautiCode 控制中心…');
+    closePop();
   }
   else if (act === 'themes') {
     openSavedThemes();

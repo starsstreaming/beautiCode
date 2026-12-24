@@ -630,6 +630,7 @@ async function runSession(endpoint, handoff) {
     let lastPick = 0;
     let lastApply = '';
     let lastSkin = 0;
+    let lastControlCenter = 0;
     let lastLibrary = '';
     let lastDirty = 0;
     let failedSaveDirty = null;
@@ -641,7 +642,9 @@ async function runSession(endpoint, handoff) {
       const label = a ? String(a.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase() : '';
       return {
         pick: window.__bcDesktopPickRequest || 0, apply: window.__bcDesktopApplyRequest || null,
-        skin: window.__bcDesktopSkinCenterRequest || 0, library: window.__bcDesktopLibraryRequest || null,
+        skin: window.__bcDesktopSkinCenterRequest || 0,
+        controlCenter: window.__bcDesktopControlCenterRequest || 0,
+        library: window.__bcDesktopLibraryRequest || null,
         switches: window.__bcDesktopTakeBackgroundSwitches?.(),
         dirty: window.__bcDesktopPersistDirty || 0,
         hasPersistence: typeof window.__bcDesktopPersistGet === 'function',
@@ -707,7 +710,7 @@ async function runSession(endpoint, handoff) {
         const snapshot = await evaluate(connection, snapshotExpression);
         await flushBackgroundSwitches(snapshot.switches);
         if (!snapshot.hasPersistence) {
-          lastDirty = lastPick = lastSkin = 0;
+          lastDirty = lastPick = lastSkin = lastControlCenter = 0;
           failedSaveDirty = null;
           lastApply = lastLibrary = '';
           library = undefined;
@@ -783,6 +786,11 @@ async function runSession(endpoint, handoff) {
           lastSkin = snapshot.skin;
           await evaluate(connection, 'window.__bcDesktopSkinCenterRequest=0');
           if (galleryUrl) openExternal(galleryUrl);
+        }
+        if (snapshot.controlCenter && snapshot.controlCenter !== lastControlCenter) {
+          lastControlCenter = snapshot.controlCenter;
+          await evaluate(connection, 'window.__bcDesktopControlCenterRequest=0');
+          core.launchControlCenter(args.host);
         }
         await considerPageSwitch();
       } finally { busy = false; }

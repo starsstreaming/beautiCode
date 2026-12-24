@@ -9,7 +9,7 @@ import { queryWindowsInstallRecords, resolveRegisteredExecutable } from "./windo
 import { createHealthRunner } from "./health.mjs";
 import { createDoctor } from "./doctor.mjs";
 export { formatDoctor, doctorExitCode } from "./doctor.mjs";
-import { installHostQuickShortcut, removeLinuxQuickShortcut, removeWindowsQuickShortcut } from "./quick-shortcuts.mjs";
+import { installControlCenterShortcut, installHostQuickShortcut, removeLinuxQuickShortcut, removeWindowsQuickShortcut } from "./quick-shortcuts.mjs";
 
 export { resolveRegisteredExecutable, writeVerifiedExecutableRecord } from "./windows-host-install.mjs";
 
@@ -166,6 +166,7 @@ export function helpText(cliName = "beauticode-desktop", platform = process.plat
     `      ${cliName} all <install|status|health>`,
     `      ${cliName} doctor [--host <宿主>] [--json|--markdown]  只读脱敏诊断（--host 仅诊断单个宿主）`,
     ...(cliName === "beauticode-desktop" ? [
+      "      beauticode-desktop ui [--host <宿主>] [--no-open]  打开本机控制中心（6 宿主状态总览、一键配置修复与主题库管理）",
       "      beauticode-desktop doctor --ui [--host <宿主>] [--root <独立宿主目录>]  本机只读诊断页（始终诊断全部六宿主；--host 仅选择主题库，默认 codex）",
       "      beauticode-desktop themes --help  主题管理、备份、恢复及修复",
     ] : []),
@@ -195,6 +196,7 @@ function defaultOptions(options = {}) {
     lstat: options.lstat || fs.lstatSync,
     verifyHostInstall: options.verifyHostInstall || verifyHostInstall,
     installShortcut: options.installShortcut || installHostQuickShortcut,
+    installControlCenterShortcut: options.installControlCenterShortcut || (options.installShortcut ? null : installControlCenterShortcut),
     spawnSync: options.spawnSync || spawnSync,
   };
 }
@@ -341,7 +343,23 @@ export function runAllInstall(options = {}) {
       results.push({ host, outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { command: "install", results, ok: results.some((entry) => entry.outcome === "installed") && !results.some((entry) => entry.outcome === "failed" || entry.outcome === "conflict") };
+  let controlCenterShortcut = null;
+  if (results.some((entry) => entry.outcome === "installed") && typeof resolved.installControlCenterShortcut === "function") {
+    try {
+      const created = resolved.installControlCenterShortcut(resolved.platform === "linux"
+        ? { platform: "linux", home: resolved.home, localAppData: resolved.env.LOCALAPPDATA, xdgDataHome: resolved.env.XDG_DATA_HOME }
+        : { platform: resolved.platform, home: resolved.home, localAppData: resolved.env.LOCALAPPDATA, appData: resolved.env.APPDATA });
+      controlCenterShortcut = created?.path ?? null;
+    } catch {
+      /* Control center shortcut is additive; never block host installation. */
+    }
+  }
+  return {
+    command: "install",
+    results,
+    ...(controlCenterShortcut ? { controlCenterShortcut } : {}),
+    ok: results.some((entry) => entry.outcome === "installed") && !results.some((entry) => entry.outcome === "failed" || entry.outcome === "conflict"),
+  };
 }
 
 function inspectDshLinkConflict(options) {

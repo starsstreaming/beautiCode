@@ -59,7 +59,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
 #beauticode-console-pop .bc-import strong{display:block;font-size:13px;line-height:17px;font-weight:650}
 #beauticode-console-pop .bc-import small{display:block;color:#717579;font-size:10px;line-height:14px}
 #beauticode-console-pop .bc-arrow{font-size:16px;text-align:right}
-#beauticode-console-pop .bc-controls{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #c8c5be}
+#beauticode-console-pop .bc-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:9px 0;border-bottom:1px solid #c8c5be}
 #beauticode-console-pop .bc-dim{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 0;border-bottom:1px solid #c8c5be}
 #beauticode-console-pop .bc-dim-label{color:#686d71;font:10px ui-monospace,"Cascadia Mono",monospace}
 #beauticode-console-pop .bc-dim-slider{-webkit-appearance:none;appearance:none;flex:1;min-width:72px;height:4px;margin:0;padding:0;background:#c8c5be;border-radius:0}
@@ -122,6 +122,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     '<button type="button" class="bc-btn bc-link" data-act="sound">声音已关</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="clear">清除背景</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="gallery">打开皮肤中心</button>' +
+    '<button type="button" class="bc-btn bc-link" data-act="control-center">控制中心</button>' +
     "</div>" +
     '<div class="bc-dim">' +
     '<span class="bc-dim-label">阴影</span>' +
@@ -755,6 +756,10 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
       return;
     }
     showMessage("皮肤中心脚本尚未加载。");
+  });
+  pop.querySelector('[data-act="control-center"]').addEventListener("click", (event) => {
+    event.stopPropagation();
+    void run(() => request("/__beauticode/ui/control-center", { method: "POST" }));
   });
   pop.querySelector('[data-act="clear"]').addEventListener("click", () => {
     void run(async () => {
