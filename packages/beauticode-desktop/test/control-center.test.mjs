@@ -15,7 +15,7 @@ import {
 } from "../src/control-actions.mjs";
 import { installControlCenterShortcut, writeControlCenterLauncher } from "../src/quick-shortcuts.mjs";
 import { openLibrary } from "../src/theme-library.mjs";
-import { launchControlCenter } from "../../core/dist/index.js";
+import { launchControlCenter, openControlCenter } from "../../core/dist/index.js";
 
 const cli = fileURLToPath(new URL("../bin/beauticode-desktop.mjs", import.meta.url));
 
@@ -189,6 +189,35 @@ test("launchControlCenter prefers installed stable launcher and falls back clean
   assert.equal(calls.length, 1);
   assert.ok(calls[0].args.includes(launcher));
   assert.ok(calls[0].args.includes("cursor"));
+});
+
+test("openControlCenter opens live Control Center directly via Start-Process when already running", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-cc-open-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const token = "b".repeat(48);
+  const baseUrl = `http://127.0.0.1:54321/${token}/`;
+  const stateDir = path.join(root, "beautiCode");
+  await fsp.mkdir(stateDir, { recursive: true });
+  await fsp.writeFile(path.join(stateDir, "control-center.json"), JSON.stringify({ pid: 999, url: baseUrl }));
+  const spawned = [];
+  const res = await openControlCenter("codex", {
+    platform: "win32",
+    env: { LOCALAPPDATA: root, WINDIR: "C:\\Windows" },
+    home: root,
+    fetchFn: async (u) => {
+      assert.equal(u, `${baseUrl}ping`);
+      return { ok: true, json: async () => ({ ok: true, controlCenter: true }) };
+    },
+    spawnFn: (cmd, args) => {
+      spawned.push({ cmd, args });
+      return { on() {}, unref() {} };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.reused, true);
+  assert.equal(spawned.length, 1);
+  assert.match(spawned[0].cmd, /powershell\.exe$/i);
+  assert.match(spawned[0].args.join(" "), new RegExp(`Start-Process -FilePath '${baseUrl}#host=codex'`));
 });
 
 test("beauticode-desktop ui --help documents the unified Control Center", () => {

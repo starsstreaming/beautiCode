@@ -7,7 +7,7 @@
     } catch {
       /* ignore */
     }
-    return;
+    if (window.__beauticodeConsoleUiRev === 2) return;
   }
   // Release the superseded instance before mounting this one: its observer, its
   // 500ms place() and its document listeners otherwise survive, and two consoles
@@ -22,6 +22,7 @@
   let disposed = false;
   window.__beauticodeConsoleLoaded = true;
   window.__beauticodeConsoleRev = CONSOLE_REV;
+  window.__beauticodeConsoleUiRev = 2;
   window.__beauticodeGalleryLoaded = false;
   try {
     document.getElementById("beauticode-name-dialog")?.remove();
@@ -40,60 +41,65 @@
   style.dataset.beauticodeConsole = "true";
   style.textContent = `
 #beauticode-console{display:block;width:100%}
-#beauticode-console .bc-trigger{cursor:pointer;width:100%;height:34px;margin:2px 0;padding:6px 10px;border:none;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:14px;line-height:22px;align-items:center;gap:8px;display:flex;overflow:hidden}
-#beauticode-console .bc-trigger:hover{background:rgba(255,255,255,.06)}
+#beauticode-console .bc-trigger{cursor:pointer;width:100%;height:34px;margin:2px 0;padding:6px 10px;border:none;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:14px;line-height:22px;align-items:center;gap:8px;display:flex;overflow:hidden;transition:background .15s ease}
+#beauticode-console .bc-trigger:hover{background:rgba(128,128,128,.12)}
 #beauticode-console.rail .bc-trigger{width:36px;height:36px;margin:8px 0 10px;padding:0;border-radius:50%;justify-content:center;gap:0}
 #beauticode-console.rail .bc-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 #beauticode-console .bc-icon{flex:none;display:block}
 #beauticode-console .bc-label{white-space:nowrap;overflow:hidden}
-#beauticode-console-pop{position:fixed;z-index:2000;box-sizing:border-box;width:256px;padding:0 14px 12px;border:1px solid rgba(23,26,29,.24);border-top:4px solid #252a30;border-radius:2px;background:#ece9e2;color:#202327;box-shadow:0 16px 36px rgba(0,0,0,.34);font:inherit;font-size:13px}
+#beauticode-console-pop,#beauticode-name-dialog{--bc-pop-bg:rgba(255,255,255,.94);--bc-pop-fg:#0f172a;--bc-pop-muted:#64748b;--bc-pop-border:rgba(15,23,42,.10);--bc-pop-card:rgba(15,23,42,.04);--bc-pop-card-hover:rgba(37,99,235,.09);--bc-pop-accent:#2563eb;--bc-pop-accent-hover:#1d4ed8;--bc-pop-accent-fg:#fff;--bc-pop-track:rgba(15,23,42,.14);--bc-pop-danger:#dc2626;--bc-pop-shadow:0 18px 44px rgba(15,23,42,.16),0 2px 8px rgba(15,23,42,.06)}
+html:is([data-bc-resolved-tone="dark"],[data-theme="dark"],.dark) #beauticode-console-pop,body[data-ds-dark-theme] #beauticode-console-pop,html:is([data-bc-resolved-tone="dark"],[data-theme="dark"],.dark) #beauticode-name-dialog,body[data-ds-dark-theme] #beauticode-name-dialog{--bc-pop-bg:rgba(22,25,33,.94);--bc-pop-fg:#f1f5f9;--bc-pop-muted:#94a3b8;--bc-pop-border:rgba(255,255,255,.11);--bc-pop-card:rgba(255,255,255,.06);--bc-pop-card-hover:rgba(96,165,250,.15);--bc-pop-accent:#3b82f6;--bc-pop-accent-hover:#2563eb;--bc-pop-accent-fg:#fff;--bc-pop-track:rgba(255,255,255,.16);--bc-pop-danger:#f87171;--bc-pop-shadow:0 20px 50px rgba(0,0,0,.52),0 2px 10px rgba(0,0,0,.28)}
+#beauticode-console-pop{position:fixed;z-index:2000;box-sizing:border-box;width:296px;padding:14px;border:1px solid var(--bc-pop-border);border-radius:14px;background:var(--bc-pop-bg);color:var(--bc-pop-fg);box-shadow:var(--bc-pop-shadow);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
 #beauticode-console-pop *{box-sizing:border-box;font-family:inherit}
-body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:#202327;border-color:rgba(23,26,29,.22)}
-#beauticode-console-pop .bc-head{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;padding:12px 0 10px;border-bottom:1px solid #b9b6af}
-#beauticode-console-pop .bc-title{margin:0;font:650 16px/20px Georgia,"Songti SC","STSong",serif;letter-spacing:.02em}
-#beauticode-console-pop .bc-status{min-width:0;max-width:142px;color:#686d71;font:10px/15px ui-monospace,"Cascadia Mono",monospace;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#beauticode-console-pop .bc-import{cursor:pointer;display:grid;grid-template-columns:34px minmax(0,1fr) 18px;align-items:center;width:100%;min-height:49px;padding:0;border:0;border-bottom:1px solid #c8c5be;background:transparent;color:inherit;text-align:left}
-#beauticode-console-pop .bc-import:hover{background:rgba(32,35,39,.05)}
-#beauticode-console-pop .bc-index{color:#74787b;font:10px ui-monospace,"Cascadia Mono",monospace}
+#beauticode-console-pop .bc-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 11px;margin-bottom:10px;border-bottom:1px solid var(--bc-pop-border)}
+#beauticode-console-pop .bc-title{margin:0;white-space:nowrap;flex:none;font-size:14px;line-height:20px;font-weight:650;letter-spacing:-.01em}
+#beauticode-console-pop .bc-status{min-width:0;max-width:170px;padding:2px 8px;border-radius:999px;background:var(--bc-pop-card);color:var(--bc-pop-muted);font-size:11px;line-height:16px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#beauticode-console-pop .bc-import-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
+#beauticode-console-pop .bc-import{cursor:pointer;display:flex;flex-direction:column;gap:3px;width:100%;padding:10px;border:1px solid var(--bc-pop-border);border-radius:10px;background:var(--bc-pop-card);color:inherit;text-align:left;transition:background .15s ease,border-color .15s ease,transform .12s ease}
+#beauticode-console-pop .bc-import:hover:not(:disabled){background:var(--bc-pop-card-hover);border-color:var(--bc-pop-accent);transform:translateY(-1px)}
+#beauticode-console-pop .bc-import-top{display:flex;align-items:center;justify-content:space-between;width:100%}
+#beauticode-console-pop .bc-index{color:var(--bc-pop-accent);font:600 10px/14px ui-monospace,"Cascadia Mono",monospace}
 #beauticode-console-pop .bc-import-copy{min-width:0}
-#beauticode-console-pop .bc-import strong{display:block;font-size:13px;line-height:17px;font-weight:650}
-#beauticode-console-pop .bc-import small{display:block;color:#717579;font-size:10px;line-height:14px}
-#beauticode-console-pop .bc-arrow{font-size:16px;text-align:right}
-#beauticode-console-pop .bc-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:9px 0;border-bottom:1px solid #c8c5be}
-#beauticode-console-pop .bc-dim{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 0;border-bottom:1px solid #c8c5be}
-#beauticode-console-pop .bc-dim-label{color:#686d71;font:10px ui-monospace,"Cascadia Mono",monospace}
-#beauticode-console-pop .bc-dim-slider{-webkit-appearance:none;appearance:none;flex:1;min-width:72px;height:4px;margin:0;padding:0;background:#c8c5be;border-radius:0}
-#beauticode-console-pop .bc-dim-slider::-webkit-slider-runnable-track{height:4px;background:#c8c5be;border-radius:0}
-#beauticode-console-pop .bc-dim-slider::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-3px;background:#252a30;border:0;border-radius:0;cursor:pointer}
-#beauticode-console-pop .bc-dim-value{min-width:2.6em;color:#686d71;font:10px/15px ui-monospace,"Cascadia Mono",monospace;text-align:right}
-#beauticode-console-pop .bc-link{cursor:pointer;height:auto;padding:0;border:0;background:transparent;color:#595e62;font-size:11px;line-height:18px;text-decoration:underline;text-underline-offset:3px}
-#beauticode-console-pop .bc-link:hover{color:#171a1d}
-#beauticode-console-pop .bc-theme-toggle{cursor:pointer;display:flex;align-items:center;justify-content:space-between;width:100%;height:31px;padding:8px 0 4px;border:0;background:transparent;color:#686d71;font:10px ui-monospace,"Cascadia Mono",monospace;letter-spacing:.08em;text-align:left}
-#beauticode-console-pop .bc-theme-list{max-height:150px;overflow:auto;scrollbar-width:thin}
-#beauticode-console-pop .bc-theme-row{display:flex;align-items:center;min-width:0;border-bottom:1px dotted #bbb8b1}
-#beauticode-console-pop .bc-theme-row:last-child{border-bottom:0}
-#beauticode-console-pop .bc-theme-item{cursor:pointer;display:flex;align-items:center;flex:1;min-width:0;height:31px;padding:0;border:0;background:transparent;color:inherit;font-size:12px;line-height:31px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#beauticode-console-pop .bc-theme-item::before{content:"";flex:none;width:16px;font-size:9px}
-#beauticode-console-pop .bc-theme-item[aria-current="true"]{font-weight:650}
+#beauticode-console-pop .bc-import strong{display:block;font-size:13px;line-height:18px;font-weight:600}
+#beauticode-console-pop .bc-import small{display:block;color:var(--bc-pop-muted);font-size:11px;line-height:15px}
+#beauticode-console-pop .bc-arrow{color:var(--bc-pop-muted);font-size:13px;line-height:14px}
+#beauticode-console-pop .bc-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:0 0 10px;border-bottom:1px solid var(--bc-pop-border)}
+#beauticode-console-pop .bc-link{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 10px;border:1px solid var(--bc-pop-border);border-radius:8px;background:var(--bc-pop-card);color:var(--bc-pop-fg);font-size:12px;font-weight:500;line-height:1;text-decoration:none;white-space:nowrap;transition:background .15s ease,border-color .15s ease}
+#beauticode-console-pop .bc-link:hover:not(:disabled){background:var(--bc-pop-card-hover);border-color:var(--bc-pop-accent)}
+#beauticode-console-pop .bc-link[data-act="control-center"]{background:var(--bc-pop-accent);border-color:var(--bc-pop-accent);color:var(--bc-pop-accent-fg);font-weight:600}
+#beauticode-console-pop .bc-link[data-act="control-center"]:hover:not(:disabled){background:var(--bc-pop-accent-hover);border-color:var(--bc-pop-accent-hover)}
+#beauticode-console-pop .bc-dim{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--bc-pop-border)}
+#beauticode-console-pop .bc-dim-label{min-width:28px;color:var(--bc-pop-muted);font-size:12px;font-weight:500}
+#beauticode-console-pop .bc-dim-slider{-webkit-appearance:none;appearance:none;flex:1;min-width:72px;height:6px;margin:0;padding:0;background:var(--bc-pop-track);border-radius:999px;cursor:pointer}
+#beauticode-console-pop .bc-dim-slider::-webkit-slider-runnable-track{height:6px;background:var(--bc-pop-track);border-radius:999px}
+#beauticode-console-pop .bc-dim-slider::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-4px;background:var(--bc-pop-accent);border:2px solid var(--bc-pop-bg);border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,.28);cursor:pointer}
+#beauticode-console-pop .bc-dim-value{min-width:2.8em;color:var(--bc-pop-muted);font:500 11px/15px ui-monospace,"Cascadia Mono",monospace;text-align:right}
+#beauticode-console-pop .bc-dim .bc-link{height:22px;padding:0 7px;font-size:11px;border-radius:6px}
+#beauticode-console-pop .bc-theme-toggle{cursor:pointer;display:flex;align-items:center;justify-content:space-between;width:100%;height:32px;padding:8px 2px 4px;border:0;background:transparent;color:var(--bc-pop-muted);font:600 11px/16px ui-monospace,"Cascadia Mono",monospace;letter-spacing:.06em;text-align:left}
+#beauticode-console-pop .bc-theme-list{max-height:156px;overflow:auto;scrollbar-width:thin;display:flex;flex-direction:column;gap:4px;margin-top:4px}
+#beauticode-console-pop .bc-theme-row{display:flex;align-items:center;gap:4px;min-width:0;padding:0 4px 0 8px;border:1px solid transparent;border-radius:8px;background:var(--bc-pop-card);transition:background .15s ease,border-color .15s ease}
+#beauticode-console-pop .bc-theme-row:hover{background:var(--bc-pop-card-hover);border-color:var(--bc-pop-border)}
+#beauticode-console-pop .bc-theme-item{cursor:pointer;display:flex;align-items:center;flex:1;min-width:0;height:32px;padding:0;border:0;background:transparent;color:inherit;font-size:12px;line-height:32px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#beauticode-console-pop .bc-theme-item::before{content:"";flex:none;width:14px;font-size:9px;color:var(--bc-pop-accent)}
+#beauticode-console-pop .bc-theme-item[aria-current="true"]{font-weight:650;color:var(--bc-pop-accent)}
 #beauticode-console-pop .bc-theme-item[aria-current="true"]::before{content:"●"}
-#beauticode-console-pop .bc-theme-item:hover{background:rgba(32,35,39,.05)}
-#beauticode-console-pop .bc-source{margin-left:auto;padding-left:6px;color:#777b7e;font:9px ui-monospace,"Cascadia Mono",monospace}
-#beauticode-console-pop .bc-theme-del{cursor:pointer;flex:none;width:22px;height:28px;padding:0;border:0;background:transparent;color:#777b7e;font-size:15px;line-height:28px;opacity:.66}
-#beauticode-console-pop .bc-theme-del:hover{color:#802f2f;opacity:1}
-#beauticode-console-pop .bc-btn:disabled,#beauticode-console-pop .bc-theme-toggle:disabled,#beauticode-console-pop .bc-theme-item:disabled,#beauticode-console-pop .bc-theme-del:disabled{opacity:.38;cursor:default}
-#beauticode-console-pop[data-busy="true"] .bc-head::before{content:"";width:5px;height:5px;margin:0 0 6px;background:#6d7f8c;animation:bc-pulse .9s steps(2,end) infinite}
-#beauticode-console-pop .bc-msg{margin:9px 0 0;color:#656a6e;font-size:11px;line-height:16px;max-height:3.2em;overflow:hidden}
+#beauticode-console-pop .bc-source{margin-left:auto;padding:2px 6px;border-radius:999px;background:var(--bc-pop-card);color:var(--bc-pop-muted);font-size:10px;line-height:14px}
+#beauticode-console-pop .bc-theme-del{cursor:pointer;flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bc-pop-muted);font-size:15px;line-height:24px;opacity:.72}
+#beauticode-console-pop .bc-theme-del:hover{color:var(--bc-pop-danger);background:rgba(220,38,38,.10);opacity:1}
+#beauticode-console-pop .bc-btn:disabled,#beauticode-console-pop .bc-theme-toggle:disabled,#beauticode-console-pop .bc-theme-item:disabled,#beauticode-console-pop .bc-theme-del:disabled{opacity:.42;cursor:default}
+#beauticode-console-pop[data-busy="true"] .bc-head::before{content:"";width:7px;height:7px;border-radius:50%;flex:none;background:var(--bc-pop-accent);animation:bc-pulse .9s ease-in-out infinite}
+#beauticode-console-pop .bc-msg{margin:9px 0 0;padding:7px 10px;border-radius:8px;background:var(--bc-pop-card);color:var(--bc-pop-muted);font-size:11px;line-height:16px;max-height:4.4em;overflow:hidden}
 @keyframes bc-pulse{50%{opacity:.25}}
 #beauticode-console-file{display:none !important}
-#beauticode-name-dialog{position:fixed;inset:0;z-index:3000;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.42);font:inherit}
-#beauticode-name-dialog .bc-name-card{display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 48px));padding:20px;border:1px solid #aaa69e;border-top:4px solid #252a30;border-radius:2px;background:#ece9e2;color:#202327;box-shadow:0 18px 60px rgba(0,0,0,.35)}
-#beauticode-name-dialog .bc-name-title{margin:0;font:650 17px Georgia,"Songti SC","STSong",serif}
-#beauticode-name-dialog .bc-name-file,#beauticode-name-dialog .bc-name-note,#beauticode-name-dialog .bc-name-error{margin:0;color:#666b6f;font-size:12px;line-height:18px;overflow-wrap:anywhere}
-#beauticode-name-dialog .bc-name-error{color:#8d3030}
-#beauticode-name-dialog input{height:38px;padding:0 10px;border:1px solid #a8a49c;border-radius:0;background:#f7f4ed;color:inherit;font:inherit;font-size:13px}
-#beauticode-name-dialog .bc-name-actions{display:flex;justify-content:flex-end;gap:8px}
-#beauticode-name-dialog button{cursor:pointer;height:34px;padding:0 13px;border:1px solid #8d8a84;border-radius:0;background:transparent;color:inherit;font:inherit}
-#beauticode-name-dialog button[data-name="confirm"]{background:#252a30;border-color:#252a30;color:#f7f4ed}
+#beauticode-name-dialog{position:fixed;inset:0;z-index:3000;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.46);backdrop-filter:blur(6px);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+#beauticode-name-dialog .bc-name-card{display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 48px));padding:20px;border:1px solid var(--bc-pop-border);border-radius:14px;background:var(--bc-pop-bg);color:var(--bc-pop-fg);box-shadow:var(--bc-pop-shadow)}
+#beauticode-name-dialog .bc-name-title{margin:0;font-size:16px;font-weight:650}
+#beauticode-name-dialog .bc-name-file,#beauticode-name-dialog .bc-name-note,#beauticode-name-dialog .bc-name-error{margin:0;color:var(--bc-pop-muted);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+#beauticode-name-dialog .bc-name-error{color:var(--bc-pop-danger)}
+#beauticode-name-dialog input{height:38px;padding:0 12px;border:1px solid var(--bc-pop-border);border-radius:9px;background:var(--bc-pop-card);color:inherit;font:inherit;font-size:13px}
+#beauticode-name-dialog .bc-name-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+#beauticode-name-dialog button{cursor:pointer;height:34px;padding:0 14px;border:1px solid var(--bc-pop-border);border-radius:8px;background:var(--bc-pop-card);color:inherit;font:inherit;font-weight:500}
+#beauticode-name-dialog button[data-name="confirm"]{background:var(--bc-pop-accent);border-color:var(--bc-pop-accent);color:var(--bc-pop-accent-fg)}
 `;
   document.head.append(style);
 
@@ -116,13 +122,15 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   pop.hidden = true;
   pop.innerHTML =
     '<header class="bc-head"><h2 class="bc-title">背景清单</h2><span class="bc-status">未就绪</span></header>' +
-    '<button type="button" class="bc-btn bc-import" data-act="image"><span class="bc-index">01</span><span class="bc-import-copy"><strong>导入图片</strong><small>直接引用本地文件</small></span><span class="bc-arrow">→</span></button>' +
-    '<button type="button" class="bc-btn bc-import" data-act="video"><span class="bc-index">02</span><span class="bc-import-copy"><strong>导入视频</strong><small>MP4 / MOV · 零复制播放</small></span><span class="bc-arrow">→</span></button>' +
+    '<div class="bc-import-grid">' +
+    '<button type="button" class="bc-btn bc-import" data-act="image"><span class="bc-import-top"><span class="bc-index">01</span><span class="bc-arrow">→</span></span><span class="bc-import-copy"><strong>导入图片</strong><small>本地静态壁纸</small></span></button>' +
+    '<button type="button" class="bc-btn bc-import" data-act="video"><span class="bc-import-top"><span class="bc-index">02</span><span class="bc-arrow">→</span></span><span class="bc-import-copy"><strong>导入视频</strong><small>MP4 / MOV 动态</small></span></button>' +
+    '</div>' +
     '<div class="bc-controls">' +
+    '<button type="button" class="bc-btn bc-link" data-act="control-center">控制中心</button>' +
+    '<button type="button" class="bc-btn bc-link" data-act="gallery">打开皮肤中心</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="sound">声音已关</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="clear">清除背景</button>' +
-    '<button type="button" class="bc-btn bc-link" data-act="gallery">打开皮肤中心</button>' +
-    '<button type="button" class="bc-btn bc-link" data-act="control-center">控制中心</button>' +
     "</div>" +
     '<div class="bc-dim">' +
     '<span class="bc-dim-label">阴影</span>' +
@@ -584,7 +592,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
 
   async function refresh() {
     try {
-      renderStatus(await request("/__beauticode/ui/status"));
+      renderStatus(await request("/__beauticode/ui/status", undefined, { timeoutMs: 10_000 }));
     } catch (error) {
       renderStatus({ ok: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -759,7 +767,14 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   });
   pop.querySelector('[data-act="control-center"]').addEventListener("click", (event) => {
     event.stopPropagation();
-    void run(() => request("/__beauticode/ui/control-center", { method: "POST" }));
+    showMessage("正在打开 beautiCode 控制中心…");
+    void request("/__beauticode/ui/control-center", { method: "POST" }, { timeoutMs: 8_000 })
+      .then((res) => {
+        showMessage(res?.message || "已在浏览器打开 beautiCode 控制中心。");
+      })
+      .catch((error) => {
+        showMessage(error instanceof Error ? error.message : "未能连接后台守护，请通过开始菜单打开「beautiCode 控制中心」。");
+      });
   });
   pop.querySelector('[data-act="clear"]').addEventListener("click", () => {
     void run(async () => {

@@ -20,7 +20,7 @@ export const SKIN_ID_PATTERN = /^skin-[a-z0-9]{8,40}$/;
 
 const CATALOG_MAX_BYTES = 512 * 1024;
 const METADATA_MAX_BYTES = 128 * 1024;
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 10_000;
 const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
 export type SkinAssetPart = "image" | "video";

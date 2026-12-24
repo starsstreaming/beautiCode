@@ -41,7 +41,14 @@ export function isLoopbackControlCenterUrl(value) {
 export function openUrlInBrowser(url, { platform = process.platform, spawnFn = spawn } = {}) {
   if (!isLoopbackControlCenterUrl(url)) throw new Error("仅允许打开本机控制中心地址。");
   if (platform === "win32") {
-    const child = spawnFn("explorer.exe", [url], {
+    const powershell = path.win32.join(
+      process.env.SystemRoot || process.env.WINDIR || "C:\\Windows",
+      "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
+    );
+    const child = spawnFn(powershell, [
+      "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+      `Start-Process -FilePath '${url}' -ErrorAction Stop`,
+    ], {
       detached: true, stdio: "ignore", windowsHide: true,
     });
     child.on?.("error", () => {});

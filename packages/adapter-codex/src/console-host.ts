@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { BeautiSession } from "./session.js";
-import { createGalleryOperations, isSafeSkinId, launchControlCenter, recordConfirmedBackgroundSwitch, toChineseErrorMessage } from "@beauticode/core";
+import { createGalleryOperations, isSafeSkinId, openControlCenter, recordConfirmedBackgroundSwitch, toChineseErrorMessage } from "@beauticode/core";
 import { pickLocalMedia } from "./native-picker.js";
 import {
   installSkinFromCenter,
@@ -91,7 +91,7 @@ export function createConsoleHost(session: BeautiSession) {
     }
     if (route === "/__beauticode/ui/status") return status();
     if (route === "/__beauticode/ui/control-center") {
-      return launchControlCenter("codex");
+      return await openControlCenter("codex");
     }
     if (route === "/__beauticode/ui/gallery/config") return skinCenterConfig();
     if (route.startsWith("/__beauticode/ui/gallery/catalog")) {

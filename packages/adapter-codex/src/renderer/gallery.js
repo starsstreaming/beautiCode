@@ -40,6 +40,7 @@
     '<h2 id="bcg-title">皮肤中心</h2>' +
     '<input class="bcg-q" placeholder="搜索" />' +
     '<select class="bcg-type"><option value="">全部</option><option value="image">图片</option><option value="video">视频</option></select>' +
+    '<button type="button" class="bcg-btn bcg-cc">本地主题库</button>' +
     '<button type="button" class="bcg-btn bcg-close">关闭</button>' +
     "</div>" +
     '<div class="bcg-grid"></div>' +
@@ -160,7 +161,7 @@
       const params = new URLSearchParams();
       if (queryInput.value.trim()) params.set("q", queryInput.value.trim());
       if (typeSelect.value) params.set("type", typeSelect.value);
-      const data = await request(`/__beauticode/ui/gallery/catalog?${params}`,{signal});
+      const data = await request(`/__beauticode/ui/gallery/catalog?${params}`,{signal},12000);
       if (generation !== loadGeneration || host.hidden) return;
       centerUrl = data.url || centerUrl;
       grid.innerHTML = (data.skins || [])
@@ -180,7 +181,10 @@
     } catch (error) {
       if (generation !== loadGeneration || host.hidden) return;
       grid.innerHTML = "";
-      msg.textContent = error instanceof Error ? error.message : String(error);
+      const raw = error instanceof Error ? error.message : String(error);
+      msg.textContent = /connect|timeout|超时|无法连接|fetch|reset/i.test(raw)
+        ? `${raw}（皮肤中心服务器 hnnulwh.cn 当前不可达，可点右上角「本地主题库」管理本地主题或直接导入图片/视频）`
+        : raw;
     }
   }
 
@@ -212,6 +216,11 @@
   }
 
   host.querySelector(".bcg-close").addEventListener("click", close);
+  host.querySelector(".bcg-cc")?.addEventListener("click", () => {
+    void request("/__beauticode/ui/control-center", { method: "POST" }, 8000)
+      .then((res) => { msg.textContent = res?.message || "已在浏览器打开控制中心。"; })
+      .catch((error) => { msg.textContent = error instanceof Error ? error.message : String(error); });
+  });
   host.addEventListener("click", (event) => {
     if (event.target === host) close();
   });

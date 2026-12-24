@@ -790,7 +790,7 @@ async function runSession(endpoint, handoff) {
         if (snapshot.controlCenter && snapshot.controlCenter !== lastControlCenter) {
           lastControlCenter = snapshot.controlCenter;
           await evaluate(connection, 'window.__bcDesktopControlCenterRequest=0');
-          core.launchControlCenter(args.host);
+          void core.openControlCenter(args.host);
         }
         await considerPageSwitch();
       } finally { busy = false; }
