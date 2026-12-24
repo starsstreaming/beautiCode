@@ -80,8 +80,10 @@ export async function changeState(store, host, checkMedia, change, remember) {
   const tmp = stateFile + "." + randomUUID() + ".tmp";
   try {
     const initial = await inspectState(store, host, checkMedia);
+    const before = JSON.stringify(initial.state);
     const result = await change(initial);
     const body = JSON.stringify(initial.state);
+    if (body === before) return remember ? remember(initial) : result;
     if (Buffer.byteLength(body) > 262144) throw new Error("配置超过宿主容量。");
     const backup = path.join(paths.root, "state-backup-" + randomUUID() + ".json");
     await fs.writeFile(backup, initial.bytes, { flag: "wx", mode: 0o600, flush: true });

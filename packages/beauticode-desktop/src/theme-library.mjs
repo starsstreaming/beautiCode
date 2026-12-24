@@ -213,6 +213,29 @@ function validateEditSelection(patch, count) {
   }
 }
 
+function sameTags(a, b) {
+  const left = a ?? [];
+  const right = b ?? [];
+  return Array.isArray(left) && Array.isArray(right) &&
+    left.length === right.length && left.every((tag, index) => tag === right[index]);
+}
+
+function metaChanged(before, after) {
+  return before.name !== after.name ||
+    (before.favorite ?? false) !== (after.favorite ?? false) ||
+    !sameTags(before.tags, after.tags);
+}
+
+function planEdits(chosen, patch) {
+  validateEditSelection(patch, chosen.length);
+  const next = chosen.map((row, index) => {
+    const draft = { ...row.meta };
+    edit(draft, patch?.names ? { name: patch.names[index] } : patch);
+    return draft;
+  });
+  return next.some((draft, index) => metaChanged(chosen[index].meta, draft)) ? next : null;
+}
+
 export async function changeLibrary(store, host, request, remember = result => result.view) {
   if (store.stateFile) return changeState(store, host, checkMedia, async ({ rows, view, state }) => {
     const { revision, action, ids, patch } = request;
@@ -225,8 +248,8 @@ export async function changeLibrary(store, host, request, remember = result => r
       Object.assign(state, { activeThemeId: row.id, wallpaper: row.file, cleared: false });
       row.meta.lastUsedAt = new Date().toISOString();
     } else if (action === "edit") {
-      validateEditSelection(patch, chosen.length);
-      chosen.forEach((row, i) => edit(row.meta, patch?.names ? { name: patch.names[i] } : patch));
+      const next = planEdits(chosen, patch);
+      if (next) chosen.forEach((row, i) => Object.assign(row.meta, next[i]));
     } else if (action === "delete") {
       state.themes = state.themes.filter(item => !ids.includes(item.id));
       if (ids.includes(state.activeThemeId)) state.activeThemeId = null;
@@ -257,15 +280,13 @@ export async function changeLibrary(store, host, request, remember = result => r
       }
     } else {
       if (!["delete","edit"].includes(action) || chosen.some(row => row.builtin)) throw new Error("不支持此操作。");
-      if (action === "edit") validateEditSelection(patch, chosen.length);
+      const next = action === "edit" ? planEdits(chosen, patch) : null;
+      if (action === "edit" && !next) return remember({ view, rows });
       await mutateLibrary(store, async staged => {
         for (const [index, row] of chosen.entries()) {
           const dir = path.join(staged, row.id);
           if (action === "delete") await fs.rm(dir, { recursive: true });
-          else {
-            edit(row.meta, patch?.names ? { name: patch.names[index] } : patch);
-            await writeJson(path.join(dir, "theme.json"), row.meta);
-          }
+          else await writeJson(path.join(dir, "theme.json"), next[index]);
         }
       });
     }
