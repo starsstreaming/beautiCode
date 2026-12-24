@@ -3,6 +3,77 @@ import { byId, escapeHtml, formatBytes, formatTime, parseTags } from './manager-
 import { buildPreviewMedia, stopPreviews } from './manager-preview.js';
 
 const detail = byId('detail-panel');
+const detailDrafts = new Map();
+let draftHost = '';
+
+export function reconcileDetailDrafts(host, themes) {
+  if (draftHost !== host) {
+    detailDrafts.clear();
+    draftHost = host;
+    return;
+  }
+  const byIdMap = new Map(themes.map(theme => [theme.id, theme]));
+  for (const [id, draft] of detailDrafts) {
+    const theme = byIdMap.get(id);
+    if (!theme || theme.builtin) {
+      detailDrafts.delete(id);
+      continue;
+    }
+    const serverTagsText = theme.tags.join(', ');
+    const serverTagsKey = JSON.stringify(theme.tags);
+    const serverFavorite = Boolean(theme.favorite);
+    if (theme.name !== draft.baseName) {
+      draft.baseName = draft.name = theme.name;
+      draft.dirty.name = false;
+    }
+    if (serverTagsKey !== draft.baseTagsKey) {
+      draft.baseTagsKey = serverTagsKey;
+      draft.baseTagsText = draft.tagsText = serverTagsText;
+      draft.dirty.tags = false;
+    }
+    if (serverFavorite !== draft.baseFavorite) {
+      draft.baseFavorite = draft.favorite = serverFavorite;
+      draft.dirty.favorite = false;
+    }
+    if (!draft.dirty.name && !draft.dirty.tags && !draft.dirty.favorite) detailDrafts.delete(id);
+  }
+}
+
+export function clearDetailDrafts(ids, fields = ['name', 'tags', 'favorite']) {
+  for (const id of ids) {
+    const draft = detailDrafts.get(id);
+    if (!draft) continue;
+    for (const field of fields) draft.dirty[field] = false;
+    if (!draft.dirty.name && !draft.dirty.tags && !draft.dirty.favorite) {
+      detailDrafts.delete(id);
+    } else {
+      if (!draft.dirty.name) draft.name = draft.baseName;
+      if (!draft.dirty.tags) draft.tagsText = draft.baseTagsText;
+      if (!draft.dirty.favorite) draft.favorite = draft.baseFavorite;
+    }
+  }
+}
+
+function updateDetailDraft(theme, baseTagsText, baseTagsKey) {
+  const nameEl = byId('detail-name');
+  const tagsEl = byId('detail-tags');
+  const favEl = byId('detail-favorite');
+  if (!nameEl || !tagsEl || !favEl) return;
+  const existing = detailDrafts.get(theme.id);
+  const baseName = existing ? existing.baseName : theme.name;
+  const baseTags = existing ? existing.baseTagsText : baseTagsText;
+  const tagsKey = existing ? existing.baseTagsKey : baseTagsKey;
+  const baseFavorite = existing ? existing.baseFavorite : Boolean(theme.favorite);
+  const name = nameEl.value;
+  const tagsText = tagsEl.value;
+  const favorite = favEl.checked;
+  const dirty = { name: name !== baseName, tags: tagsText !== baseTags, favorite: favorite !== baseFavorite };
+  if (!dirty.name && !dirty.tags && !dirty.favorite) {
+    detailDrafts.delete(theme.id);
+    return;
+  }
+  detailDrafts.set(theme.id, { baseName, baseTagsText: baseTags, baseTagsKey: tagsKey, baseFavorite, name, tagsText, favorite, dirty });
+}
 
 export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteThemes, setStatus }) {
   stopPreviews('detail');
@@ -21,13 +92,24 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
   preview.append(buildPreviewMedia(theme, 'detail'));
   detail.append(preview);
 
+  const serverTagsText = theme.tags.join(', ');
+  const serverTagsKey = JSON.stringify(theme.tags);
+  const draft = !theme.builtin ? detailDrafts.get(theme.id) : null;
+  const nameValue = draft?.dirty.name ? draft.name : theme.name;
+  const tagsValue = draft?.dirty.tags ? draft.tagsText : serverTagsText;
+  const favoriteValue = draft?.dirty.favorite ? draft.favorite : Boolean(theme.favorite);
   const fields = document.createElement('div');
   fields.className = 'detail-fields';
   fields.innerHTML = `
-    <div class="field"><label for="detail-name">名称</label><input id="detail-name" type="text" value="${escapeHtml(theme.name)}"></div>
-    <div class="field"><label for="detail-tags">标签（逗号或空格分隔）</label><input id="detail-tags" type="text" value="${escapeHtml(theme.tags.join(', '))}"></div>
-    <label class="select-all"><input id="detail-favorite" type="checkbox" ${theme.favorite ? 'checked' : ''}><span>收藏此主题</span></label>
+    <div class="field"><label for="detail-name">名称</label><input id="detail-name" type="text" value="${escapeHtml(nameValue)}"></div>
+    <div class="field"><label for="detail-tags">标签（逗号或空格分隔）</label><input id="detail-tags" type="text" value="${escapeHtml(tagsValue)}"></div>
+    <label class="select-all"><input id="detail-favorite" type="checkbox" ${favoriteValue ? 'checked' : ''}><span>收藏此主题</span></label>
   `;
+  if (!theme.builtin) {
+    const syncDraft = () => updateDetailDraft(theme, serverTagsText, serverTagsKey);
+    fields.addEventListener('input', syncDraft);
+    fields.addEventListener('change', syncDraft);
+  }
   detail.append(fields);
 
   const info = document.createElement('ul');
@@ -138,5 +220,8 @@ function editDetail(theme, changeLibrary, setStatus) {
     byId('detail-name').focus();
     return;
   }
-  changeLibrary('edit', [theme.id], { name, tags, favorite }, { success: '主题信息已保存' });
+  changeLibrary('edit', [theme.id], { name, tags, favorite }, {
+    success: '主题信息已保存',
+    committedFields: ['name', 'tags', 'favorite'],
+  });
 }
