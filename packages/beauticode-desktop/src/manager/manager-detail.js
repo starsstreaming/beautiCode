@@ -1,5 +1,5 @@
 import { canRelink, relinkCommand, rootHint } from './relink.js';
-import { byId, escapeHtml, formatBytes, formatTime, parseTags } from './manager-format.js';
+import { byId, escapeHtml, formatBytes, formatTime, formatTags, parseTags, typeLabel } from './manager-format.js';
 import { buildPreviewMedia, stopPreviews } from './manager-preview.js';
 
 const detail = byId('detail-panel');
@@ -19,7 +19,7 @@ export function reconcileDetailDrafts(host, themes) {
       detailDrafts.delete(id);
       continue;
     }
-    const serverTagsText = theme.tags.join(', ');
+    const serverTagsText = formatTags(theme.tags);
     const serverTagsKey = JSON.stringify(theme.tags);
     const serverFavorite = Boolean(theme.favorite);
     if (theme.name !== draft.baseName) {
@@ -92,7 +92,7 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
   preview.append(buildPreviewMedia(theme, 'detail'));
   detail.append(preview);
 
-  const serverTagsText = theme.tags.join(', ');
+  const serverTagsText = formatTags(theme.tags);
   const serverTagsKey = JSON.stringify(theme.tags);
   const draft = !theme.builtin ? detailDrafts.get(theme.id) : null;
   const nameValue = draft?.dirty.name ? draft.name : theme.name;
@@ -102,7 +102,7 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
   fields.className = 'detail-fields';
   fields.innerHTML = `
     <div class="field"><label for="detail-name">名称</label><input id="detail-name" type="text" value="${escapeHtml(nameValue)}"></div>
-    <div class="field"><label for="detail-tags">标签（逗号或空格分隔）</label><input id="detail-tags" type="text" value="${escapeHtml(tagsValue)}"></div>
+    <div class="field"><label for="detail-tags">标签（逗号或空格分隔，复合标签用英文双引号）</label><input id="detail-tags" type="text" value="${escapeHtml(tagsValue)}"></div>
     <label class="select-all"><input id="detail-favorite" type="checkbox" ${favoriteValue ? 'checked' : ''}><span>收藏此主题</span></label>
   `;
   if (!theme.builtin) {
@@ -116,7 +116,7 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
   info.className = 'detail-list';
   info.innerHTML = `
     <li>标识：${escapeHtml(theme.id)}</li>
-    <li>类型：${theme.type === 'video' ? '视频' : '图片'}${theme.effects ? ' · 含特效' : ''}</li>
+    <li>类型：${typeLabel(theme.type)}${theme.effects ? ' · 含特效' : ''}</li>
     <li>来源：${theme.builtin ? '内置' : '用户主题'}${theme.current ? ' · 当前启用' : ''}</li>
     <li>大小：${formatBytes(theme.bytes)}</li>
     <li>保存时间：${escapeHtml(formatTime(theme.savedAt))}</li>
@@ -134,7 +134,11 @@ export function renderDetail(theme, scope, { changeLibrary, applyThemes, deleteT
   remove.className = 'button button-danger';
   save.disabled = remove.disabled = theme.builtin;
   for (const input of fields.querySelectorAll('input')) input.disabled = theme.builtin;
-  apply.disabled = theme.missing;
+  apply.disabled = theme.missing || theme.type === 'scene';
+  if (theme.type === 'scene') {
+    apply.title = '请在原客户端启用动态场景';
+    info.append(Object.assign(document.createElement('li'), { textContent: apply.title }));
+  }
   actions.append(save, apply, remove);
   if (theme.type === 'video' && !theme.missing && theme.preview) {
     const previewButton = button('播放预览', () => toggleDetailVideo(setStatus), 'detail-preview-toggle');

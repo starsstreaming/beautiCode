@@ -29,6 +29,18 @@ export function formatTime(value) {
   return date.toLocaleString('zh-CN', { hour12: false });
 }
 
+// Server-valid labels may contain whitespace, both comma forms, and quotes.
+// Bare words keep the old UI shorthand. Quoted labels escape " as "".
+export function formatTags(tags) {
+  return tags.map(tag => /[，,"\s]/u.test(tag) ? '"' + tag.replaceAll('"', '""') + '"' : tag).join(', ');
+}
+
 export function parseTags(raw) {
-  return [...new Set(String(raw || '').split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean))];
+  const tokens = String(raw || '').match(/"(?:[^"]|"")*"|[^,，\s]+/gu) ?? [];
+  return [...new Set(tokens.map(token => token.length >= 2 && token.startsWith('"') && token.endsWith('"')
+    ? token.slice(1, -1).replaceAll('""', '"') : token).map(tag => tag.trim()).filter(Boolean))];
+}
+
+export function typeLabel(type) {
+  return type === 'video' ? '视频' : type === 'scene' ? '动态场景' : '图片';
 }

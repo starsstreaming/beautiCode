@@ -62,7 +62,7 @@ function normalizedThemes(data) {
   return data.themes.map(theme => ({
     ...theme,
     name: String(theme.name ?? ''),
-    type: theme.type === 'video' ? 'video' : 'image',
+    type: ['video', 'scene'].includes(theme.type) ? theme.type : 'image',
     effects: Boolean(theme.effects),
     favorite: Boolean(theme.favorite),
     tags: Array.isArray(theme.tags) ? theme.tags.map(String) : [],
@@ -461,8 +461,8 @@ elements.selectAll.addEventListener('change', () => {
   render();
 });
 elements.batchApply.addEventListener('click', () => applyThemes([...state.selected]));
-elements.batchFavorite.addEventListener('click', () => changeLibrary('edit', [...state.selected], { favorite: true }, { success: '已批量加入收藏' }));
-elements.batchUnfavorite.addEventListener('click', () => changeLibrary('edit', [...state.selected], { favorite: false }, { success: '已批量取消收藏' }));
+elements.batchFavorite.addEventListener('click', () => changeLibrary('edit', [...state.selected], { favorite: true }, { success: '已批量加入收藏', committedFields: ['favorite'] }));
+elements.batchUnfavorite.addEventListener('click', () => changeLibrary('edit', [...state.selected], { favorite: false }, { success: '已批量取消收藏', committedFields: ['favorite'] }));
 elements.batchTag.addEventListener('click', () => openBatchPanel('tag'));
 elements.batchRename.addEventListener('click', () => openBatchPanel('rename'));
 elements.batchDelete.addEventListener('click', () => deleteThemes([...state.selected]));
