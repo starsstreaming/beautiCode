@@ -261,6 +261,7 @@ export async function changeLibrary(store, host, request, remember = result => r
     const { revision, action, ids, patch } = request;
     if (revision !== view.revision) throw new Error("主题库已更新，请刷新后重试。");
     const chosen = select(rows, ids);
+    let cleanupPending = false;
     if (action === "apply" && chosen.length === 1) {
       const [row] = chosen;
       if (view.themes.find(item => item.id === row.id)?.missing) throw new Error("请先修复媒体。");
@@ -276,7 +277,11 @@ export async function changeLibrary(store, host, request, remember = result => r
         retain = false;
         throw error;
       } finally {
-        if (!retain) await store.clearSnapshot(before);
+        if (!retain) {
+          // The apply or rollback already finished. Keep its result, not a
+          // retryable cleanup error, if e.g. a snapshot file is temporarily busy.
+          try { await store.clearSnapshot(before); } catch { cleanupPending = true; }
+        }
       }
     } else {
       if (!["delete","edit"].includes(action) || chosen.some(row => row.builtin)) throw new Error("不支持此操作。");
@@ -290,7 +295,8 @@ export async function changeLibrary(store, host, request, remember = result => r
         }
       });
     }
-    return refreshAfterCommit(() => inspectLibrary(store, host), remember);
+    const result = await refreshAfterCommit(() => inspectLibrary(store, host), remember);
+    return cleanupPending ? { ...result, cleanupPending: true } : result;
   });
 }
 

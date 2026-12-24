@@ -106,12 +106,13 @@ export async function importConfig(store, directory, ids, confirm) {
   }
   const bundled = new Set([BUNDLED_GALLERY_THEME_ID, ...(store.bundledThemes ?? []).map(t => t.id)].map(themeIdKey));
 
-  async function plan(saved) {
+  async function plan(saved, write = false) {
     const savedInfo = await lstatOrNull(saved, { bigint: true });
     if (!savedInfo) throw new Error("请先恢复相同的媒体主题。");
     if (!savedInfo.isDirectory() || savedInfo.isSymbolicLink()) throw new Error("无效的主题目录。");
     const existing = await fs.readdir(saved);
     const items = [];
+    let changed = false;
     for (const item of selected) {
       const { id, effects, ...changes } = item;
       if (!existing.includes(id) || bundled.has(themeIdKey(id))) throw new Error("请先恢复相同的媒体主题。");
@@ -125,26 +126,35 @@ export async function importConfig(store, directory, ids, confirm) {
       if (!isManifest(data) || !data.background) throw new Error("无效的主题目录。");
       if (data.background.type !== item.type) throw new Error("主题类型已变化。");
       items.push({ id, name: item.name, action: "replace-settings" });
-      if (confirm) {
-        data.background.effects = effects;
-        const nextMeta = { ...original, ...changes };
-        if (item.type === "video" && Object.hasOwn(changes, "videoPositionSec")) {
-          delete nextMeta.videoPositionUpdatedAt;
-        }
-        await fs.writeFile(meta, JSON.stringify(nextMeta), { flush: true });
-        await fs.writeFile(manifest, JSON.stringify(data), { flush: true });
+      const nextMeta = { ...original, ...changes };
+      // In a v1 replacement an omitted resume point means no saved progress.
+      if (item.type === "video") {
+        if (!Object.hasOwn(changes, "videoPositionSec")) delete nextMeta.videoPositionSec;
+        delete nextMeta.videoPositionUpdatedAt;
       }
+      const priorManifest = JSON.stringify(data);
+      data.background.effects = effects;
+      const metaChanged = JSON.stringify(original) !== JSON.stringify(nextMeta);
+      const manifestChanged = priorManifest !== JSON.stringify(data);
+      changed ||= metaChanged || manifestChanged;
+      if (write && metaChanged) await fs.writeFile(meta, JSON.stringify(nextMeta), { flush: true });
+      if (write && manifestChanged) await fs.writeFile(manifest, JSON.stringify(data), { flush: true });
     }
-    return { preview: !confirm, items };
+    return { changed, result: { preview: !confirm, items } };
   }
 
-  if (confirm) return mutateLibrary(store, plan);
+  if (confirm) return store.withExclusiveMutation(async () => {
+    await store.init();
+    const { changed, result } = await plan(store.paths.savedDir);
+    if (!changed) return result;
+    return mutateLibrary(store, async staged => (await plan(staged, true)).result);
+  });
   const pendingPath = store.paths.root ? path.join(store.paths.root, ".library-pending") : null;
   if (pendingPath && await lstatOrNull(pendingPath)) throw new Error("主题库需要恢复，请重新运行管理命令。");
   const savedBefore = await lstatOrNull(store.paths.savedDir, { bigint: true });
   if (!savedBefore) throw new Error("请先恢复相同的媒体主题。");
   if (!savedBefore.isDirectory() || savedBefore.isSymbolicLink()) throw new Error("无效的主题目录。");
-  const result = await plan(store.paths.savedDir);
+  const { result } = await plan(store.paths.savedDir);
   const savedAfter = await lstatOrNull(store.paths.savedDir, { bigint: true });
   if (!savedAfter || !savedAfter.isDirectory() || savedAfter.isSymbolicLink() || !sameDirectory(savedBefore, savedAfter)) {
     throw new Error("主题库已变化，请重新预览。");

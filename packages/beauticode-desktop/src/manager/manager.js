@@ -92,7 +92,7 @@ function setStatus(message, isError = false) {
 function setBanner(message, kind = 'info') {
   if (!message) {
     elements.banner.hidden = true;
-    elements.banner.classList.remove('error', 'success');
+    elements.banner.classList.remove('error', 'success', 'warning');
     elements.banner.textContent = '';
     return;
   }
@@ -213,7 +213,8 @@ async function changeLibrary(action, ids, patch, options = {}) {
     }
     clearCommittedDrafts(action, ids, options);
     showLibrary(payload);
-    setBanner(options.success || '', options.success ? 'success' : '');
+    setBanner(payload.cleanupPending ? '主题已启用，临时备份未能清理，无需重复启用。' : (options.success || ''),
+      payload.cleanupPending ? 'warning' : (options.success ? 'success' : ''));
     setStatus(options.statusDone || '操作完成');
     return true;
   } catch {
