@@ -8,7 +8,7 @@ const LEGACY_SCHEMA = 'beauticode.build/v1';
 const SCHEMA = 'beauticode.build/v2';
 const EMBEDDED_DSH_MANIFEST = `runtime/dsh/${MANIFEST}`;
 
-async function collectArtifactFiles(dest) {
+export async function collectArtifactFiles(dest) {
   if (!(await fs.lstat(dest)).isDirectory()) throw new Error('Invalid artifact directory');
   const files = Object.create(null);
   async function visit(dir) {

@@ -3,6 +3,7 @@
  * Stage a self-contained @beauticode/dsh-plugin for npm / npx.
  * Copies the Cordis plugin, vendored core + adapter-dsh, and 画窗 assets.
  */
+import { stageWorkspaceRuntime } from "./stage-workspace-runtime.mjs";
 import { spawnSync } from "node:child_process";
 import { writeArtifactManifest } from "./artifact-manifest.mjs";
 import fs from "node:fs";
@@ -68,22 +69,6 @@ function runBuild() {
   }
 }
 
-async function copyJsTree(fromDir, toDir) {
-  await fsp.mkdir(toDir, { recursive: true });
-  const entries = await fsp.readdir(fromDir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.name.endsWith(".map") || entry.name.endsWith(".d.ts")) continue;
-    const source = path.join(fromDir, entry.name);
-    const dest = path.join(toDir, entry.name);
-    if (entry.isDirectory()) {
-      await copyJsTree(source, dest);
-      continue;
-    }
-    if (!entry.isFile() || !entry.name.endsWith(".js")) continue;
-    await fsp.copyFile(source, dest);
-  }
-}
-
 function rewriteCoreImports(jsText) {
   return jsText
     .replaceAll('from "@beauticode/core"', 'from "../core/index.js"')
@@ -104,8 +89,8 @@ export async function stageEngineInto(destRoot) {
   const vendorAdapter = path.join(destRoot, "vendor", "adapter-dsh");
   const vendorCore = path.join(destRoot, "vendor", "core");
   const themesDest = path.join(destRoot, "themes", "internal-beyond");
-  await copyJsTree(path.join(repoRoot, "packages", "core", "dist"), vendorCore);
-  await copyJsTree(
+  await stageWorkspaceRuntime(path.join(repoRoot, "packages", "core", "dist"), vendorCore);
+  await stageWorkspaceRuntime(
     path.join(repoRoot, "packages", "adapter-dsh", "dist"),
     vendorAdapter,
   );
