@@ -155,38 +155,10 @@ beautiCode 只读取你主动选择的本地图片和视频。项目不提供番
 
 ## 致谢
 
-特别感谢 **OpenAI** 送给我 6 个月的 **ChatGPT Pro** 会员，支持我继续从事开源工作。
+## Contributors
+感谢所有为 Beauticode 做出贡献的人。
 
-beautiCode 的部分媒体处理思路与实现经验参考并改编自：
-
-* Codex Dream Skin
-
-L站的支持：https://linux.do/
-
-画窗参考：https://github.com/Sui-IB/InternalBeyond
-
-相关开源许可、代码来源和修改说明见 `THIRD_PARTY_NOTICES.md`。
-
-beautiCode 是非官方项目，与 DeepSeek、OpenAI、Codex、字节跳动、腾讯或其他应用厂商没有隶属或合作关系。
-
-各客户端的接入细节见 `docs/`：[`deepseek-harness.md`](docs/deepseek-harness.md)、[`host-adapter-cursor-doubao.md`](docs/host-adapter-cursor-doubao.md)、[`host-adapter-workbuddy.md`](docs/host-adapter-workbuddy.md)。
-
----
-
-## License
-
-MIT
-
----
-
-## 维护者
-
-* **[@starsstreaming](https://github.com/starsstreaming)** — 项目发起人与主维护者
 * **[@cangen185-sudo](https://github.com/cangen185-sudo)** — 核心维护者（Doctor 诊断系统、主题管理 2.0、跨宿主可靠性与自动化测试）
-
-## 贡献者
-
-感谢每一位为 beautiCode 做出贡献的朋友！[在 GitHub 上查看贡献记录](https://github.com/starsstreaming/beautiCode/graphs/contributors)
 
 <table>
   <tr>
@@ -205,3 +177,30 @@ MIT
     <td align="center" width="180"><a href="https://github.com/anupamme"><img src="https://avatars.githubusercontent.com/u/667857?s=144" width="72" height="72" alt=""><br><sub>@anupamme</sub></a></td>
   </tr>
 </table>
+
+特别感谢 **OpenAI** 送给我 6 个月的 **ChatGPT Pro** 会员，支持我继续从事开源工作。
+
+beautiCode 的部分媒体处理思路与实现经验参考并改编自：
+
+* Codex Dream Skin
+
+L站的支持：https://linux.do/
+
+画窗参考：https://github.com/Sui-IB/InternalBeyond
+
+相关开源许可、代码来源和修改说明见 `THIRD_PARTY_NOTICES.md`。
+
+beautiCode 是非官方项目，与 DeepSeek、OpenAI、Codex、字节跳动、腾讯或其他应用厂商没有隶属或合作关系。
+
+各客户端的接入细节见 `docs/`：[`deepseek-harness.md`](docs/deepseek-harness.md)、[`host-adapter-cursor-doubao.md`](docs/host-adapter-cursor-doubao.md)、[`host-adapter-workbuddy.md`](docs/host-adapter-workbuddy.md)。
+
+
+---
+
+
+
+## License
+
+MIT
+
+---
