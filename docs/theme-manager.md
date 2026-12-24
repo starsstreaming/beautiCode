@@ -31,7 +31,7 @@ beauticode-desktop doctor --ui --host codex
 | 宿主 | 保存位置 | 能力和限制 |
 | --- | --- | --- |
 | Codex（`codex`）、DeepSeek Harness（`dsh`） | 各自 `hosts/<宿主>` 下的 `active` 和 `saved` | 支持本地管理（`manage`/`list`/`edit`/`apply`/`delete`）、失效重连（`relink`）、配置备份、媒体归档、跨这两个宿主复制（`copy`）及快照恢复（`recover`） |
-| WorkBuddy（`workbuddy`） | 配置目录下的 `beauticode/state.json` | 支持本地管理与重连，不支持导出、导入、复制及 `recover`。写入前须停用守护；管理器仅检测 `wb-runner.pid` 是否存在，不能仅凭 `workbuddy uninstall` 成功或该 PID 文件消失就认定守护已停止，编辑前须通过系统进程列表确认无 `wb-cdp-runner.mjs --watchdog` 进程运行 |
+| WorkBuddy（`workbuddy`） | 配置目录下的 `beauticode/state.json` | 支持本地管理与重连，不支持导出、导入、复制及 `recover`。写入前须停用守护；新版 `workbuddy uninstall` 会在核实进程退出后才清理 `wb-runner.pid`（若从旧版迁移，编辑前仍建议用 `workbuddy status` 或系统进程列表确认无 `wb-cdp-runner.mjs --watchdog` 运行） |
 | Cursor（`cursor`）、豆包（`doubao`）、豆包工作（`doubaowork`） | 各自 `hosts/<宿主>` 目录中的 `state.json` | 能力同上，检测到 `runner.pid` 会拒绝写入。动态场景（`scene`）项目需回到原客户端管理。`beauticode-linux` 不含本 CLI，Linux 也不提供豆包或豆包工作客户端 |
 
 旧宿主不与管理器共用写锁。操作期间请保持宿主和守护离线，不要同时在旧窗口中修改设置。管理器只更新持久化数据，重开客户端后生效。
@@ -43,7 +43,7 @@ beauticode-desktop doctor --ui --host codex
 - 测试或演练请使用独立的 `--root <本机绝对目录>`，无需停用任何实机守护，也不会改动桌面启动接线。
 - 编辑实机数据前，先退出目标客户端。`dsh` 仅通过插件接入，没有后台守护，直接退出 DeepSeek Harness 即可，不要为了停用守护而运行 `dsh uninstall`。
 - 仅支持守护启动接线的五个宿主（`codex`、`workbuddy`、`cursor`、`doubao`、`doubaowork`）在守护运行时需使用 `<host> uninstall` 停止受管守护。该操作不是单纯暂停，它会同时移除启动接线（Codex 的计划任务或 Run 键、WorkBuddy 的启动 VBS 及受管 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 用户环境变量、Cursor/豆包/豆包工作的启动 VBS）与对应宿主的 beautiCode 背景版开始菜单快捷方式，但保留已保存主题与宿主数据。
-- **WorkBuddy 额外确认**：在 Windows 上，`workbuddy uninstall` 报告成功或 `wb-runner.pid` 不存在，**不能**证明 WorkBuddy 守护已停止。`scripts/wb-setup.mjs` 会将进程查询失败当作空列表并忽略 `taskkill` 的退出码，随后仍删除 `wb-runner.pid` 并报告完成；而主题管理器仅凭该 PID 文件是否存在拦截写入。因此编辑 WorkBuddy 实机数据前，除运行 `workbuddy uninstall` 外，还必须通过系统进程列表（查看完整命令行）确认已没有任何 `wb-cdp-runner.mjs --watchdog` 进程在运行；若仍看到该进程，请勿编辑实机数据。
+- **WorkBuddy 额外确认**：当前版本的 `scripts/wb-setup.mjs` 已在 Windows 与 Linux 上实现失败关闭（fail-closed）停机校验——只有在核实 `wb-runner.pid` 归属并确认受管守护已退出后才会移除 `wb-runner.pid`；若查询、终止或复核失败，会中止卸载并保留记录。若你此前安装过旧版候选包，在编辑 WorkBuddy 实机数据前，仍建议用 `workbuddy status` 或系统进程列表（查看完整命令行）确认已无 `wb-cdp-runner.mjs --watchdog` 进程运行。
 - 编辑完成后，请使用同一个本地已验证 `beauticode-desktop` 可执行文件运行 `<host> install` 恢复启动接线并重启守护，再运行 `<host> status`（必要时辅以 `<host> health`）核对状态。单宿主 `<host> install` 只恢复该宿主的启动接线与守护，不会重建背景版开始菜单快捷方式，快捷方式由 `all install` 创建。
 
 历史数据缺少可靠身份时，管理器不会猜测当前主题。列表体积统计以托管媒体为主，本地引用不会生成额外托管副本。各宿主的透明度、音量等私有设置由原宿主保留，跨宿主复制不会迁移这些设置。
