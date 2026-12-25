@@ -336,8 +336,11 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     const preferred =
       destinations.find((node) => node.getAttribute("data-sidebar-destination") === "builtin:skills") ??
       destinations[destinations.length - 1];
-    const next = preferred.nextElementSibling;
-    if (next && !host.contains(next) && !pop.contains(next) && isVisibleAnchor(next)) {
+    let next = preferred.nextElementSibling;
+    while (next && (host.contains(next) || pop.contains(next))) {
+      next = next.nextElementSibling;
+    }
+    if (next && isVisibleAnchor(next)) {
       const nextText = String(next.textContent || "").replace(/\s+/g, " ").trim();
       if (nextText === "更多" || nextText === "More") return next;
     }

@@ -154,6 +154,7 @@ test("A05: real layout engine verifies scrolled sidebar offsets, overflow modes,
   const child = spawn(HEADLESS_BROWSER, [
     "--headless=new",
     "--disable-gpu",
+    ...(process.platform === "linux" ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] : []),
     "--no-first-run",
     "--no-default-browser-check",
     "--window-size=1200,800",

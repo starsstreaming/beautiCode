@@ -658,4 +658,37 @@ test("Codex process scan excludes CLI global value flags before app-server while
     ),
     true,
   );
+  // Empty exePath with an ancestor directory containing ".exe " must not truncate before codex.exe.
+  assert.equal(
+    looksLikeCodexMain("C:\\My .exe dir\\codex.exe app-server", "codex.exe", ""),
+    false,
+  );
+  // Windows CommandLineToArgvW escaped quote inside desktop flag value keeps the desktop process.
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\Codex.exe" --title="a \\" --model x" --remote-debugging-port=9335',
+      "Codex.exe",
+      "C:\\Apps\\Codex.exe",
+    ),
+    true,
+  );
+  // Linux raw argv preserves literal double quotes inside a single argument without re-tokenizing.
+  assert.equal(
+    looksLikeCodexMain(
+      '/opt/Codex/Codex "--user-data-dir=/tmp/a" --model x"',
+      "Codex",
+      "/opt/Codex/Codex",
+      ["/opt/Codex/Codex", '--user-data-dir=/tmp/a" --model x'],
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      "/opt/Codex/Codex --model o3",
+      "Codex",
+      "/opt/Codex/Codex",
+      ["/opt/Codex/Codex", "--model", "o3"],
+    ),
+    false,
+  );
 });

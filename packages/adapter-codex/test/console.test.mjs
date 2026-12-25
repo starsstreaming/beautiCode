@@ -496,4 +496,31 @@ test("Codex 26.1218+ sidebar mounts 背景 below builtin:skills / 更多 and ope
   assert.equal(pop.hidden, false);
   assert.equal(pop.style.top, "318px");
   assert.equal(pop.style.bottom, "auto");
+
+  // If More is inserted after 背景 already mounted below Skills, a subsequent
+  // placement pass skips our own host node and relocates 背景 after More.
+  const delayedDoc = createConsoleDocument();
+  const delayedAside = delayedDoc.createElement("aside");
+  delayedAside.className = "app-shell-left-panel flex";
+  delayedAside._rect = { width: 260, height: 980, left: 0, top: 36, bottom: 1016 };
+  const delayedGroup = delayedDoc.createElement("div");
+  const delayedSkills = delayedDoc.createElement("button");
+  delayedSkills.setAttribute("data-sidebar-destination", "builtin:skills");
+  delayedSkills.textContent = "插件";
+  delayedSkills._rect = { width: 234, height: 30, left: 8, top: 214, bottom: 244 };
+  delayedGroup.append(delayedSkills);
+  delayedAside.append(delayedGroup);
+  delayedDoc.body.append(delayedAside);
+
+  const delayedRuntime = await loadConsole(delayedDoc, { innerHeight: 1000 });
+  delayedRuntime.tick();
+  assert.equal(delayedDoc.getElementById("beauticode-console")?.previousElementSibling, delayedSkills);
+
+  const delayedMore = delayedDoc.createElement("button");
+  delayedMore.id = "delayed-more";
+  delayedMore.textContent = "More";
+  delayedMore._rect = { width: 234, height: 30, left: 8, top: 245, bottom: 275 };
+  delayedGroup.append(delayedMore);
+  delayedRuntime.tick();
+  assert.equal(delayedDoc.getElementById("beauticode-console")?.previousElementSibling?.id, "delayed-more");
 });

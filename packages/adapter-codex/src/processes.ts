@@ -125,6 +125,13 @@ function splitExecutableAndArgs(
       argsText: trimmed.slice(cleanExe.length).trim(),
     };
   }
+  const codexExeMatch = /^((?:.+?[\\/])?(?:chatgpt|codex)\.exe)(?=\s|$)/i.exec(trimmed);
+  if (codexExeMatch?.[1] && !/(?:^|\s)--[a-z]/i.test(codexExeMatch[1])) {
+    return {
+      execToken: codexExeMatch[1],
+      argsText: trimmed.slice(codexExeMatch[1].length).trim(),
+    };
+  }
   const exeMatch = /^(.+?\.exe)(?=\s|$)/i.exec(trimmed);
   if (exeMatch?.[1]) {
     return {
@@ -150,6 +157,23 @@ function tokenizeArgs(argsText: string): string[] {
     let quote: '"' | "'" | null = null;
     while (i < argsText.length) {
       const ch = argsText[i]!;
+      if (ch === "\\") {
+        let bs = 0;
+        while (i + bs < argsText.length && argsText[i + bs] === "\\") bs += 1;
+        if (i + bs < argsText.length && argsText[i + bs] === '"' && quote !== "'") {
+          token += "\\".repeat(Math.floor(bs / 2));
+          if (bs % 2 === 1) {
+            token += '"';
+          } else {
+            quote = quote === '"' ? null : '"';
+          }
+          i += bs + 1;
+          continue;
+        }
+        token += "\\".repeat(bs);
+        i += bs;
+        continue;
+      }
       if (quote) {
         if (ch === quote) {
           quote = null;
@@ -190,15 +214,17 @@ function isCodexCliExecutablePath(candidate: string): boolean {
   return CODEX_CLI_EXEC_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-function inspectCodexArgs(argsText: string): {
+function inspectCodexArgs(argsOrText: string | readonly string[]): {
   isChildType: boolean;
   firstPositional: string | null;
   hasCliFlag: boolean;
 } {
-  if (!argsText) {
+  const tokens = typeof argsOrText === "string"
+    ? (argsOrText ? tokenizeArgs(argsOrText) : [])
+    : [...argsOrText];
+  if (tokens.length === 0) {
     return { isChildType: false, firstPositional: null, hasCliFlag: false };
   }
-  const tokens = tokenizeArgs(argsText);
   let isChildType = false;
   let firstPositional: string | null = null;
   let hasCliFlag = false;
@@ -240,13 +266,17 @@ export function looksLikeCodexMain(
   commandLine: string,
   name: string,
   exePath = "",
+  argv?: readonly string[],
 ): boolean {
   const hay = `${name} ${exePath} ${commandLine}`;
   if (!/\b(ChatGPT|Codex)\.exe\b/i.test(hay) && !/\b(ChatGPT|Codex)\b/i.test(hay)) {
     return false;
   }
-  const { execToken, argsText } = splitExecutableAndArgs(commandLine, exePath);
-  const argsInfo = inspectCodexArgs(argsText);
+  const hasArgv = Array.isArray(argv) && argv.length > 0;
+  const { execToken, argsText } = hasArgv
+    ? { execToken: argv[0] ?? "", argsText: "" }
+    : splitExecutableAndArgs(commandLine, exePath);
+  const argsInfo = hasArgv ? inspectCodexArgs(argv.slice(1)) : inspectCodexArgs(argsText);
   if (argsInfo.isChildType) return false;
   if (argsInfo.firstPositional === "app-server") return false;
   const resolvedExec = exePath || execToken;
@@ -447,7 +477,12 @@ export function scanLinuxCodexProcesses(): CodexProcess[] {
   const rows = listLinuxProcesses((row) => row.executablePath !== "" &&
     desktopImages.has(canonicalLinuxExecutable(row.executablePath)));
   return selectLinuxMainProcesses(rows, (row) =>
-    looksLikeCodexMain(row.commandLine, path.posix.basename(row.executablePath), row.executablePath),
+    looksLikeCodexMain(
+      row.commandLine,
+      path.posix.basename(row.executablePath),
+      row.executablePath,
+      row.argv,
+    ),
   ).map((row) => ({
     pid: row.pid,
     name: path.posix.basename(row.executablePath),
