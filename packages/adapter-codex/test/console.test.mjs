@@ -139,6 +139,12 @@ class FakeNode {
   }
 
   matches(selector) {
+    const attrPresence = selector.match(/^(\w+)?\[([^=\]]+)\]$/);
+    if (attrPresence) {
+      const [, tag, name] = attrPresence;
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      return this.hasAttribute(name);
+    }
     const attr = selector.match(/^(\w+)?\[([^=\]]+)=["']([^"']+)["']\]$/);
     if (attr) {
       const [, tag, name, value] = attr;
@@ -446,4 +452,48 @@ test("console wires dim API and opens gallery overlay", async () => {
   assert.doesNotMatch(consoleSource, /Codex 无法打开远程皮肤中心/);
   assert.match(gallerySource, /window\.BeauticodeGallery = \{ open, close \}/);
   assert.match(gallerySource, /\/__beauticode\/ui\/gallery\/catalog/);
+});
+
+test("Codex 26.1218+ sidebar mounts 背景 below builtin:skills / 更多 and opens downward near top", async () => {
+  const document = createConsoleDocument();
+  const aside = document.createElement("aside");
+  aside.className = "app-shell-left-panel flex";
+  aside._rect = { width: 260, height: 980, left: 0, top: 36, bottom: 1016 };
+  const group = document.createElement("div");
+  group.id = "sidebar-destinations";
+  const space = document.createElement("button");
+  space.setAttribute("data-sidebar-destination", "builtin:space");
+  space.textContent = "资料空间";
+  space._rect = { width: 234, height: 30, left: 8, top: 152, bottom: 182 };
+  const skills = document.createElement("button");
+  skills.setAttribute("data-sidebar-destination", "builtin:skills");
+  skills.textContent = "插件";
+  skills._rect = { width: 234, height: 30, left: 8, top: 214, bottom: 244 };
+  const more = document.createElement("button");
+  more.id = "sidebar-more-btn";
+  more.textContent = "更多";
+  more._rect = { width: 234, height: 30, left: 8, top: 245, bottom: 275 };
+  more._testColor = "rgb(200, 200, 200)";
+  group.append(space, skills, more);
+  aside.append(group);
+  document.body.append(aside);
+
+  const runtime = await loadConsole(document, { innerHeight: 1000 });
+  runtime.tick();
+
+  const host = document.getElementById("beauticode-console");
+  assert.equal(host?.parentElement?.id, "sidebar-destinations");
+  assert.equal(host?.previousElementSibling?.id, "sidebar-more-btn");
+  const trigger = host.querySelector(".bc-trigger");
+  assert.equal(trigger.style.color, "rgb(200, 200, 200)");
+
+  // Trigger near top (top=276, bottom=310 in 1000px viewport) opens pop downward.
+  trigger._rect = { width: 234, height: 34, left: 8, top: 276, bottom: 310 };
+  for (const handler of trigger.listeners.get("click") ?? []) {
+    handler({ stopPropagation() {} });
+  }
+  const pop = document.getElementById("beauticode-console-pop");
+  assert.equal(pop.hidden, false);
+  assert.equal(pop.style.top, "318px");
+  assert.equal(pop.style.bottom, "auto");
 });

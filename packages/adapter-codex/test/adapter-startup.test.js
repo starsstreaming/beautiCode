@@ -298,7 +298,7 @@ test("Windows Store Codex is launched directly so Chromium receives CDP flags", 
   ]);
 });
 
-test("Codex process scan filters the app-server helper", () => {
+test("Codex process scan filters standalone CLI while preserving desktop builds", () => {
   assert.equal(
     looksLikeCodexMain(
       '"C:\\Program Files\\WindowsApps\\OpenAI.Codex_test\\app\\ChatGPT.exe"',
@@ -315,6 +315,89 @@ test("Codex process scan filters the app-server helper", () => {
     ),
     false,
   );
+  // Standalone Codex CLI binaries under OpenAI\Codex\bin\<hash>\codex.exe, .cargo\bin,
+  // or node_modules\@openai\codex must not be mistaken for the desktop host.
+  assert.equal(
+    looksLikeCodexMain(
+      "C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\24dcc9f70415adc7\\codex.exe -c features.shell_snapshot=true",
+      "codex.exe",
+      "C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\24dcc9f70415adc7\\codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      "C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\24dcc9f70415adc7\\codex.exe",
+      "codex.exe",
+      "C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\24dcc9f70415adc7\\codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\me\\.cargo\\bin\\codex.exe"',
+      "codex.exe",
+      "C:\\Users\\me\\.cargo\\bin\\codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\me\\proj\\node_modules\\@openai\\codex\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe"',
+      "codex.exe",
+      "C:\\Users\\me\\proj\\node_modules\\@openai\\codex\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\me\\codex.exe" exec --full-auto "audit"',
+      "codex.exe",
+      "C:\\Users\\me\\codex.exe",
+    ),
+    false,
+  );
+  // Desktop Codex under a username or directory containing "bin" or launching with
+  // arguments containing "bin" / "node_modules" must still be recognized as desktop main.
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe" --remote-debugging-port=9335',
+      "Codex.exe",
+      "C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe",
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\Codex.exe" --user-data-dir="C:\\Users\\me\\bin\\profile" "C:\\Users\\me\\node_modules\\workspace"',
+      "Codex.exe",
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\Codex.exe",
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\Codex.exe" --remote-debugging-port=9335',
+      "Codex.exe",
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\Codex.exe",
+    ),
+    true,
+  );
+  // Desktop + standalone CLI coexisting in the same scan only keeps the desktop process.
+  const mixed = [
+    {
+      cmd: '"C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe" --remote-debugging-port=9335',
+      name: "Codex.exe",
+      exe: "C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe",
+    },
+    {
+      cmd: '"C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\abcdef12\\codex.exe" resume',
+      name: "codex.exe",
+      exe: "C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\abcdef12\\codex.exe",
+    },
+  ].filter((row) => looksLikeCodexMain(row.cmd, row.name, row.exe));
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].exe, "C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe");
 });
 
 test("fresh Codex without CDP is repaired immediately only inside the 10s window", () => {

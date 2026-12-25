@@ -32,12 +32,18 @@ export function createHealthRunner(deps) {
     if (host === "codex") {
       const codex = await deps.runCodexHealth(options);
       const client = codex.host || "unknown";
+      const hasPresentation = typeof codex.selected === "boolean";
       const state = codex.installation !== "ready" || codex.guardian !== "running"
         ? "guardian-not-ready"
         : client === "closed" ? "waiting-for-launch"
         : client !== "running" ? "host-ambiguous"
         : codex.cdp !== "connected" ? "cdp-missing"
-        : codex.entry === "visible" ? "ready" : "entry-missing";
+        : hasPresentation && codex.anchor === false ? "host-ui-updated"
+        : codex.entry !== "visible" ? "entry-missing"
+        : hasPresentation && codex.selected === true && (codex.style === false || codex.stage === false)
+          ? "partial-injection"
+        : hasPresentation ? legacyMediaState(codex)
+        : "ready";
       return {
         ...codex,
         host: "codex", client, state,

@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const CONSOLE_REV = 15;
+  const CONSOLE_REV = 16;
   if (window.__beauticodeConsoleRev === CONSOLE_REV && window.__beauticodeConsoleLoaded) {
     try {
       window.__beauticodeConsolePlace?.();
@@ -310,14 +310,38 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     setText(dimLabel, isLightTone() ? "亮度" : "阴影");
   }
 
+  function isVisibleAnchor(node) {
+    if (!node) return false;
+    const { width, height } = node.getBoundingClientRect();
+    return width > 0 && height > 0 && getComputedStyle(node).visibility !== "hidden";
+  }
+
   function findSitesRow() {
     const destinations = document.querySelectorAll(
       'aside.app-shell-left-panel [data-sidebar-destination="builtin:sites"]',
     );
-    return [...destinations].find((node) => {
-      const { width, height } = node.getBoundingClientRect();
-      return width > 0 && height > 0 && getComputedStyle(node).visibility !== "hidden";
-    });
+    return [...destinations].find(isVisibleAnchor) || null;
+  }
+
+  function findSidebarDestinationRow() {
+    const leftPanels = [...document.querySelectorAll("aside")].filter((node) =>
+      String(node.className || "").split(/\s+/).includes("app-shell-left-panel"),
+    );
+    const panel = leftPanels.find(isVisibleAnchor) ?? null;
+    if (!panel) return null;
+    const destinations = [...panel.querySelectorAll("[data-sidebar-destination]")].filter(
+      (node) => !host.contains(node) && !pop.contains(node) && isVisibleAnchor(node),
+    );
+    if (!destinations.length) return null;
+    const preferred =
+      destinations.find((node) => node.getAttribute("data-sidebar-destination") === "builtin:skills") ??
+      destinations[destinations.length - 1];
+    const next = preferred.nextElementSibling;
+    if (next && !host.contains(next) && !pop.contains(next) && isVisibleAnchor(next)) {
+      const nextText = String(next.textContent || "").replace(/\s+/g, " ").trim();
+      if (nextText === "更多" || nextText === "More") return next;
+    }
+    return preferred;
   }
 
   function findExploreRow() {
@@ -341,11 +365,20 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   function placePop() {
     const rect = trigger.getBoundingClientRect();
     if (!rect.width) return;
+    const spaceAbove = Math.max(0, Math.round(rect.top - 16));
+    const spaceBelow = Math.max(0, Math.round(window.innerHeight - rect.bottom - 16));
     pop.style.left = `${Math.round(rect.left)}px`;
-    pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
-    // Short windows (e.g. 1280x820 with the rail mid-height) would push the
-    // header off-screen; cap to the space above the trigger and scroll instead.
-    pop.style.maxHeight = `${Math.max(120, Math.round(rect.top - 16))}px`;
+    if (spaceBelow > spaceAbove && spaceAbove < 380) {
+      pop.style.bottom = "auto";
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.style.maxHeight = `${Math.max(120, spaceBelow)}px`;
+    } else {
+      // Short windows (e.g. 1280x820 with the rail mid-height) would push the
+      // header off-screen; cap to the space above the trigger and scroll instead.
+      pop.style.top = "auto";
+      pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
+      pop.style.maxHeight = `${Math.max(120, spaceAbove)}px`;
+    }
     pop.style.overflowY = "auto";
   }
 
@@ -373,22 +406,24 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     if (disposed) return;
     const now = Date.now();
     const sites = findSitesRow();
-    const anchor = sites ?? findExploreRow();
+    const sidebarDest = sites ? null : findSidebarDestinationRow();
+    const anchor = sites ?? findExploreRow() ?? sidebarDest;
     if (!anchor) {
       if (host.parentElement) host.remove();
       return;
     }
+    const directRow = Boolean(sites || (anchor === sidebarDest));
     let row = anchor;
     const wrapper = anchor.parentElement;
     if (
-      !sites &&
+      !directRow &&
       wrapper &&
       wrapper.children.length === 1 &&
       !isContents(wrapper)
     ) {
       row = wrapper;
     }
-    const list = sites ? row.parentElement : layoutParent(row);
+    const list = directRow ? row.parentElement : layoutParent(row);
     if (!list) {
       if (host.parentElement) host.remove();
       return;

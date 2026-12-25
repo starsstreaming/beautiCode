@@ -19,6 +19,143 @@ export interface CodexProcess {
   createdAtMs: number | null;
 }
 
+const CODEX_CLI_EXEC_PATTERNS = [
+  // Standalone OpenAI Codex CLI under ...\OpenAI\Codex\bin\[<hash>\]codex(.exe)
+  /(?:^|\/)openai\/codex\/bin\/(?:[^/]+\/)?codex(?:\.exe)?$/,
+  // npm / pnpm / yarn package layouts for @openai/codex or node_modules/.bin shims
+  /(?:^|\/)node_modules\/(?:@openai\/codex(?:-[^/]+)?\/|\.bin\/)/,
+  /(?:^|\/)@openai\/codex(?:-[^/]+)?\/.*\/codex(?:\.exe)?$/,
+  // Confirmed CLI tool binary directories (immediate parent bin/shims/npm dir,
+  // never arbitrary ancestor directories like C:\Users\bin\AppData\Local\Programs\Codex\Codex.exe).
+  /(?:^|\/)(?:\.cargo|\.local|\.bun|\.volta|\.pnpm|\.npm-global|homebrew|linuxbrew|usr\/local|usr)\/bin\/codex(?:\.exe)?$/,
+  /(?:^|\/)(?:scoop\/shims|\.asdf\/shims|appdata\/roaming\/npm)\/codex(?:\.exe|\.cmd)?$/,
+];
+
+const CODEX_CLI_SUBCOMMANDS = new Set([
+  "app-server",
+  "mcp-server",
+  "mcp",
+  "exec",
+  "proto",
+  "resume",
+  "login",
+  "logout",
+  "completion",
+  "sandbox",
+  "cloud",
+  "apply",
+  "fork",
+  "review",
+]);
+
+const CODEX_CLI_SHORT_FLAGS = new Set(["-c", "-m", "-s", "-a", "-C"]);
+
+const CODEX_CLI_LONG_FLAGS = new Set([
+  "--config",
+  "--model",
+  "--sandbox",
+  "--ask-for-approval",
+  "--full-auto",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--cd",
+]);
+
+function splitExecutableAndArgs(
+  commandLine: string,
+  exePath = "",
+): { execToken: string; argsText: string } {
+  const trimmed = commandLine.trim();
+  if (!trimmed) return { execToken: "", argsText: "" };
+  if (trimmed.startsWith('"')) {
+    const close = trimmed.indexOf('"', 1);
+    if (close > 0) {
+      return {
+        execToken: trimmed.slice(1, close),
+        argsText: trimmed.slice(close + 1).trim(),
+      };
+    }
+  }
+  const cleanExe = exePath.trim();
+  if (
+    cleanExe &&
+    trimmed.toLowerCase().startsWith(cleanExe.toLowerCase()) &&
+    (trimmed.length === cleanExe.length || /\s/.test(trimmed[cleanExe.length]!))
+  ) {
+    return {
+      execToken: trimmed.slice(0, cleanExe.length),
+      argsText: trimmed.slice(cleanExe.length).trim(),
+    };
+  }
+  const exeMatch = /^(.+?\.exe)(?=\s|$)/i.exec(trimmed);
+  if (exeMatch?.[1]) {
+    return {
+      execToken: exeMatch[1],
+      argsText: trimmed.slice(exeMatch[1].length).trim(),
+    };
+  }
+  const space = trimmed.search(/\s/);
+  if (space < 0) return { execToken: trimmed, argsText: "" };
+  return {
+    execToken: trimmed.slice(0, space),
+    argsText: trimmed.slice(space + 1).trim(),
+  };
+}
+
+function tokenizeArgs(argsText: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < argsText.length) {
+    while (i < argsText.length && /\s/.test(argsText[i]!)) i++;
+    if (i >= argsText.length) break;
+    let token = "";
+    let quoted = false;
+    while (i < argsText.length) {
+      const ch = argsText[i]!;
+      if (ch === '"') {
+        quoted = !quoted;
+        i++;
+        continue;
+      }
+      if (!quoted && /\s/.test(ch)) break;
+      token += ch;
+      i++;
+    }
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+function isCodexCliExecutablePath(candidate: string): boolean {
+  const normalized = candidate.trim().replace(/\\/g, "/").toLowerCase();
+  if (!normalized) return false;
+  return CODEX_CLI_EXEC_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+function hasCodexCliArgs(argsText: string): boolean {
+  if (!argsText) return false;
+  const tokens = tokenizeArgs(argsText);
+  let sawPositional = false;
+  for (const raw of tokens) {
+    if (!raw) continue;
+    if (raw === "--") break;
+    if (raw.startsWith("-")) {
+      const eq = raw.indexOf("=");
+      const flag = eq > 0 ? raw.slice(0, eq) : raw;
+      if (flag.startsWith("--")) {
+        if (CODEX_CLI_LONG_FLAGS.has(flag.toLowerCase())) return true;
+      } else if (CODEX_CLI_SHORT_FLAGS.has(flag)) {
+        return true;
+      }
+      continue;
+    }
+    if (!sawPositional) {
+      sawPositional = true;
+      if (CODEX_CLI_SUBCOMMANDS.has(raw.toLowerCase())) return true;
+    }
+  }
+  return false;
+}
+
 export function looksLikeCodexMain(
   commandLine: string,
   name: string,
@@ -30,11 +167,27 @@ export function looksLikeCodexMain(
   }
   if (/\s--type=/.test(commandLine)) return false;
   if (/\bapp-server\b/i.test(commandLine)) return false;
-  if (/\\resources\\/i.test(exePath) || /\\resources\\/i.test(commandLine)) {
+  const { execToken, argsText } = splitExecutableAndArgs(commandLine, exePath);
+  const resolvedExec = exePath || execToken;
+  if (/\\resources\\/i.test(resolvedExec) || /\/resources\//i.test(resolvedExec)) {
     return false;
   }
-  // Linux/macOS bundle the Codex CLI app-server under resources/ as well.
-  if (/\/resources\//i.test(exePath)) return false;
+  // Standalone Codex CLI binaries (e.g. AppData\Local\OpenAI\Codex\bin\<hash>\codex.exe)
+  // share the codex.exe process name with desktop builds and must not be mistaken for
+  // the Electron desktop host. Inspect only the executable path and explicit CLI args,
+  // never arbitrary path segments in user directories or desktop launch arguments.
+  const baseName = path.win32.basename(resolvedExec || name);
+  if (/^codex(?:\.exe)?$/i.test(baseName)) {
+    if (
+      (exePath && isCodexCliExecutablePath(exePath)) ||
+      (execToken && isCodexCliExecutablePath(execToken))
+    ) {
+      return false;
+    }
+    if (hasCodexCliArgs(argsText)) {
+      return false;
+    }
+  }
   return true;
 }
 

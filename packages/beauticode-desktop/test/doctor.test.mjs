@@ -34,17 +34,22 @@ test("Doctor only accepts one known host and one output format", () => {
 
 test("evidence precedence distinguishes unavailable, failed, cleared and unverified backgrounds", () => {
   for (const [patch, code] of [
-    [{}, "OK"], [{ theme: "absent" }, "UNVERIFIED"], [{ supported: false }, "UNSUPPORTED"], [{ detected: false }, "NOT_INSTALLED"],
+    [{}, "OK"], [{ entry: "visible" }, "OK"], [{ theme: "absent" }, "UNVERIFIED"], [{ supported: false }, "UNSUPPORTED"], [{ detected: false }, "NOT_INSTALLED"],
     [{ configured: false }, "NOT_CONFIGURED"], [{ bundleReady: false }, "RUNTIME_MISSING"],
     [{ runtime: "missing" }, "RUNTIME_MISSING"], [{ runtime: "invalid" }, "CONFIG_INVALID"],
     [{ runtime: "different" }, "RUNTIME_DIFFERENT"], [{ state: "conflict" }, "CONFIG_INVALID"],
     [{ theme: "invalid" }, "CONFIG_INVALID"], [{ theme: "missing" }, "MEDIA_MISSING"],
     [{ theme: "invalid-media" }, "MEDIA_FAILED"], [{ state: "media-not-ready" }, "MEDIA_FAILED"],
     [{ client: "closed" }, "NOT_RUNNING"], [{ guardian: "not-running" }, "GUARDIAN_FAILED"],
-    [{ state: "host-ui-updated" }, "UI_CHANGED"], [{ style: false }, "INJECTION_FAILED"],
+    [{ state: "host-ui-updated" }, "UI_CHANGED"], [{ style: false }, "INJECTION_FAILED"], [{ stage: false }, "INJECTION_FAILED"],
     [{ state: "cdp-missing" }, "STARTING"], [{ client: "ambiguous" }, "UNVERIFIED"],
-    [{ selected: false }, "RESTORE_FAILED"], [{ mediaVisible: false }, "OCCLUDED"],
+    [{ selected: false }, "RESTORE_FAILED"], [{ selected: false, style: false, stage: false }, "RESTORE_FAILED"],
+    [{ mediaVisible: false }, "OCCLUDED"],
     [{ occluded: true }, "OCCLUDED"], [{ selected: false, theme: "cleared", occluded: true }, "CLEARED"],
+    [{ selected: false, style: false, stage: false, state: "no-background", theme: "cleared" }, "CLEARED"],
+    [{ selected: false, style: false, stage: false, state: "no-background", theme: "empty" }, "NO_BACKGROUND"],
+    [{ selected: false, style: true, stage: false, state: "no-background", theme: "absent" }, "NO_BACKGROUND"],
+    [{ selected: false, style: false, stage: false, entry: "not-mounted", theme: "cleared" }, "INJECTION_FAILED"],
     [{ selected: false, theme: "absent" }, "NO_BACKGROUND"],
     [{ cdp: "wrong-host", theme: "cleared", selected: false }, "UNVERIFIED"],
     [{ media: false, unverifiable: true, mediaVisible: false }, "UNVERIFIED"],
@@ -257,4 +262,80 @@ test("media metadata checks reject trailing-slash directories cleanly", t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-dir-check-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   assert.equal(inspectMedia(home + path.sep, process.platform), "invalid-media");
+});
+
+test("Codex health-to-Doctor pipeline classifies actively cleared background as NO_BACKGROUND, not INJECTION_FAILED", async (t) => {
+  const { createHealthRunner } = await import("../src/health.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bc-codex-clear-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { LOCALAPPDATA: root, XDG_DATA_HOME: root };
+  const runtimeRoot = path.join(root, "bundle");
+  const pluginDir = path.join(root, "beautiCode", "codex-plugin");
+  const version = "v-1734861600123-48192-a1b2c3d4";
+  const current = path.join(pluginDir, "versions", version);
+  const write = (file, body) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  };
+  write(path.join(pluginDir, "current.json"), JSON.stringify({
+    schema: "beauticode.runtime/v1",
+    host: "codex-plugin",
+    version,
+    entrypoint: "codex-watchdog.mjs",
+  }));
+  for (const rel of [
+    "codex-watchdog.mjs",
+    "watch-host.mjs",
+    "vendor/adapter-codex/index.js",
+    "vendor/adapter-codex/renderer/background-runtime.js",
+  ]) {
+    write(path.join(current, rel), "same");
+    write(path.join(runtimeRoot, "codex", rel), "same");
+  }
+  const activeDir = path.join(root, "beautiCode", "hosts", "codex", "active");
+  const saveBg = (background) => write(
+    path.join(activeDir, "background.json"),
+    JSON.stringify({ schema: "beauticode.background/v1", background }),
+  );
+  saveBg(null);
+
+  let probePayload = {
+    installation: "ready", guardian: "running", host: "running",
+    cdp: "connected", entry: "visible", primaryPages: 1, action: "none",
+    anchor: true, style: false, stage: false, selected: false,
+    media: false, mediaVisible: false, occluded: false, opaqueSelectors: [], unverifiable: false,
+  };
+  const healthRunner = createHealthRunner({
+    hosts: ["codex"],
+    defaultOptions: (opts) => ({ platform: "win32", home: root, env, runtimeRoot, ...opts }),
+    getHostStatus: () => ({ installed: true }),
+    runCodexHealth: async () => probePayload,
+  });
+  const doctor = createDoctor({
+    hosts: ["codex"],
+    defaultOptions: (opts) => ({ platform: "win32", home: root, env, runtimeRoot, ...opts }),
+    detectHostAvailability: () => ({ available: true }),
+    getHostStatus: () => ({ installed: true, runtimeReady: true, missingRuntime: [] }),
+    runHostHealth: (host, opts) => healthRunner.runHostHealth(host, opts),
+  });
+
+  // 1. Cleared background where clearStage() removed both stage and style -> NO_BACKGROUND (exit 0).
+  const clearedReport = await doctor("codex");
+  assert.equal(clearedReport.hosts[0].evidence.state, "no-background");
+  assert.equal(clearedReport.hosts[0].code, "NO_BACKGROUND");
+  assert.equal(clearedReport.hosts[0].actionRequired, false);
+  assert.equal(doctorExitCode(clearedReport), 0);
+
+  // 2. Saved theme exists on disk while page has selected=false, style=false, stage=false -> RESTORE_FAILED.
+  write(path.join(activeDir, "bg.png"), "png-bytes");
+  saveBg({ type: "image", image: "bg.png" });
+  const restoreFailed = await doctor("codex");
+  assert.equal(restoreFailed.hosts[0].code, "RESTORE_FAILED");
+  assert.equal(restoreFailed.hosts[0].actionRequired, true);
+
+  // 3. Selected background with missing stage or style -> INJECTION_FAILED.
+  probePayload = { ...probePayload, selected: true, style: true, stage: false };
+  const partialStage = await doctor("codex");
+  assert.equal(partialStage.hosts[0].evidence.state, "partial-injection");
+  assert.equal(partialStage.hosts[0].code, "INJECTION_FAILED");
 });
