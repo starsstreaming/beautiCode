@@ -210,9 +210,21 @@ test("B06 & B07: headless browser verifies out-of-order search/doctor/close and 
         },
       };
 
+      const waitUntil = async (pred, timeoutMs = 4000) => {
+        const end = Date.now() + timeoutMs;
+        while (Date.now() < end) {
+          if (pred()) return true;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return Boolean(pred());
+      };
+
       const installed = ${modalScript};
       window.BeauticodeControlCenter.open({ tab: "library" });
-      await new Promise((r) => setTimeout(r, 50));
+      await waitUntil(() => {
+        const list = [...document.querySelectorAll("[data-bcc-lib-grid] .bcc-card img")];
+        return list.length === 2 && Boolean(list[0]?.src) && Boolean(list[1]?.src);
+      });
 
       // B07 check: two same-name same-size themes must NOT collide and must have 2 distinct blob URLs!
       const imgs = [...document.querySelectorAll("[data-bcc-lib-grid] .bcc-card img")];
@@ -222,36 +234,40 @@ test("B06 & B07: headless browser verifies out-of-order search/doctor/close and 
 
       // B06 check: out-of-order online search (slow1 arrives AFTER fast2; slow1 error & success must NOT clobber fast2!)
       document.querySelector('[data-bcc-tab="online"]').click();
-      await new Promise((r) => setTimeout(r, 10));
+      await waitUntil(() => Boolean(document.querySelector("[data-bcc-online-q]")));
       const oInput = document.querySelector("[data-bcc-online-q]");
       oInput.value = "slow1";
       oInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await new Promise((r) => setTimeout(r, 10));
+      await waitUntil(() => deferredOnline.some((x) => x.q === "slow1"));
       oInput.value = "fast2";
       oInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await new Promise((r) => setTimeout(r, 10));
+      await waitUntil(() => deferredOnline.some((x) => x.q === "fast2"));
 
       const fastReq = deferredOnline.find((x) => x.q === "fast2");
       const slowReq = deferredOnline.find((x) => x.q === "slow1");
       fastReq.resolve(new Response(JSON.stringify({ ok: true, skins: [{ id: "skin-22222222", name: "FastWinner", type: "image" }] }), { status: 200 }));
-      await new Promise((r) => setTimeout(r, 20));
+      await waitUntil(() => (document.querySelector("[data-bcc-online-wrap]")?.textContent || "").includes("FastWinner"));
       // Now resolve slow1 AFTER fast2!
       slowReq.resolve(new Response(JSON.stringify({ ok: true, skins: [{ id: "skin-11111111", name: "StaleLoser", type: "image" }] }), { status: 200 }));
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 40));
       const onlineTextAfterStaleOk = document.querySelector("[data-bcc-online-wrap]").textContent;
 
       // Also test late error from an older search after close + reopen!
+      const prevLen = deferredOnline.length;
       oInput.value = "willFailAfterClose";
       oInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await new Promise((r) => setTimeout(r, 10));
+      await waitUntil(() => deferredOnline.length > prevLen);
       const failAfterClose = deferredOnline[deferredOnline.length - 1];
       window.BeauticodeControlCenter.close();
       failAfterClose.reject(new Error("STALE_NETWORK_BOOM"));
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 40));
 
       // Reopen window -> previews still work cleanly!
       window.BeauticodeControlCenter.open({ tab: "library" });
-      await new Promise((r) => setTimeout(r, 50));
+      await waitUntil(() => {
+        const list = [...document.querySelectorAll("[data-bcc-lib-grid] .bcc-card img")];
+        return list.length === 2 && Boolean(list[0]?.src) && Boolean(list[1]?.src);
+      });
       const imgsAfterReopen = [...document.querySelectorAll("[data-bcc-lib-grid] .bcc-card img")].map((el) => el.src);
       const reopenIntact = imgsAfterReopen.length === 2 && imgsAfterReopen[0] === srcA && imgsAfterReopen[1] === srcB;
 
