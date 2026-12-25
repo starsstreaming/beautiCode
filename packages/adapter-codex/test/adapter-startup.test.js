@@ -398,6 +398,83 @@ test("Codex process scan filters standalone CLI while preserving desktop builds"
   ].filter((row) => looksLikeCodexMain(row.cmd, row.name, row.exe));
   assert.equal(mixed.length, 1);
   assert.equal(mixed[0].exe, "C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe");
+
+  // #177 v5n: "app-server" inside username, directory, --user-data-dir, or flag value
+  // must keep legitimate desktop main processes; real app-server subcommands, resources
+  // helpers, and --type children must still be excluded.
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Users\\app-server\\AppData\\Local\\Programs\\Codex\\Codex.exe"',
+      "Codex.exe",
+      "C:\\Users\\app-server\\AppData\\Local\\Programs\\Codex\\Codex.exe",
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\Codex.exe" --user-data-dir="C:\\proj\\app-server\\profile"',
+      "Codex.exe",
+      "C:\\Apps\\Codex.exe",
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Program Files\\My Codex\\Codex.exe" --user-data-dir "C:\\proj\\app-server\\profile" --profile-directory app-server',
+      "Codex.exe",
+      "C:\\Program Files\\My Codex\\Codex.exe",
+    ),
+    true,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\app-server\\Codex.exe" "C:\\work\\app-server"',
+      "Codex.exe",
+      "C:\\Apps\\app-server\\Codex.exe",
+    ),
+    true,
+  );
+  // Real app-server subcommand, resources helper, and --type child remain excluded.
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\Codex.exe" app-server',
+      "Codex.exe",
+      "C:\\Apps\\Codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\ChatGPT.exe" app-server --analytics-default-enabled',
+      "ChatGPT.exe",
+      "C:\\Apps\\ChatGPT.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\Codex\\resources\\helper\\Codex.exe"',
+      "Codex.exe",
+      "C:\\Apps\\Codex\\resources\\helper\\Codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\Codex.exe" --type=renderer',
+      "Codex.exe",
+      "C:\\Apps\\Codex.exe",
+    ),
+    false,
+  );
+  assert.equal(
+    looksLikeCodexMain(
+      '"C:\\Apps\\Codex.exe" --type utility',
+      "Codex.exe",
+      "C:\\Apps\\Codex.exe",
+    ),
+    false,
+  );
 });
 
 test("fresh Codex without CDP is repaired immediately only inside the 10s window", () => {

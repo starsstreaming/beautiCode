@@ -60,14 +60,31 @@ const CODEX_CLI_LONG_FLAGS = new Set([
   "--cd",
 ]);
 
+const DESKTOP_VALUE_FLAGS = new Set([
+  "--user-data-dir",
+  "--profile-directory",
+  "--data-dir",
+  "--remote-debugging-port",
+  "--remote-debugging-address",
+  "--lang",
+  "--proxy-server",
+  "--log-file",
+  "--crash-dumps-dir",
+  "--disk-cache-dir",
+  "--title",
+  "--window-size",
+  "--window-position",
+]);
+
 function splitExecutableAndArgs(
   commandLine: string,
   exePath = "",
 ): { execToken: string; argsText: string } {
   const trimmed = commandLine.trim();
   if (!trimmed) return { execToken: "", argsText: "" };
-  if (trimmed.startsWith('"')) {
-    const close = trimmed.indexOf('"', 1);
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const quote = trimmed[0]!;
+    const close = trimmed.indexOf(quote, 1);
     if (close > 0) {
       return {
         execToken: trimmed.slice(1, close),
@@ -108,15 +125,25 @@ function tokenizeArgs(argsText: string): string[] {
     while (i < argsText.length && /\s/.test(argsText[i]!)) i++;
     if (i >= argsText.length) break;
     let token = "";
-    let quoted = false;
+    let quote: '"' | "'" | null = null;
     while (i < argsText.length) {
       const ch = argsText[i]!;
-      if (ch === '"') {
-        quoted = !quoted;
+      if (quote) {
+        if (ch === quote) {
+          quote = null;
+          i++;
+          continue;
+        }
+        token += ch;
         i++;
         continue;
       }
-      if (!quoted && /\s/.test(ch)) break;
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i++;
+        continue;
+      }
+      if (/\s/.test(ch)) break;
       token += ch;
       i++;
     }
@@ -131,29 +158,47 @@ function isCodexCliExecutablePath(candidate: string): boolean {
   return CODEX_CLI_EXEC_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-function hasCodexCliArgs(argsText: string): boolean {
-  if (!argsText) return false;
+function inspectCodexArgs(argsText: string): {
+  isChildType: boolean;
+  firstPositional: string | null;
+  hasCliFlag: boolean;
+} {
+  if (!argsText) {
+    return { isChildType: false, firstPositional: null, hasCliFlag: false };
+  }
   const tokens = tokenizeArgs(argsText);
-  let sawPositional = false;
-  for (const raw of tokens) {
+  let isChildType = false;
+  let firstPositional: string | null = null;
+  let hasCliFlag = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const raw = tokens[i]!;
     if (!raw) continue;
     if (raw === "--") break;
     if (raw.startsWith("-")) {
       const eq = raw.indexOf("=");
       const flag = eq > 0 ? raw.slice(0, eq) : raw;
+      const lowerFlag = flag.toLowerCase();
+      if (lowerFlag === "--type") {
+        isChildType = true;
+        if (eq < 0 && i + 1 < tokens.length) i += 1;
+        continue;
+      }
       if (flag.startsWith("--")) {
-        if (CODEX_CLI_LONG_FLAGS.has(flag.toLowerCase())) return true;
+        if (CODEX_CLI_LONG_FLAGS.has(lowerFlag)) {
+          hasCliFlag = true;
+        } else if (eq < 0 && DESKTOP_VALUE_FLAGS.has(lowerFlag) && i + 1 < tokens.length) {
+          i += 1;
+        }
       } else if (CODEX_CLI_SHORT_FLAGS.has(flag)) {
-        return true;
+        hasCliFlag = true;
       }
       continue;
     }
-    if (!sawPositional) {
-      sawPositional = true;
-      if (CODEX_CLI_SUBCOMMANDS.has(raw.toLowerCase())) return true;
+    if (firstPositional === null) {
+      firstPositional = raw.toLowerCase();
     }
   }
-  return false;
+  return { isChildType, firstPositional, hasCliFlag };
 }
 
 export function looksLikeCodexMain(
@@ -165,9 +210,10 @@ export function looksLikeCodexMain(
   if (!/\b(ChatGPT|Codex)\.exe\b/i.test(hay) && !/\b(ChatGPT|Codex)\b/i.test(hay)) {
     return false;
   }
-  if (/\s--type=/.test(commandLine)) return false;
-  if (/\bapp-server\b/i.test(commandLine)) return false;
   const { execToken, argsText } = splitExecutableAndArgs(commandLine, exePath);
+  const argsInfo = inspectCodexArgs(argsText);
+  if (argsInfo.isChildType) return false;
+  if (argsInfo.firstPositional === "app-server") return false;
   const resolvedExec = exePath || execToken;
   if (/\\resources\\/i.test(resolvedExec) || /\/resources\//i.test(resolvedExec)) {
     return false;
@@ -184,7 +230,10 @@ export function looksLikeCodexMain(
     ) {
       return false;
     }
-    if (hasCodexCliArgs(argsText)) {
+    if (
+      argsInfo.hasCliFlag ||
+      (argsInfo.firstPositional !== null && CODEX_CLI_SUBCOMMANDS.has(argsInfo.firstPositional))
+    ) {
       return false;
     }
   }
