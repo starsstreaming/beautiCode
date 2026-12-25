@@ -382,7 +382,9 @@ export function classifyCodexLock(raw, opts = {}) {
   }
   if (!alive) return { status: "stale", owner };
   const commandLine = opts.commandLine ?? owner.commandLine;
-  if (!commandLine) return { status: "uncertain", owner };
+  if (!commandLine || hasUnreadableProcessText(commandLine) || hasUnreadableProcessText(opts.executablePath)) {
+    return { status: "uncertain", owner };
+  }
   const createdAtMs = Number(opts.createdAtMs);
   const startedAtMs = Date.parse(owner.startedAt);
   if (
@@ -419,27 +421,49 @@ function linuxCommandLine(pid) {
   }
 }
 
-function inspectWindowsProcessByPid(pid) {
-  const script = [
+function hasUnreadableProcessText(value) {
+  return typeof value === "string" && value.includes("\uFFFD");
+}
+
+export function buildWindowsInspectProcessScript(pid) {
+  return [
     "$ErrorActionPreference='Stop'",
+    "$OutputEncoding=[Text.UTF8Encoding]::new($false)",
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$p=Get-CimInstance Win32_Process -Filter ('ProcessId = ' + ${Math.trunc(pid)})`,
     "if(-not $p){'null'; exit 0}",
     "$created=0; try{$created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}catch{}",
     "@{ProcessId=[int]$p.ProcessId;Name=[string]$p.Name;ExecutablePath=[string]$p.ExecutablePath;CommandLine=[string]$p.CommandLine;CreatedAtMs=$created} | ConvertTo-Json -Compress",
   ].join("; ");
+}
+
+function inspectWindowsProcessByPid(pid) {
+  const targetPid = Math.trunc(pid);
+  const script = buildWindowsInspectProcessScript(targetPid);
   const raw = execFileSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
     { encoding: "utf8", windowsHide: true, timeout: 2_500, maxBuffer: 512 * 1024 },
   ).trim();
   if (!raw || raw === "null") return { found: false };
+  if (hasUnreadableProcessText(raw)) {
+    throw new Error("unreadable-process-output");
+  }
   const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Number(parsed.ProcessId) !== targetPid) {
+    throw new Error("invalid-process-output");
+  }
+  const executablePath = String(parsed.ExecutablePath || "");
+  const commandLine = String(parsed.CommandLine || "");
+  if (hasUnreadableProcessText(executablePath) || hasUnreadableProcessText(commandLine)) {
+    throw new Error("unreadable-process-output");
+  }
   return {
     found: true,
     pid: Number(parsed.ProcessId),
     name: String(parsed.Name || ""),
-    executablePath: String(parsed.ExecutablePath || ""),
-    commandLine: String(parsed.CommandLine || ""),
+    executablePath,
+    commandLine,
     createdAtMs: Number(parsed.CreatedAtMs) > 0 ? Number(parsed.CreatedAtMs) : null,
   };
 }
@@ -554,6 +578,9 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
 
   if (!commandLine) {
     return { status: "uncertain", reason: "command-unavailable", owner, raw };
+  }
+  if (hasUnreadableProcessText(commandLine) || hasUnreadableProcessText(executablePath)) {
+    return { status: "uncertain", reason: "command-unreadable", owner, raw };
   }
 
   const startedAtMs = Date.parse(owner.startedAt);
@@ -693,22 +720,46 @@ function linuxNodeProcessRows() {
   return rows;
 }
 
-function windowsGuardianProcessRows() {
-  const script = [
+export function buildWindowsGuardianProcessRowsScript() {
+  return [
     "$ErrorActionPreference='Stop'",
+    "$OutputEncoding=[Text.UTF8Encoding]::new($false)",
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     "$p=Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node(-v[0-9.]+(-[0-9a-f]+)?)?|powershell|pwsh)(\\.exe)?$' }",
     "@($p | ForEach-Object { $c=0; try{$c=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}catch{}; @{ProcessId=[int]$_.ProcessId;Name=[string]$_.Name;ExecutablePath=[string]$_.ExecutablePath;CommandLine=[string]$_.CommandLine;CreatedAtMs=$c} }) | ConvertTo-Json -Compress",
   ].join("; ");
-  const raw = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 5_000,
-    maxBuffer: 2 * 1024 * 1024,
-  }).trim();
+}
+
+function windowsGuardianProcessRows() {
+  const script = buildWindowsGuardianProcessRowsScript();
+  const raw = execFileSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5_000,
+      maxBuffer: 2 * 1024 * 1024,
+    },
+  ).trim();
   if (!raw) return [];
+  if (hasUnreadableProcessText(raw)) {
+    throw new Error("unreadable-process-enumeration");
+  }
+  if (!raw.startsWith("[") && !raw.startsWith("{")) {
+    throw new Error("invalid-process-enumeration");
+  }
   const parsed = JSON.parse(raw);
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  for (const row of rows) {
+    if (
+      hasUnreadableProcessText(row?.CommandLine) ||
+      hasUnreadableProcessText(row?.ExecutablePath)
+    ) {
+      throw new Error("unreadable-process-enumeration");
+    }
+  }
+  return rows;
 }
 
 function defaultListProcessRows(platform = process.platform) {
@@ -773,6 +824,8 @@ export function buildWindowsVerifiedTerminateScript(row) {
   const cmdBase64 = Buffer.from(String(row?.commandLine ?? ""), "utf8").toString("base64");
   return [
     "$ErrorActionPreference='Stop'",
+    "$OutputEncoding=[Text.UTF8Encoding]::new($false)",
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$p=Get-CimInstance Win32_Process -Filter ('ProcessId = ' + ${pid})`,
     "if(-not $p){'not-found'; exit 0}",
     "$c=0; try{$c=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}catch{}",
@@ -855,6 +908,13 @@ async function verifyRowIdentityBeforeKill(row, roots, { platform, inspectProces
     commandLine: String(live?.commandLine ?? live?.CommandLine ?? ""),
     createdAtMs: liveCreatedAtMs,
   };
+  if (
+    !liveRow.commandLine ||
+    hasUnreadableProcessText(liveRow.commandLine) ||
+    hasUnreadableProcessText(liveRow.executablePath)
+  ) {
+    return { status: "uncertain", reason: "process-identity-unverified" };
+  }
   if (
     !createdAtMatches(row.createdAtMs, liveCreatedAtMs) ||
     !isCodexManagedProcess(liveRow, roots, { platform })

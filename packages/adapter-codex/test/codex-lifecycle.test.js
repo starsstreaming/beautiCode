@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  buildWindowsGuardianProcessRowsScript,
+  buildWindowsInspectProcessScript,
   buildWindowsVerifiedTerminateScript,
   classifyCodexLock,
   handoffCodexGuardian,
@@ -686,4 +689,160 @@ test("A01 rework: pre-stop lock guard and second upgrade before new guardian acq
   });
   assert.equal(third.started, true);
   assert.equal(starts, 2);
+});
+
+test("A01 v5n: Windows UTF-8 CIM scripts decode ASCII/Chinese/versioned self-check paths and fail closed on unreadable CP936 output", async (t) => {
+  // 1. All Windows CIM PowerShell scripts explicitly enforce UTF-8 output encoding.
+  for (const script of [
+    buildWindowsInspectProcessScript(1234),
+    buildWindowsGuardianProcessRowsScript(),
+    buildWindowsVerifiedTerminateScript({
+      pid: 1234,
+      createdAtMs: 1735000000123,
+      commandLine: 'node "C:\\中文 目录\\codex-watchdog.mjs"',
+    }),
+  ]) {
+    assert.match(script, /\[Console\]::OutputEncoding=\[Text\.UTF8Encoding\]::new\(\$false\)/);
+    assert.match(script, /\$OutputEncoding=\[Text\.UTF8Encoding\]::new\(\$false\)/);
+  }
+
+  // 2. Unreadable / CP936-corrupted (U+FFFD) process output MUST fail closed as uncertain:
+  //    never reclaim live lock, never terminate, never launch second guardian!
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-a01-utf8-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const home = path.join(root, "中文 目录");
+  const guardianLock = path.join(home, "hosts", "codex", "guardian.lock");
+  const namespaceLock = path.join(home, "hosts", "codex", "injector.lock");
+  const upgradeLock = path.join(home, "hosts", "codex", "upgrade.lock");
+  await fs.mkdir(path.dirname(guardianLock), { recursive: true });
+  await fs.writeFile(
+    guardianLock,
+    JSON.stringify({ pid: 4321, startedAt: new Date().toISOString() }),
+    "utf8",
+  );
+
+  const garbledCmd = `node "${root}\\\uFFFD\uFFFD \uFFFD\uFFFD\\codex-watchdog.mjs"`;
+  const inspectedGarbled = await inspectCodexGuardianLock(guardianLock, [home], {
+    platform: "win32",
+    pidAlive: () => true,
+    inspectProcess: () => ({
+      found: true,
+      pid: 4321,
+      name: "node.exe",
+      commandLine: garbledCmd,
+      createdAtMs: Date.now() - 1_000,
+    }),
+  });
+  assert.equal(inspectedGarbled.status, "uncertain");
+  assert.equal(inspectedGarbled.reason, "command-unreadable");
+
+  const reclaimed = await recoverStaleCodexGuardianLock(guardianLock, [home], {
+    platform: "win32",
+    pidAlive: () => true,
+    inspectProcess: () => ({
+      found: true,
+      pid: 4321,
+      name: "node.exe",
+      commandLine: garbledCmd,
+      createdAtMs: Date.now() - 1_000,
+    }),
+  });
+  assert.equal(reclaimed, false);
+  assert.equal(fsSync.existsSync(guardianLock), true, "garbled probe must NOT delete live guardian.lock");
+
+  let garbledKills = 0;
+  let garbledStarts = 0;
+  const handoffBlocked = await handoffCodexGuardian({
+    helperHome: home,
+    namespaceLock,
+    guardianLock,
+    upgradeLock,
+    platform: "win32",
+    pidAlive: () => true,
+    inspectProcess: () => ({
+      found: true,
+      pid: 4321,
+      name: "node.exe",
+      commandLine: garbledCmd,
+      createdAtMs: Date.now() - 1_000,
+    }),
+    listProcesses: () => [],
+    killProcess: () => { garbledKills += 1; },
+    startGuardian: () => { garbledStarts += 1; },
+  });
+  assert.equal(handoffBlocked.started, false);
+  assert.equal(handoffBlocked.reason, "command-unreadable");
+  assert.equal(garbledKills, 0);
+  assert.equal(garbledStarts, 0);
+
+  // Also verify stopInstalledCodexGuardiansVerified fails closed when pre-kill inspect returns garbled U+FFFD output.
+  const verifyKills = [];
+  const verifyRes = await stopInstalledCodexGuardiansVerified(home, home, {
+    platform: "win32",
+    timeoutMs: 500,
+    listProcesses: () => [{
+      ProcessId: 4322,
+      Name: "node.exe",
+      CommandLine: `node "${home}\\codex-watchdog.mjs"`,
+      CreatedAtMs: Date.now() - 2_000,
+    }],
+    inspectProcess: () => ({
+      found: true,
+      pid: 4322,
+      name: "node.exe",
+      commandLine: garbledCmd,
+      createdAtMs: Date.now() - 2_000,
+    }),
+    killProcess: (pid) => { verifyKills.push(pid); },
+  });
+  assert.equal(verifyRes.status, "uncertain");
+  assert.deepEqual(verifyKills, []);
+
+  // 3. Real short-lived Node self-check process on Windows (queries ONLY its own PID and its own temp guardian.lock):
+  //    covers ASCII with space, Chinese with space, and Chinese parent with versioned runtime directory.
+  if (process.platform === "win32") {
+    const { execFileSync } = await import("node:child_process");
+    const lifecycleUrl = new URL("../../../integrations/codex-desktop/lifecycle.mjs", import.meta.url).href;
+    const cases = [
+      { label: "ASCII folder", homeRel: "ASCII folder", scriptRel: "codex-watchdog.mjs" },
+      { label: "中文 目录", homeRel: "中文 目录", scriptRel: "codex-watchdog.mjs" },
+      {
+        label: "中文 版本目录",
+        homeRel: "中文 版本目录",
+        scriptRel: path.join("versions", "v-20261225-100-abcdef01", "codex-watchdog.mjs"),
+      },
+    ];
+    for (const item of cases) {
+      const caseHome = path.join(root, item.homeRel);
+      const scriptPath = path.join(caseHome, item.scriptRel);
+      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
+      const selfCheckCode = [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'import { execFileSync } from "node:child_process";',
+        `import { processCommandLine, isCodexManagedProcess, inspectCodexGuardianLock } from ${JSON.stringify(lifecycleUrl)};`,
+        'const home = process.argv[2];',
+        'const actual = processCommandLine(process.pid);',
+        'const lockDir = path.join(home, "hosts", "codex");',
+        'fs.mkdirSync(lockDir, { recursive: true });',
+        'const lockPath = path.join(lockDir, "guardian.lock");',
+        'fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), "utf8");',
+        'const lockRes = await inspectCodexGuardianLock(lockPath, [home]);',
+        'const utf8Ctrl = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);(Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}").CommandLine`], { encoding: "utf8", windowsHide: true }).trim();',
+        'console.log(JSON.stringify({ actual, roundtrip: actual.includes(process.argv[1]), managed: isCodexManagedProcess({ commandLine: actual, name: "node.exe" }, [home], { platform: "win32" }), lock: lockRes.status, reason: lockRes.reason, utf8Control: isCodexManagedProcess({ commandLine: utf8Ctrl, name: "node.exe" }, [home], { platform: "win32" }) }));',
+      ].join("\n");
+      await fs.writeFile(scriptPath, selfCheckCode, "utf8");
+      const stdout = execFileSync(process.execPath, [scriptPath, caseHome], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 15_000,
+      }).trim();
+      const result = JSON.parse(stdout);
+      assert.equal(result.roundtrip, true, `${item.label}: commandLine roundtrip failed (${result.actual})`);
+      assert.equal(result.managed, true, `${item.label}: must be recognized as managed`);
+      assert.equal(result.lock, "owned", `${item.label}: live self lock must be owned`);
+      assert.equal(result.reason, "guardian-alive", `${item.label}: reason mismatch`);
+      assert.equal(result.utf8Control, true, `${item.label}: explicit UTF-8 control must be managed`);
+    }
+  }
 });
