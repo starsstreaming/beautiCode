@@ -42,6 +42,7 @@ function windowsExecutableCandidates(host, env, home) {
   ];
   if (host === "doubao") return [
     // Pre-install detection runs before the desktop adapter is loaded.
+    path.join(local, "Doubao", "Application", "app", "Doubao.exe"),
     path.join(local, "Doubao", "Application", "Doubao.exe"),
     path.join(local, "Doubao", "Doubao.exe"),
     path.join(local, "Programs", "Doubao", "Doubao.exe"),

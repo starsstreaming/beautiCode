@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
-import { codexPluginHome, xdgDir } from "./host-executables.mjs";
+import { codexPluginHome, linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
 import { inspectMedia } from "./doctor-media.mjs";
+import { resolveRegisteredExecutable } from "./windows-host-install.mjs";
 
 function readObject(file) {
   try {
@@ -77,6 +78,180 @@ function compareRuntime(root, bundled, files) {
     }
   }
   return differs ? "different" : "matched";
+}
+
+function readHeadText(file, maxBytes = 65536) {
+  let fd;
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    const len = Math.min(stat.size, maxBytes);
+    const buf = Buffer.allocUnsafe(len);
+    fd = fs.openSync(file, "r");
+    const read = fs.readSync(fd, buf, 0, len, 0);
+    return buf.subarray(0, read).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function parseCursorSemver(raw) {
+  if (typeof raw !== "string") return null;
+  const version = raw.trim();
+  if (!version || version.length > 123) return null;
+
+  const match = /^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(?:-([0-9A-Za-z.-]{1,40}))?(?:\+([0-9A-Za-z.-]{1,64}))?$/.exec(version);
+  if (!match) return null;
+
+  const prerelease = match[4] ?? null;
+  if (prerelease?.split(".").some((id) => !id || /^0[0-9]+$/.test(id))) return null;
+
+  const build = match[5] ?? null;
+  if (build?.split(".").some((id) => !id)) return null;
+
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease,
+    build,
+    version,
+  };
+}
+
+function inspectCursorBundle(exe, existsFn) {
+  if (!exe || !existsFn(exe)) return null;
+  const dir = path.dirname(exe);
+  const mainJs = path.join(dir, "resources", "app", "out", "main.js");
+  const head = readHeadText(mainJs, 65536);
+  if (!head) return null;
+  const pkg = readObject(path.join(dir, "resources", "app", "package.json"));
+  const product = readObject(path.join(dir, "resources", "app", "product.json"));
+  // Missing metadata may fall back to product.json. An invalid primary
+  // version (including null or a number) is not evidence of a release.
+  const hasPrimary = pkg === "invalid" || Object.hasOwn(pkg, "version");
+  const productParsed = parseCursorSemver(product.version);
+  const parsed = hasPrimary ? parseCursorSemver(pkg.version) : productParsed;
+  const hasConflictingMetadata = product === "invalid" || (Object.hasOwn(product, "version") && (
+    !productParsed || productParsed.prerelease ||
+    productParsed.major !== parsed?.major || productParsed.minor !== parsed?.minor ||
+    productParsed.patch !== parsed?.patch
+  ));
+  const hasBlockEvidence =
+    head.includes("Release builds don't allow debugger switches") &&
+    head.includes("remote-debugging-port");
+  // Any semver prerelease tag (including -dev, -rc.1, -preview.2, -beta, -nightly,
+  // with or without +build metadata) lacks definitive final-release evidence;
+  // build metadata alone (+build.5) does NOT make a final release a prerelease.
+  const isPrerelease = Boolean(parsed?.prerelease);
+  const isNonStableProduct = Boolean(
+    product &&
+    typeof product === "object" &&
+    (product.isDev === true ||
+      product.release === false ||
+      (typeof product.quality === "string" &&
+        !/^(?:stable|release|prod|production)$/i.test(product.quality.trim()))),
+  );
+  // Only confirm CLIENT_CDP_DISABLED when the effective install is a known
+  // Cursor 3.x+ final official release build carrying the debugger-switch gate.
+  const blocked = Boolean(
+    hasBlockEvidence &&
+    !hasConflictingMetadata &&
+    parsed &&
+    parsed.major >= 3 &&
+    !isPrerelease &&
+    !isNonStableProduct,
+  );
+  return {
+    exe,
+    blocked,
+    clientVersion: parsed ? parsed.version : null,
+  };
+}
+
+/**
+ * Cursor 3.x official release builds check Electron's inspect fuse and refuse
+ * to launch with --remote-debugging-port ("Release builds don't allow debugger
+ * switches"). Detect this read-only from the effective installed app bundle
+ * without spawning Cursor. Older (<3.x), dev/prerelease, unknown-version, or
+ * multi-install setups with a usable build stay inconclusive so the regular
+ * read-only health probe decides.
+ */
+export function inspectCursorCdpRestriction(options) {
+  const { env = {}, home = "", platform = process.platform } = options || {};
+  const existsFn = options?.exists || fs.existsSync;
+  const realpathFn = options?.realpath || fs.realpathSync.native;
+  const linux = platform === "linux";
+  const local = env.LOCALAPPDATA || (linux ? xdgDir(env, "XDG_DATA_HOME", home, [".local", "share"]) : path.join(home, "AppData", "Local"));
+  const base = path.join(local, "beautiCode");
+  const canonicalKey = (file) => {
+    try {
+      return path.resolve(realpathFn(file)).toLowerCase();
+    } catch {
+      return path.resolve(file).toLowerCase();
+    }
+  };
+
+  // A verified executable.json identifies the effective installation directly.
+  const record = readObject(path.join(base, "hosts", "cursor", "executable.json"));
+  if (
+    record &&
+    typeof record === "object" &&
+    record.schema === "beauticode.host-executable/v1" &&
+    record.host === "cursor" &&
+    typeof record.path === "string"
+  ) {
+    const pinned = inspectCursorBundle(record.path, existsFn);
+    if (pinned) {
+      return {
+        cdpBlockedByClient: pinned.blocked,
+        ...(pinned.clientVersion ? { clientVersion: pinned.clientVersion } : {}),
+      };
+    }
+  }
+
+  const candidates = [];
+  if (!linux && typeof options?.queryRegistered === "function") {
+    const registered = resolveRegisteredExecutable("cursor", {
+      query: options.queryRegistered,
+      exists: existsFn,
+      realpath: realpathFn,
+    });
+    if (registered) candidates.push(registered);
+  }
+  candidates.push(...(linux ? linuxExecutableCandidates("cursor", env, home) : windowsExecutableCandidates("cursor", env, home)));
+
+  const seen = new Set();
+  const validInstalls = [];
+  for (const exe of candidates) {
+    if (!exe) continue;
+    const key = canonicalKey(exe);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const inspected = inspectCursorBundle(exe, existsFn);
+    if (inspected) validInstalls.push(inspected);
+  }
+
+  if (validInstalls.length === 0) return {};
+  if (validInstalls.length === 1) {
+    const [only] = validInstalls;
+    return {
+      cdpBlockedByClient: only.blocked,
+      ...(only.clientVersion ? { clientVersion: only.clientVersion } : {}),
+    };
+  }
+  // Multiple distinct Cursor installs exist without a pinned executable.json:
+  // only assert CLIENT_CDP_DISABLED if every discovered install is confirmed blocked.
+  const allBlocked = validInstalls.every((item) => item.blocked);
+  const firstVersion = validInstalls.find((item) => item.clientVersion)?.clientVersion ?? null;
+  return {
+    cdpBlockedByClient: allBlocked,
+    ...(allBlocked && firstVersion ? { clientVersion: firstVersion } : {}),
+  };
 }
 
 /** Only return fixed states and validated version identifiers, never saved content. */

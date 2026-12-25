@@ -48,9 +48,9 @@ export function resolveRegisteredExecutable(host, options = {}) {
   for (const row of query()) {
     if (!row || !config.names.has(String(row.DisplayName || "").trim())) continue;
     const candidates = [];
-    if (host === "doubaowork") {
-      // Doubao Work registers an .ico beside its launcher, while its main
-      // process runs from app/. Prefer that process when both files exist.
+    if (host === "doubaowork" || host === "doubao") {
+      // Doubao / Doubao Work register an .ico beside their launcher, while the
+      // main process can run from app/. Prefer that process when both exist.
       const icon = displayIconExecutable(row.DisplayIcon);
       const roots = [String(row.InstallLocation || "")];
       if (["icon.ico", config.executable.toLowerCase()].includes(path.win32.basename(icon).toLowerCase())) {
