@@ -123,12 +123,34 @@ function parseCursorSemver(raw) {
   };
 }
 
-function inspectCursorBundle(exe, existsFn) {
+function inspectCursorBundle(exe, existsFn, realpathFn) {
   if (!exe || !existsFn(exe)) return null;
-  const dir = path.dirname(exe);
-  const mainJs = path.join(dir, "resources", "app", "out", "main.js");
-  const head = readHeadText(mainJs, 65536);
-  if (!head) return null;
+  const dirs = [];
+  if (typeof realpathFn === "function") {
+    try {
+      const real = realpathFn(exe);
+      if (real) {
+        const realDir = path.dirname(real);
+        if (!dirs.includes(realDir)) dirs.push(realDir);
+        const parentDir = path.dirname(realDir);
+        if (parentDir !== realDir && !dirs.includes(parentDir)) dirs.push(parentDir);
+      }
+    } catch { /* ignore unreadable realpath */ }
+  }
+  const rawDir = path.dirname(exe);
+  if (!dirs.includes(rawDir)) dirs.push(rawDir);
+  let dir = null;
+  let head = null;
+  for (const candidateDir of dirs) {
+    const mainJs = path.join(candidateDir, "resources", "app", "out", "main.js");
+    const candidateHead = readHeadText(mainJs, 65536);
+    if (candidateHead) {
+      dir = candidateDir;
+      head = candidateHead;
+      break;
+    }
+  }
+  if (!dir || !head) return null;
   const pkg = readObject(path.join(dir, "resources", "app", "package.json"));
   const product = readObject(path.join(dir, "resources", "app", "product.json"));
   // Missing metadata may fall back to product.json. An invalid primary
@@ -205,7 +227,7 @@ export function inspectCursorCdpRestriction(options) {
     record.host === "cursor" &&
     typeof record.path === "string"
   ) {
-    const pinned = inspectCursorBundle(record.path, existsFn);
+    const pinned = inspectCursorBundle(record.path, existsFn, realpathFn);
     if (pinned) {
       return {
         cdpBlockedByClient: pinned.blocked,
@@ -232,7 +254,7 @@ export function inspectCursorCdpRestriction(options) {
     const key = canonicalKey(exe);
     if (seen.has(key)) continue;
     seen.add(key);
-    const inspected = inspectCursorBundle(exe, existsFn);
+    const inspected = inspectCursorBundle(exe, existsFn, realpathFn);
     if (inspected) validInstalls.push(inspected);
   }
 

@@ -438,4 +438,22 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
     assert.equal(result.cdpBlockedByClient, blocked, JSON.stringify([version, productVersion]));
     if (version === "3.2.1-01" || version === 321 || version === null) assert.equal(result.clientVersion, undefined);
   }
+
+  // 8. Symlinked Linux binary (e.g. /usr/bin/cursor -> <bundle>/bin/cursor) resolves bundle via realpath.
+  const bundleRoot = path.join(root, "linux-cursor-bundle");
+  const realBin = path.join(bundleRoot, "bin", "cursor");
+  fs.mkdirSync(path.join(bundleRoot, "bin"), { recursive: true });
+  fs.mkdirSync(path.join(bundleRoot, "resources", "app", "out"), { recursive: true });
+  fs.writeFileSync(realBin, "stub");
+  fs.writeFileSync(path.join(bundleRoot, "resources", "app", "out", "main.js"), blockMain);
+  fs.writeFileSync(path.join(bundleRoot, "resources", "app", "package.json"), JSON.stringify({ name: "Cursor", version: "3.2.1" }));
+  const fakeSymlink = path.join(root, "fake-usr-bin", "cursor");
+  const linuxRes = inspectCursorCdpRestriction({
+    env: { BEAUTICODE_CURSOR_EXECUTABLE: fakeSymlink, XDG_DATA_HOME: path.join(root, "xdg-symlink") },
+    home: root,
+    platform: "linux",
+    exists: (p) => p === fakeSymlink || p === realBin,
+    realpath: (p) => (p === fakeSymlink ? realBin : p),
+  });
+  assert.deepEqual(linuxRes, { cdpBlockedByClient: true, clientVersion: "3.2.1" });
 });
