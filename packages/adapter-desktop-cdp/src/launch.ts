@@ -8,6 +8,7 @@ import { parseRemoteDebuggingFlags, probeDesktopCdp } from "./cdp.js";
 import type { DesktopCdpHostSpec, DesktopProcess } from "./types.js";
 
 const execFileAsync = promisify(execFile);
+const WINDOWS_CIM_UTF8 = "$OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=$OutputEncoding;";
 
 function normalizedWinPath(value: string): string {
   try {
@@ -108,12 +109,14 @@ export function selectDesktopMainProcesses(
 
 export async function listDesktopProcesses(
   spec: DesktopCdpHostSpec,
+  strict = false,
 ): Promise<DesktopProcess[]> {
   if (process.platform === "linux") return listLinuxDesktopProcesses(spec);
   if (process.platform !== "win32") return [];
   const escapedName = spec.processName.replace(/'/g, "''");
   const script = [
-    "$ErrorActionPreference='SilentlyContinue';",
+    "$ErrorActionPreference='Stop';",
+    WINDOWS_CIM_UTF8,
     `Get-CimInstance Win32_Process -Filter \"Name='${escapedName}'\" | ForEach-Object {`,
     "$cmd=[string]$_.CommandLine;",
     "$exe=[string]$_.ExecutablePath;",
@@ -131,12 +134,20 @@ export async function listDesktopProcesses(
     );
     const rows: DesktopProcessSnapshotRow[] = [];
     for (const line of String(stdout ?? "").split(/\r?\n/)) {
-      if (!line.trim().startsWith("{")) continue;
+      if (!line.trim()) continue;
       let raw: Record<string, unknown>;
       try {
         raw = JSON.parse(line) as Record<string, unknown>;
-      } catch {
+      } catch (error) {
+        if (strict) throw error;
         continue;
+      }
+      if (strict && (!raw || typeof raw.cmd !== "string" || !raw.cmd.trim() ||
+          typeof raw.exe !== "string" || !raw.exe.trim() ||
+          String(raw.name).toLowerCase() !== spec.processName.toLowerCase() ||
+          raw.cmd.includes("\uFFFD") || raw.exe.includes("\uFFFD") ||
+          !Number.isInteger(raw.pid) || Number(raw.pid) <= 0 || !(Number(raw.created) > 0))) {
+        throw new Error("Incomplete desktop process snapshot");
       }
       rows.push({
         pid: Number(raw.pid) || 0,
@@ -148,7 +159,8 @@ export async function listDesktopProcesses(
       });
     }
     return selectDesktopMainProcesses(spec, rows);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
@@ -288,6 +300,7 @@ export function buildWindowsDesktopProcessStartScript(
   const processBase = path.win32.basename(spec.processName, ".exe").replace(/'/g, "''");
   return [
     "$ErrorActionPreference='SilentlyContinue';",
+    WINDOWS_CIM_UTF8,
     "while($true){",
     `if(-not (Get-Process -Id ${Math.max(0, Math.trunc(parentPid))} -ErrorAction SilentlyContinue)){break};`,
     "$rows=@();",

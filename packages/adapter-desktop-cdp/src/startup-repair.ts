@@ -39,6 +39,10 @@ export function classifyDesktopStartupProcess(
     : "ignore-stale";
 }
 
+export interface DesktopRepairContext {
+  attemptToken: number;
+}
+
 export class DesktopStartupRepairController {
   private readonly handled = new Set<string>();
   private readonly inFlight = new Set<string>();
@@ -49,6 +53,7 @@ export class DesktopStartupRepairController {
   constructor(
     private readonly repair: (
       processInfo: DesktopProcess,
+      context: DesktopRepairContext,
     ) => Promise<DesktopRepairResult | void>,
     private readonly now: () => number = Date.now,
     private readonly repairWindowMs = DEFAULT_DESKTOP_REPAIR_WINDOW_MS,
@@ -61,9 +66,19 @@ export class DesktopStartupRepairController {
     this.repairChain.observeSnapshot(rows);
   }
 
-  markVerified(): void {
+  markVerified(attemptToken?: number): boolean {
+    if (attemptToken != null) {
+      if (!this.repairChain.markVerified(attemptToken)) return false;
+      this.lastVerifiedAt = this.now();
+      return true;
+    }
     this.repairChain.markVerified();
     this.lastVerifiedAt = this.now();
+    return true;
+  }
+
+  markVerificationFailed(attemptToken?: number): boolean {
+    return this.repairChain.markVerificationFailed(attemptToken);
   }
 
   observe(processInfo: DesktopProcess): Promise<DesktopStartupDecision | "repaired" | "already-handled"> {
@@ -80,6 +95,7 @@ export class DesktopStartupRepairController {
     const run = async () => {
       this.inFlight.add(key);
       this.handled.add(key);
+      let attemptToken: number | undefined;
       try {
         if (
           this.repairSuppressionMs > 0 &&
@@ -90,16 +106,17 @@ export class DesktopStartupRepairController {
         if (!this.repairChain.claim(processInfo)) {
           return "repair-suppressed" as const;
         }
-        const result = (await this.repair(processInfo)) ?? "verified";
+        attemptToken = this.repairChain.currentToken() ?? undefined;
+        const result = (await this.repair(processInfo, { attemptToken: attemptToken ?? 0 })) ?? "verified";
         if (result !== "verified" && result !== "launched") {
-          this.repairChain.markFailed();
+          this.repairChain.markFailed(attemptToken);
           return "repair-failed" as const;
         }
-        if (result === "verified") this.markVerified();
-        else this.repairChain.markLaunched();
+        if (result === "verified") this.markVerified(attemptToken);
+        else this.repairChain.markLaunched(attemptToken);
         return "repaired" as const;
       } catch (error) {
-        this.repairChain.markFailed();
+        this.repairChain.markFailed(attemptToken);
         throw error;
       } finally {
         this.inFlight.delete(key);
@@ -209,6 +226,282 @@ function processIdentity(processInfo: DesktopProcess): string {
   return `${processInfo.pid}:${processInfo.createdAtMs ?? "unknown"}`;
 }
 
+function normalizeExecutableForCompare(filePath: string): string {
+  const raw = String(filePath ?? "").trim().replaceAll("\\", "/");
+  return /^[a-z]:\//i.test(raw) ? raw.toLowerCase() : raw;
+}
+
+interface DesktopProfileIdentity {
+  valid: boolean;
+  isChildType: boolean;
+  userDataDir: string | null;
+  profileDirectory: string | null;
+  dataDir: string | null;
+}
+
+function stripCommandExecutable(commandLine: string, executablePath: string): { valid: boolean; remainder: string } {
+  const trimmed = String(commandLine ?? "").trim();
+  if (!trimmed) return { valid: false, remainder: "" };
+  const first = trimmed[0];
+  if (first === '"' || first === "'") {
+    const close = trimmed.indexOf(first, 1);
+    if (close < 0) return { valid: false, remainder: "" };
+    return { valid: true, remainder: trimmed.slice(close + 1).trim() };
+  }
+  const cleanExe = String(executablePath ?? "").trim();
+  if (
+    cleanExe &&
+    trimmed.toLowerCase().startsWith(cleanExe.toLowerCase()) &&
+    (trimmed.length === cleanExe.length || /\s/.test(trimmed[cleanExe.length]!))
+  ) {
+    return { valid: true, remainder: trimmed.slice(cleanExe.length).trim() };
+  }
+  const space = trimmed.search(/\s/);
+  if (space < 0) return { valid: true, remainder: "" };
+  return { valid: true, remainder: trimmed.slice(space + 1).trim() };
+}
+
+function tokenizeCommandArguments(remainder: string): { valid: boolean; tokens: string[] } {
+  if (remainder.includes("\uFFFD")) {
+    return { valid: false, tokens: [] };
+  }
+
+  const tokens: string[] = [];
+  let current = "";
+  let hasToken = false;
+  let quote: '"' | "'" | null = null;
+
+  for (let index = 0; index < remainder.length; index += 1) {
+    const char = remainder.charAt(index);
+
+    if (quote !== null) {
+      if (char === quote) {
+        quote = null;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+
+    if (/\s/.test(char)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      quote = '"';
+      hasToken = true;
+      continue;
+    }
+
+    if (char === "'" && (!hasToken || remainder.charAt(index - 1) === "=")) {
+      const close = remainder.indexOf("'", index + 1);
+      if (close > index && (close + 1 === remainder.length || /\s/.test(remainder.charAt(close + 1)))) {
+        quote = "'";
+        hasToken = true;
+        continue;
+      }
+    }
+
+    current += char;
+    hasToken = true;
+  }
+
+  if (quote !== null) {
+    return { valid: false, tokens: [] };
+  }
+
+  if (hasToken) {
+    tokens.push(current);
+  }
+
+  return { valid: true, tokens };
+}
+
+function isValidProcessText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && !value.includes("\uFFFD");
+}
+
+function readableProcess(row: DesktopProcess): boolean {
+  return Number.isInteger(row?.pid) && row.pid > 0 &&
+    isValidProcessText(row.commandLine) && isValidProcessText(row.executablePath) &&
+    row.createdAtMs != null && Number.isFinite(row.createdAtMs) && row.createdAtMs > 0;
+}
+
+// Never interpret an unavailable or partially decoded snapshot as an empty one.
+async function readRepairSnapshot(operations: DesktopRepairOperations): Promise<DesktopProcess[] | null> {
+  try {
+    const rows = await operations.listProcesses();
+    return Array.isArray(rows) && rows.every(readableProcess) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeProfilePathValue(value: string, caseInsensitive: boolean): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  let normalized = trimmed.replaceAll("\\", "/");
+  const isUnc = normalized.startsWith("//");
+  normalized = (isUnc ? "//" : "") + normalized.slice(isUnc ? 2 : 0).replace(/\/+/g, "/");
+  if (normalized.length > 1 && !/^[a-z]:\/$/i.test(normalized) && normalized !== "//") {
+    normalized = normalized.replace(/\/+$/, "");
+  }
+  return caseInsensitive || /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+function normalizeProfileNameValue(value: string, caseInsensitive: boolean): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return caseInsensitive ? trimmed.toLowerCase() : trimmed;
+}
+
+export function extractDesktopProfileIdentity(
+  commandLine: string,
+  executablePath: string,
+  caseInsensitive = true,
+): DesktopProfileIdentity {
+  const stripped = stripCommandExecutable(commandLine, executablePath);
+  if (!stripped.valid) {
+    return { valid: false, isChildType: false, userDataDir: null, profileDirectory: null, dataDir: null };
+  }
+  const tokenized = tokenizeCommandArguments(stripped.remainder);
+  if (!tokenized.valid) {
+    return { valid: false, isChildType: false, userDataDir: null, profileDirectory: null, dataDir: null };
+  }
+  let isChildType = false;
+  let userDataDir: string | null = null;
+  let profileDirectory: string | null = null;
+  let dataDir: string | null = null;
+
+  const { tokens } = tokenized;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const raw = tokens[i]!;
+    if (raw === "--") break;
+    if (!raw.startsWith("--")) continue;
+    const eq = raw.indexOf("=");
+    const flag = (eq >= 0 ? raw.slice(0, eq) : raw).toLowerCase();
+    const inlineValue = eq >= 0 ? raw.slice(eq + 1) : null;
+
+    if (flag === "--type") {
+      isChildType = true;
+      if (inlineValue === null && i + 1 < tokens.length && !tokens[i + 1]!.startsWith("--")) {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (flag === "--user-data-dir" || flag === "--profile-directory" || flag === "--data-dir") {
+      let val: string | null = inlineValue;
+      if (val === null) {
+        const next = tokens[i + 1];
+        if (!next || next.startsWith("--")) {
+          return { valid: false, isChildType, userDataDir: null, profileDirectory: null, dataDir: null };
+        }
+        val = next;
+        i += 1;
+      }
+      if (flag === "--user-data-dir") {
+        const norm = normalizeProfilePathValue(val, caseInsensitive);
+        if (!norm) return { valid: false, isChildType, userDataDir: null, profileDirectory: null, dataDir: null };
+        userDataDir = norm;
+      } else if (flag === "--data-dir") {
+        const norm = normalizeProfilePathValue(val, caseInsensitive);
+        if (!norm) return { valid: false, isChildType, userDataDir: null, profileDirectory: null, dataDir: null };
+        dataDir = norm;
+      } else {
+        const norm = normalizeProfileNameValue(val, caseInsensitive);
+        if (!norm) return { valid: false, isChildType, userDataDir: null, profileDirectory: null, dataDir: null };
+        profileDirectory = norm;
+      }
+    }
+  }
+
+  return { valid: true, isChildType, userDataDir, profileDirectory, dataDir };
+}
+
+const MAX_REPAIR_REPLACEMENT_GENERATIONS = 3;
+
+function isValidFreshReplacement(
+  candidate: DesktopProcess,
+  previous: DesktopProcess,
+  spec: DesktopCdpHostSpec,
+  nowMs: number,
+): boolean {
+  if (!Number.isInteger(candidate.pid) || candidate.pid < 1) return false;
+  if (candidate.port != null) return false;
+  if (
+    candidate.createdAtMs == null ||
+    !Number.isFinite(candidate.createdAtMs) ||
+    previous.createdAtMs == null ||
+    !Number.isFinite(previous.createdAtMs)
+  ) {
+    return false;
+  }
+  if (classifyDesktopStartupProcess(candidate, nowMs) !== "repair-now") {
+    return false;
+  }
+  // A handoff replacement cannot predate the previous generation; never allow
+  // negative clock-skew tolerance to adopt an earlier unrelated process.
+  if (candidate.createdAtMs < previous.createdAtMs) {
+    return false;
+  }
+  if (candidate.createdAtMs > nowMs) {
+    return false;
+  }
+  if (/\s--type(?:=|\s)/.test(candidate.commandLine || "")) {
+    return false;
+  }
+  if (
+    candidate.name &&
+    spec.processName &&
+    candidate.name.toLowerCase() !== spec.processName.toLowerCase()
+  ) {
+    return false;
+  }
+  const candidateExe = normalizeExecutableForCompare(candidate.executablePath);
+  if (!candidateExe) return false;
+  const allowedExes = new Set(
+    [
+      previous.executablePath,
+      ...spec.executableCandidates,
+      ...(spec.linux?.executableCandidates ?? []),
+    ]
+      .filter(Boolean)
+      .map(normalizeExecutableForCompare),
+  );
+  if (!allowedExes.has(candidateExe)) return false;
+
+  const caseInsensitive =
+    spec.processName.toLowerCase().endsWith(".exe") ||
+    /^[a-z]:\//i.test(candidateExe);
+  const prevProfile = extractDesktopProfileIdentity(
+    previous.commandLine,
+    previous.executablePath,
+    caseInsensitive,
+  );
+  const candProfile = extractDesktopProfileIdentity(
+    candidate.commandLine,
+    candidate.executablePath,
+    caseInsensitive,
+  );
+  if (!prevProfile.valid || !candProfile.valid || candProfile.isChildType) {
+    return false;
+  }
+  if (
+    candProfile.userDataDir !== prevProfile.userDataDir ||
+    candProfile.profileDirectory !== prevProfile.profileDirectory ||
+    candProfile.dataDir !== prevProfile.dataDir
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function defaultRepairOperations(
   spec: DesktopCdpHostSpec,
 ): DesktopRepairOperations {
@@ -260,7 +553,7 @@ function defaultRepairOperations(
     );
   const stop = process.platform === "linux" ? signalForProcess : runPowerShellForProcess;
   return {
-    listProcesses: () => listDesktopProcesses(spec),
+    listProcesses: () => listDesktopProcesses(spec, true),
     terminate: (processInfo) => stop(processInfo, "close"),
     forceTerminate: (processInfo) => stop(processInfo, "force"),
     pickPort: () => pickAvailableDesktopPort(spec),
@@ -292,7 +585,9 @@ export async function repairDesktopProcess(
   const reportElapsed = (stage: string, result: string) => {
     log?.info(`${spec.displayName} 启动诊断 stage=${stage} elapsedMs=${Math.max(0, operations.now() - startedAt)} result=${result}`);
   };
-  const live = await operations.listProcesses();
+  if (!readableProcess(observed)) return "failed";
+  const live = await readRepairSnapshot(operations);
+  if (!live) return "failed";
   const exact = live.find((row) => row.pid === observed.pid);
   if (!exact || processIdentity(exact) !== processIdentity(observed)) {
     return "deferred";
@@ -315,51 +610,188 @@ export async function repairDesktopProcess(
   const gracefulAt = new Map<string, number>();
   const forceAttempted = new Set<string>();
   let current = exact;
-  const deadline = operations.now() + 10_000;
+  const restartDelayMs = Math.min(
+    10_000,
+    Math.max(0, Math.trunc(spec.restartDelayMs ?? 0)),
+  );
+  const deadline = startedAt + 10_000 + restartDelayMs;
+  const isOverBudget = () => operations.now() >= deadline;
+  const canStartAction = () => operations.now() < deadline;
+  if (!canStartAction()) {
+    log?.warn(`${spec.displayName} 启动修复前置检测已超出总预算，中止自动重启。`);
+    reportElapsed("budget-exceeded", "aborted");
+    return "failed";
+  }
   let emptySnapshots = 0;
+  let delayApplied = false;
   while (operations.now() < deadline) {
     const currentKey = processIdentity(current);
     if (!killed.has(currentKey)) {
+      if (!canStartAction()) {
+        log?.warn(`${spec.displayName} 超出启动修复总预算，停止继续终止进程。`);
+        reportElapsed("terminate-budget-exceeded", "aborted");
+        return "failed";
+      }
       await operations.terminate(current);
       killed.add(currentKey);
       gracefulAt.set(currentKey, operations.now());
+      if (isOverBudget()) {
+        log?.warn(`${spec.displayName} 终止旧进程耗时超出总预算，中止自动重启。`);
+        reportElapsed("post-terminate-budget-exceeded", "aborted");
+        return "failed";
+      }
     }
-    const rows = await operations.listProcesses();
-    const replacement = rows.find(
-      (row) => row.port == null && !killed.has(processIdentity(row)),
-    );
-    if (replacement) {
+    const rows = await readRepairSnapshot(operations);
+    if (!rows) return "failed";
+    if (isOverBudget()) {
+      log?.warn(`${spec.displayName} 枚举进程耗时超出总预算，中止自动重启。`);
+      reportElapsed("list-budget-exceeded", "aborted");
+      return "failed";
+    }
+    if (rows.some((row) => row.port != null)) {
+      log?.warn(`${spec.displayName} 已检测到带 CDP 的主进程，中止自动重启。`);
+      reportElapsed("cdp-already-present", "aborted");
+      return "failed";
+    }
+    const untracked = rows.filter((row) => !killed.has(processIdentity(row)));
+    if (rows.length > 1 && untracked.length > 0) {
+      log?.warn(`${spec.displayName} 原主进程仍在运行且出现多个主进程，无法确认来源，中止自动重启以保护用户会话。`);
+      reportElapsed("multiple-main-processes", "aborted");
+      return "failed";
+    }
+    if (untracked.length > 1) {
+      log?.warn(`${spec.displayName} 检测到多个主进程，中止自动重启以保护用户会话。`);
+      reportElapsed("multiple-main-processes", "aborted");
+      return "failed";
+    }
+    if (untracked.length === 1) {
+      const replacement = untracked[0]!;
+      if (
+        killed.size >= MAX_REPAIR_REPLACEMENT_GENERATIONS ||
+        !isValidFreshReplacement(replacement, current, spec, operations.now())
+      ) {
+        log?.warn(
+          `${spec.displayName} 出现不满足新鲜度或身份校验的替代进程 ${replacement.pid}，中止自动重启。`,
+        );
+        reportElapsed("replacement-rejected", "aborted");
+        return "failed";
+      }
       current = replacement;
       emptySnapshots = 0;
+      delayApplied = false;
       continue;
     }
     if (rows.length > 0) {
       emptySnapshots = 0;
-      const sameGeneration = rows.find(
-        (row) => processIdentity(row) === currentKey,
-      );
-      const closedAt = gracefulAt.get(currentKey);
-      if (
-        sameGeneration &&
-        closedAt != null &&
-        operations.now() - closedAt >= 500 &&
-        !forceAttempted.has(currentKey)
-      ) {
-        await operations.forceTerminate(sameGeneration);
-        forceAttempted.add(currentKey);
-        reportElapsed("force-terminate", "attempted");
+      for (const row of rows) {
+        const key = processIdentity(row);
+        const closedAt = gracefulAt.get(key);
+        if (
+          closedAt != null &&
+          operations.now() - closedAt >= 500 &&
+          !forceAttempted.has(key)
+        ) {
+          if (!canStartAction()) {
+            log?.warn(`${spec.displayName} 超出总预算，跳过强制结束进程并中止重启。`);
+            reportElapsed("force-terminate-budget-exceeded", "aborted");
+            return "failed";
+          }
+          await operations.forceTerminate(row);
+          forceAttempted.add(key);
+          reportElapsed("force-terminate", "attempted");
+          if (isOverBudget()) {
+            log?.warn(`${spec.displayName} 强制结束进程耗时超出总预算，中止自动重启。`);
+            reportElapsed("post-force-terminate-budget-exceeded", "aborted");
+            return "failed";
+          }
+        }
+      }
+      if (operations.now() + 50 > deadline) {
+        reportElapsed("poll-budget-exceeded", "aborted");
+        return "failed";
       }
       await operations.sleep(50);
       continue;
     }
     emptySnapshots += 1;
     if (emptySnapshots < 2) {
+      if (operations.now() + 100 > deadline) {
+        reportElapsed("empty-wait-budget-exceeded", "aborted");
+        return "failed";
+      }
       await operations.sleep(100);
       continue;
     }
-    // No fixed host-specific delay: launch only after two consecutive snapshots
-    // confirm the old process tree is gone, then verify CDP without holding the
-    // startup-event controller queue.
+    // Wait for host-configured restartDelayMs (e.g. Doubao / DoubaoWork
+    // single-instance lock release) and confirm no process reappeared before
+    // relaunching. Every accepted replacement generation resets delayApplied so
+    // the full restartDelayMs + post-delay check is enforced after the LAST
+    // generation exits, within the overall transaction deadline.
+    if (restartDelayMs > 0 && !delayApplied) {
+      if (operations.now() + restartDelayMs > deadline) {
+        log?.warn(`${spec.displayName} 剩余重启预算不足以完成单实例锁释放等待，中止自动重启。`);
+        reportElapsed("restart-delay-budget-exceeded", "aborted");
+        return "failed";
+      }
+      delayApplied = true;
+      await operations.sleep(restartDelayMs);
+      if (isOverBudget()) {
+        log?.warn(`${spec.displayName} 重启等待超时并超出总预算，中止自动重启。`);
+        reportElapsed("post-sleep-budget-exceeded", "aborted");
+        return "failed";
+      }
+      const afterDelay = await readRepairSnapshot(operations);
+      if (!afterDelay) return "failed";
+      if (isOverBudget()) {
+        log?.warn(`${spec.displayName} 延迟复查耗时超出总预算，中止自动重启。`);
+        reportElapsed("post-delay-list-budget-exceeded", "aborted");
+        return "failed";
+      }
+      if (afterDelay.length > 0) {
+        emptySnapshots = 0;
+        if (afterDelay.some((row) => row.port != null)) {
+          log?.warn(`${spec.displayName} 重启等待期间已出现带 CDP 的主进程，取消重复启动。`);
+          reportElapsed("post-delay-cdp-present", "aborted");
+          return "failed";
+        }
+        const postUntracked = afterDelay.filter(
+          (row) => !killed.has(processIdentity(row)),
+        );
+        if (afterDelay.length > 1 && postUntracked.length > 0) {
+          log?.warn(`${spec.displayName} 重启等待期间出现多个并发主进程，取消自动重启。`);
+          reportElapsed("post-delay-multiple-processes", "aborted");
+          return "failed";
+        }
+        if (postUntracked.length > 1) {
+          log?.warn(`${spec.displayName} 重启等待期间出现多个主进程，取消自动重启。`);
+          reportElapsed("post-delay-multiple-processes", "aborted");
+          return "failed";
+        }
+        if (postUntracked.length === 1) {
+          const replacement = postUntracked[0]!;
+          if (
+            killed.size >= MAX_REPAIR_REPLACEMENT_GENERATIONS ||
+            !isValidFreshReplacement(replacement, current, spec, operations.now())
+          ) {
+            log?.warn(`${spec.displayName} 重启等待期间出现旧或非受管进程 ${replacement.pid}，取消自动重启。`);
+            reportElapsed("post-delay-replacement-rejected", "aborted");
+            return "failed";
+          }
+          current = replacement;
+          delayApplied = false;
+        } else {
+          // A previously terminated process was still visible during the delay;
+          // wait for it to exit cleanly and re-run the full restartDelayMs.
+          delayApplied = false;
+        }
+        continue;
+      }
+    }
+    if (isOverBudget()) {
+      log?.warn(`${spec.displayName} 准备重启前已超出总预算，取消自动重启。`);
+      reportElapsed("launch-budget-exceeded", "aborted");
+      return "failed";
+    }
     await operations.launch(
       executable,
       port,
@@ -391,10 +823,11 @@ export function startDesktopStartupRepairMonitor(
   let closed = false;
   let child: ChildProcess | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
-  const controller = new DesktopStartupRepairController((row) =>
+  const controller = new DesktopStartupRepairController((row, { attemptToken }) =>
     repairDesktopProcess(spec, row, log, {
       onVerification: (endpoint) => {
-        if (endpoint) controller.markVerified();
+        if (endpoint) controller.markVerified(attemptToken);
+        else controller.markVerificationFailed(attemptToken);
       },
     }),
     Date.now,
@@ -486,17 +919,38 @@ export function startDesktopStartupRepairMonitor(
   };
 }
 
-function createStartupRepairPipeline(
+export function createStartupRepairPipeline(
   spec: DesktopCdpHostSpec,
   log?: DesktopEnsureLog,
-): (rows: DesktopProcess[]) => Promise<void> {
-  const controller = new DesktopStartupRepairController((row) =>
-    repairDesktopProcess(spec, row, log, {
-      onVerification: (endpoint) => {
-        if (endpoint) controller.markVerified();
+  options: {
+    now?: () => number;
+    repair?: (
+      row: DesktopProcess,
+      context: DesktopRepairContext,
+      controls: {
+        markVerified: () => boolean;
+        markVerificationFailed: () => boolean;
       },
-    }),
-    Date.now,
+    ) => Promise<DesktopRepairResult | void>;
+    minStableSamples?: number;
+  } = {},
+): (rows: DesktopProcess[]) => Promise<void> {
+  const now = options.now ?? Date.now;
+  const controller: DesktopStartupRepairController = new DesktopStartupRepairController((row, context): Promise<DesktopRepairResult | void> => {
+    const controls = {
+      markVerified: (): boolean => controller.markVerified(context.attemptToken),
+      markVerificationFailed: (): boolean =>
+        controller.markVerificationFailed(context.attemptToken),
+    };
+    if (options.repair) return options.repair(row, context, controls);
+    return repairDesktopProcess(spec, row, log, {
+      onVerification: (endpoint) => {
+        if (endpoint) controls.markVerified();
+        else controls.markVerificationFailed();
+      },
+    });
+  },
+    now,
     DEFAULT_DESKTOP_REPAIR_WINDOW_MS,
     spec.repairSuppressionMs ?? 0,
   );
@@ -507,7 +961,7 @@ function createStartupRepairPipeline(
     } else if (result === "repair-failed") {
       log?.warn(`${spec.displayName} CDP 修复未通过端口和目标页验证；本次进程不再自动重启。`);
     }
-  }, { minStableSamples: 1 });
+  }, { minStableSamples: options.minStableSamples ?? 1, now });
   return async (rows) => {
     controller.observeSnapshot(rows);
     await tracker.observeSnapshot(rows);

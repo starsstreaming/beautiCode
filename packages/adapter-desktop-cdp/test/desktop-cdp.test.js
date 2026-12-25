@@ -9,6 +9,7 @@ import {
   buildDesktopBackgroundInjection,
   buildDesktopLaunchCommand,
   classifyDesktopStartupProcess,
+  createStartupRepairPipeline,
   isDesktopMainProcess,
   parseRemoteDebuggingFlags,
   probeDesktopCdp,
@@ -18,6 +19,7 @@ import {
   startDesktopStartupRepairMonitor,
   waitForDesktopCdp,
 } from '../dist/index.js';
+import { extractDesktopProfileIdentity } from '../dist/startup-repair.js';
 
 test('CDP streaming cap cancels a response without Content-Length before buffering all bytes', async (t) => {
   const chunkBytes = 64 * 1024;
@@ -124,7 +126,41 @@ test('startup repair deduplicates a PID and creation-time pair', async () => {
   assert.equal(calls, 1);
 });
 
-test('a blind process created by a controlled relaunch is not restarted again', async () => {
+test('A02 repair refuses lossy profiles, failed enumeration and launch at the exact deadline', async () => {
+  const profile = (pid, dir) => ({
+    ...processRow(99_500), pid, commandLine: rowCmd() + ' --user-data-dir=' + dir,
+  });
+  const good = profile(10, 'D:\\Teams\\Alices');
+  const unreadable = profile(10, 'D:\\\uFFFD');
+  for (const [first, replacement, delay, expected] of [
+    [unreadable, { ...unreadable, pid: 11 }, 0, []],
+    [good, profile(11, "D:\\Team's\\Alice's"), 0, [10]],
+    [good, { ...unreadable, pid: 11 }, 0, [10]],
+    [good, new Error('CIM unavailable'), 0, [10]],
+    [good, null, 9900, [10]],
+    [good, null, 9899, [10, 'launch']],
+  ]) {
+    const calls = [];
+    let clock = 100_000;
+    let count = 0;
+    const result = await repairDesktopProcess({ ...spec, restartDelayMs: 1200 }, first, undefined, {
+      listProcesses: async () => {
+        if (++count === 1) return [first];
+        if (replacement instanceof Error) throw replacement;
+        return count === 2 && replacement ? [replacement] : [];
+      },
+      terminate: async (row) => { calls.push(row.pid); return true; },
+      forceTerminate: async (row) => { calls.push(-row.pid); return true; },
+      launch: async () => { calls.push('launch'); },
+      waitForCdp: async () => null, exists: () => true, pickPort: async () => 9346,
+      now: () => clock, sleep: async (ms) => { clock += ms + (ms === 1200 ? delay : 0); },
+    });
+    assert.deepEqual(calls, expected);
+    assert.equal(result, expected.includes('launch') ? 'launched' : 'failed');
+  }
+});
+
+test('a blind process created by a controlled relaunch is not restarted again across transient empty snapshots', async () => {
   let now = 1_000;
   let calls = 0;
   const controller = new DesktopStartupRepairController(
@@ -136,9 +172,17 @@ test('a blind process created by a controlled relaunch is not restarted again', 
   controller.observeSnapshot([replacement]);
   assert.equal(await controller.observe(replacement), 'repair-suppressed');
   assert.equal(calls, 1);
+  // Transient empty snapshot must NOT reset budget.
   controller.observeSnapshot([]);
   now += 100;
-  assert.equal(await controller.observe(withPid(processRow(now), 44)), 'repaired');
+  assert.equal(await controller.observe(withPid(processRow(now), 44)), 'repair-suppressed');
+  assert.equal(calls, 1);
+  // Sustained user close (>= 2 empty snapshots across >= 2000ms) DOES allow next user launch.
+  controller.observeSnapshot([]);
+  now += 2_100;
+  controller.observeSnapshot([]);
+  now += 100;
+  assert.equal(await controller.observe(withPid(processRow(now), 45)), 'repaired');
   assert.equal(calls, 2);
 });
 
@@ -538,4 +582,494 @@ test('desktop runner preserves oversized, >200-theme, or corrupt state.json inst
   save(file, JSON.stringify({ ...JSON.parse(next), activeThemeId: 'id-199' }));
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).activeThemeId, 'id-199');
   assert.deepEqual(fs.readdirSync(root), ['state.json']);
+});
+
+test('A02: teardown rejects stale 50s, null-timestamp, mismatched, CDP-connected and multi-main replacements', async () => {
+  const dwSpec = {
+    ...spec,
+    kind: 'doubaowork',
+    displayName: '豆包工作',
+    processName: 'DoubaoWork.exe',
+    executableCandidates: ['C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe'],
+    defaultPort: 9346,
+    restartDelayMs: 1_200,
+  };
+  const makeRow = (pid, createdAtMs, overrides = {}) => ({
+    pid,
+    name: 'DoubaoWork.exe',
+    executablePath: 'C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe',
+    commandLine: '"C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe"',
+    port: null,
+    createdAtMs,
+    ...overrides,
+  });
+
+  const cases = [
+    { name: 'old-50s', now: 100_000, bad: [makeRow(20, 50_000)] },
+    { name: 'exact-10s-boundary', now: 100_000, bad: [makeRow(21, 90_000)] },
+    { name: 'null-timestamp', now: 100_000, bad: [makeRow(22, null)] },
+    { name: 'already-cdp', now: 100_000, bad: [makeRow(23, 99_500, { port: 9346 })] },
+    { name: 'wrong-executable', now: 100_000, bad: [makeRow(24, 99_500, { executablePath: 'D:\\Other\\DoubaoWork.exe' })] },
+    { name: 'multiple-mains', now: 100_000, bad: [makeRow(25, 99_500), makeRow(26, 99_600)] },
+    { name: 'older-preexisting', now: 100_000, bad: [makeRow(27, 94_000)] },
+  ];
+
+  for (const item of cases) {
+    let now = item.now;
+    const fresh = makeRow(10, now - 1_000);
+    const snaps = [[fresh], item.bad, [], []];
+    const killed = [];
+    let launched = 0;
+    const res = await repairDesktopProcess(dwSpec, fresh, undefined, {
+      listProcesses: async () => snaps.shift() ?? [],
+      terminate: async (row) => { killed.push(row.pid); return true; },
+      forceTerminate: async (row) => { killed.push(-row.pid); return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launched += 1; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed', item.name);
+    assert.deepEqual(killed, [10], `${item.name} must never terminate replacement`);
+    assert.equal(launched, 0, `${item.name} must not relaunch`);
+  }
+});
+
+test('A02: repair honors spec.restartDelayMs with fake clock and rechecks processes after delay', async () => {
+  const dwSpec = {
+    ...spec,
+    kind: 'doubaowork',
+    displayName: '豆包工作',
+    processName: 'DoubaoWork.exe',
+    executableCandidates: ['C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe'],
+    defaultPort: 9346,
+    restartDelayMs: 1_200,
+  };
+  let now = 100_000;
+  const fresh = {
+    pid: 10,
+    name: 'DoubaoWork.exe',
+    executablePath: 'C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe',
+    commandLine: '"C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe"',
+    port: null,
+    createdAtMs: now - 500,
+  };
+  const snaps = [[fresh], [], [], []];
+  const sleeps = [];
+  let launchedAt = null;
+  const res = await repairDesktopProcess(dwSpec, fresh, undefined, {
+    listProcesses: async () => snaps.shift() ?? [],
+    terminate: async () => true,
+    forceTerminate: async () => true,
+    pickPort: async () => 9346,
+    launch: async () => { launchedAt = now; },
+    waitForCdp: async () => null,
+    sleep: async (ms) => { sleeps.push(ms); now += ms; },
+    now: () => now,
+    exists: () => true,
+  });
+  assert.equal(res, 'launched');
+  assert.deepEqual(sleeps, [100, 1_200]);
+  assert.equal(launchedAt, 101_300);
+
+  // If a CDP-enabled process appears during restartDelayMs, abort relaunch.
+  let now2 = 200_000;
+  const fresh2 = { ...fresh, pid: 11, createdAtMs: now2 - 500 };
+  const cdpRow = { ...fresh, pid: 12, port: 9346, createdAtMs: now2 + 500 };
+  const snaps2 = [[fresh2], [], [], [cdpRow]];
+  let launched2 = 0;
+  const res2 = await repairDesktopProcess(dwSpec, fresh2, undefined, {
+    listProcesses: async () => snaps2.shift() ?? [],
+    terminate: async () => true,
+    forceTerminate: async () => true,
+    pickPort: async () => 9346,
+    launch: async () => { launched2 += 1; },
+    waitForCdp: async () => null,
+    sleep: async (ms) => { now2 += ms; },
+    now: () => now2,
+    exists: () => true,
+  });
+  assert.equal(res2, 'failed');
+  assert.equal(launched2, 0);
+});
+
+test('A02: 4 rounds of start/replacement/transient-empty-snapshot trigger at most 1 repair; delayed callback and normal reopen work', async () => {
+  let now = 10_000;
+  const dwSpec = {
+    ...spec,
+    kind: 'doubaowork',
+    displayName: '豆包工作',
+    processName: 'DoubaoWork.exe',
+    executableCandidates: ['C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe'],
+    defaultPort: 9346,
+    repairSuppressionMs: 0,
+    restartDelayMs: 1_200,
+  };
+  const makeRow = (pid, createdAtMs, port = null) => ({
+    pid,
+    name: 'DoubaoWork.exe',
+    executablePath: 'C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe',
+    commandLine: '"C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe"',
+    port,
+    createdAtMs,
+  });
+
+  const controlsByAttempt = [];
+  let repairs = 0;
+  const pipeline = createStartupRepairPipeline(dwSpec, undefined, {
+    now: () => now,
+    repair: async (_row, context, controls) => {
+      repairs += 1;
+      controlsByAttempt.push({ token: context.attemptToken, controls });
+      return 'launched';
+    },
+  });
+
+  // 4 consecutive rounds of launcher dropping CDP + transient empty snapshot: at most 1 repair!
+  for (let i = 0; i < 4; i += 1) {
+    await pipeline([makeRow(100 + i * 2, now)]);
+    now += 100;
+    await pipeline([makeRow(101 + i * 2, now)]);
+    now += 100;
+    await pipeline([]);
+    now += 100;
+  }
+  assert.equal(repairs, 1);
+
+  // Verification timeout callback must not unlock another repair on the active blind replacement.
+  assert.equal(controlsByAttempt[0].controls.markVerificationFailed(), true);
+  now += 100;
+  await pipeline([makeRow(199, now)]);
+  assert.equal(repairs, 1);
+
+  // User genuinely closes the app (>= 2 consecutive empty snapshots across >= 2000ms) and reopens it.
+  await pipeline([]);
+  now += 500;
+  await pipeline([]);
+  now += 1_600;
+  await pipeline([]);
+  now += 100;
+  await pipeline([makeRow(200, now)]);
+  assert.equal(repairs, 2);
+
+  // Delayed/stale async verification from attempt #1 must NOT clear attempt #2's active chain.
+  assert.equal(controlsByAttempt[0].controls.markVerified(), false);
+  now += 100;
+  await pipeline([makeRow(201, now)]);
+  assert.equal(repairs, 2);
+});
+
+test('A02 rework: overlapping second main process aborts without killing it, and post-delay replacement recomputes full restartDelayMs', async () => {
+  const dwSpec = {
+    ...spec,
+    kind: 'doubaowork',
+    displayName: '豆包工作',
+    processName: 'DoubaoWork.exe',
+    executableCandidates: ['C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe'],
+    defaultPort: 9346,
+    restartDelayMs: 1_200,
+  };
+  const makeRow = (pid, createdAtMs, overrides = {}) => ({
+    pid,
+    name: 'DoubaoWork.exe',
+    executablePath: 'C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe',
+    commandLine: '"C:\\Local\\DoubaoWork\\Application\\app\\DoubaoWork.exe"',
+    port: null,
+    createdAtMs,
+    ...overrides,
+  });
+
+  // Counterexample 1: PID 10 is still running when a new PID 11 appears with the same executable and no port.
+  // Origin is ambiguous (could be user opening a second instance) -> abort immediately without killing PID 11.
+  let now1 = 100_000;
+  const p10 = makeRow(10, now1 - 500);
+  const p11 = makeRow(11, now1 - 100);
+  const snaps1 = [[p10], [p10, p11], [], []];
+  const killed1 = [];
+  let launched1 = 0;
+  const res1 = await repairDesktopProcess(dwSpec, p10, undefined, {
+    listProcesses: async () => snaps1.shift() ?? [],
+    terminate: async (row) => { killed1.push(row.pid); return true; },
+    forceTerminate: async (row) => { killed1.push(-row.pid); return true; },
+    pickPort: async () => 9346,
+    launch: async () => { launched1 += 1; },
+    waitForCdp: async () => null,
+    sleep: async (ms) => { now1 += ms; },
+    now: () => now1,
+    exists: () => true,
+  });
+  assert.equal(res1, 'failed');
+  assert.deepEqual(killed1, [10]);
+  assert.equal(launched1, 0);
+
+  // Counterexample 2: PID 10 exits (2 empty snapshots -> 1200ms delay), then post-delay recheck finds sole fresh PID 11.
+  // Stopping PID 11 MUST reset delayApplied and wait a FULL 1200ms after PID 11 exits before relaunching!
+  let now2 = 100_000;
+  const orig = makeRow(10, now2 - 500);
+  const postDelayReplacement = makeRow(11, 101_200);
+  const snaps2 = [
+    [orig],                 // initial validation
+    [],                     // empty #1 (t=100_000) -> sleep 100
+    [],                     // empty #2 (t=100_100) -> sleep 1200
+    [postDelayReplacement], // afterDelay #1 (t=101_300) -> accept PID 11, reset delayApplied
+    [],                     // after terminate(11) empty #1 (t=101_300) -> sleep 100
+    [],                     // empty #2 (t=101_400) -> sleep 1200 AGAIN!
+    [],                     // afterDelay #2 (t=102_600) -> confirmed empty -> launch at 102_600!
+  ];
+  const killed2 = [];
+  const sleeps2 = [];
+  let launchedAt2 = null;
+  const res2 = await repairDesktopProcess(dwSpec, orig, undefined, {
+    listProcesses: async () => snaps2.shift() ?? [],
+    terminate: async (row) => { killed2.push({ pid: row.pid, at: now2 }); return true; },
+    forceTerminate: async (row) => { killed2.push({ pid: -row.pid, at: now2 }); return true; },
+    pickPort: async () => 9346,
+    launch: async () => { launchedAt2 = now2; },
+    waitForCdp: async () => null,
+    sleep: async (ms) => { sleeps2.push(ms); now2 += ms; },
+    now: () => now2,
+    exists: () => true,
+  });
+  assert.equal(res2, 'launched');
+  assert.deepEqual(killed2, [{ pid: 10, at: 100_000 }, { pid: 11, at: 101_300 }]);
+  assert.deepEqual(sleeps2, [100, 1_200, 100, 1_200]);
+  assert.equal(launchedAt2, 102_600);
+  assert.ok(launchedAt2 - killed2[1].at >= 1_200, 'must wait full restartDelayMs after last generation exits');
+
+  // Bounded generations: endless post-delay replacements abort after MAX_REPAIR_REPLACEMENT_GENERATIONS (3).
+  let now3 = 200_000;
+  let nextPid = 20;
+  const startRow = makeRow(nextPid++, now3 - 200);
+  let calls3 = 0;
+  const killed3 = [];
+  let launched3 = 0;
+  const res3 = await repairDesktopProcess(dwSpec, startRow, undefined, {
+    listProcesses: async () => {
+      calls3 += 1;
+      if (calls3 === 1) return [startRow];
+      // Every afterDelay call spawns another fresh replacement.
+      if (calls3 % 3 === 1) return [makeRow(nextPid++, now3 - 50)];
+      return [];
+    },
+    terminate: async (row) => { killed3.push(row.pid); return true; },
+    forceTerminate: async () => true,
+    pickPort: async () => 9346,
+    launch: async () => { launched3 += 1; },
+    waitForCdp: async () => null,
+    sleep: async (ms) => { now3 += ms; },
+    now: () => now3,
+    exists: () => true,
+  });
+  assert.equal(res3, 'failed');
+  assert.equal(killed3.length, 3);
+  assert.equal(launched3, 0);
+});
+
+test('A02 v5n: rejects earlier same-profile, newer different-profile (quotes/spaces/separate flags), and enforces total budget across slow sleep/list/terminate', async () => {
+  const dwSpec = {
+    ...spec,
+    kind: 'doubaowork',
+    displayName: '豆包工作',
+    processName: 'DoubaoWork.exe',
+    executableCandidates: ['C:\\Apps\\DoubaoWork.exe'],
+    defaultPort: 9346,
+    restartDelayMs: 1_200,
+  };
+  const exe = 'C:\\Apps\\DoubaoWork.exe';
+  const makeRow = (pid, createdAtMs, extra = '') => ({
+    pid,
+    name: 'DoubaoWork.exe',
+    executablePath: exe,
+    commandLine: `"${exe}"${extra}`,
+    port: null,
+    createdAtMs,
+  });
+
+  // 1. Codex exact counterexample: earlier (98700 < 99500) AND --user-data-dir=OtherProfile -> must NOT stop 11 or relaunch.
+  {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500);
+    const p11 = makeRow(11, 98_700, ' --user-data-dir=OtherProfile');
+    const snaps = [[p10], [p11], [], []];
+    const kills = [];
+    let launched = 0;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => snaps.shift() ?? [],
+      terminate: async (r) => { kills.push(r.pid); return true; },
+      forceTerminate: async (r) => { kills.push(-r.pid); return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launched += 1; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed');
+    assert.deepEqual(kills, [10]);
+    assert.equal(launched, 0);
+  }
+
+  // 2. Earlier timestamp (99499 < 99500) with IDENTICAL profile -> must STILL reject (no 1000ms backwards skew!).
+  {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500);
+    const p11 = makeRow(11, 99_499);
+    const snaps = [[p10], [p11], [], []];
+    const kills = [];
+    let launched = 0;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => snaps.shift() ?? [],
+      terminate: async (r) => { kills.push(r.pid); return true; },
+      forceTerminate: async (r) => { kills.push(-r.pid); return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launched += 1; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed');
+    assert.deepEqual(kills, [10]);
+    assert.equal(launched, 0);
+  }
+
+  // 3. Newer timestamp (99900 > 99500) with DIFFERENT profile / user-data-dir (quoted, spaced, separate flags, unclosed quote) -> must REJECT.
+  const mismatchPairs = [
+    ['default vs =OtherProfile', '', ' --user-data-dir=OtherProfile'],
+    ['quoted spaced dir mismatch', ' --user-data-dir="C:\\My Profiles\\Work A"', ' --user-data-dir="C:\\My Profiles\\Work B"'],
+    ['separate flag mismatch', ' --user-data-dir "C:\\My Profiles\\Work A"', ' --user-data-dir "C:\\My Profiles\\Work B"'],
+    ['profile-directory mismatch', ' --profile-directory="Profile 1"', ' --profile-directory "Profile 2"'],
+    ['malformed unclosed quote', '', ' --user-data-dir="C:\\Broken'],
+    ['dangling profile flag', '', ' --user-data-dir'],
+  ];
+  for (const [label, origExtra, candExtra] of mismatchPairs) {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500, origExtra);
+    const p11 = makeRow(11, 99_900, candExtra);
+    const snaps = [[p10], [p11], [], []];
+    const kills = [];
+    let launched = 0;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => snaps.shift() ?? [],
+      terminate: async (r) => { kills.push(r.pid); return true; },
+      forceTerminate: async (r) => { kills.push(-r.pid); return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launched += 1; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed', label);
+    assert.deepEqual(kills, [10], `${label} must not kill 11`);
+    assert.equal(launched, 0, `${label} must not launch`);
+  }
+
+  // 4. Legitimate same-profile handoff (different quoting/slash style, same profile + newer timestamp) -> ACCEPTED and launched at 102600!
+  {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500, ' --user-data-dir="C:\\Work Space\\Profile 1\\" --profile-directory="Default"');
+    const p11 = makeRow(11, 101_200, " --user-data-dir 'c:/work space/profile 1' --profile-directory default");
+    const snaps = [[p10], [], [], [p11], [], [], []];
+    const kills = [];
+    let launchedAt = null;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => snaps.shift() ?? [],
+      terminate: async (r) => { kills.push(r.pid); return true; },
+      forceTerminate: async (r) => { kills.push(-r.pid); return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launchedAt = now; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'launched');
+    assert.deepEqual(kills, [10, 11]);
+    assert.equal(launchedAt, 102_600);
+  }
+
+  // 5. Slow sleep overshoot past total deadline (111200 -> 113300) -> MUST NOT launch!
+  {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500);
+    const snaps = [[p10], [], [], []];
+    const kills = [];
+    let launchAt = null;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => snaps.shift() ?? [],
+      terminate: async (r) => { kills.push(r.pid); return true; },
+      forceTerminate: async (r) => { kills.push(-r.pid); return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launchAt = now; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms + (ms === 1_200 ? 12_000 : 0); },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed');
+    assert.deepEqual(kills, [10]);
+    assert.equal(launchAt, null);
+  }
+
+  // 6. Slow listProcesses overshoot after restartDelayMs -> MUST NOT launch!
+  {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500);
+    const snaps = [[p10], [], [], []];
+    let listCalls = 0;
+    let launched = 0;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => {
+        listCalls += 1;
+        if (listCalls === 4) now += 12_000; // post-delay recheck stalls past deadline
+        return snaps.shift() ?? [];
+      },
+      terminate: async () => true,
+      forceTerminate: async () => true,
+      pickPort: async () => 9346,
+      launch: async () => { launched += 1; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed');
+    assert.equal(launched, 0);
+  }
+
+  // 7. Slow terminate overshoot past deadline -> MUST NOT launch or force-kill!
+  {
+    let now = 100_000;
+    const p10 = makeRow(10, 99_500);
+    let forceKills = 0;
+    let launched = 0;
+    const res = await repairDesktopProcess(dwSpec, p10, undefined, {
+      listProcesses: async () => [p10],
+      terminate: async () => { now += 15_000; return true; },
+      forceTerminate: async () => { forceKills += 1; return true; },
+      pickPort: async () => 9346,
+      launch: async () => { launched += 1; },
+      waitForCdp: async () => null,
+      sleep: async (ms) => { now += ms; },
+      now: () => now,
+      exists: () => true,
+    });
+    assert.equal(res, 'failed');
+    assert.equal(forceKills, 0);
+    assert.equal(launched, 0);
+  }
+
+  // 8. Unpaired leading single quote with internal apostrophe must never collide with plain path.
+  {
+    const plain = extractDesktopProfileIdentity(`"${exe}" --user-data-dir=D:\\Teams\\Alices`, exe, true);
+    const weird = extractDesktopProfileIdentity(`"${exe}" --user-data-dir='D:\\Team's\\Alices`, exe, true);
+    assert.equal(plain.valid, true);
+    assert.ok(!weird.valid || weird.userDataDir !== plain.userDataDir);
+    const paired = extractDesktopProfileIdentity(`"${exe}" --user-data-dir='D:\\Teams\\Alices'`, exe, true);
+    assert.equal(paired.valid, true);
+    assert.equal(paired.userDataDir, plain.userDataDir);
+  }
 });

@@ -75,7 +75,7 @@ test("Doubao Work keeps background controls in settings and plates native until 
   assert.equal(DOUBAOWORK_HOST_DESCRIPTOR.kind, "doubaowork");
   assert.equal(DOUBAOWORK_HOST_DESCRIPTOR.displayName, "豆包工作");
   assert.equal(DOUBAOWORK_CDP_SPEC.defaultPort, 9346);
-  assert.equal(DOUBAOWORK_CDP_SPEC.startupRepair, false);
+  assert.notEqual(DOUBAOWORK_CDP_SPEC.startupRepair, false);
   assert.equal(DOUBAOWORK_CDP_SPEC.strings.saveTheme, "给主题取个名字");
   assert.equal(DOUBAOWORK_CDP_SPEC.strings.wallpaperLibrary, "Wallpaper Engine 本地壁纸库");
   assert.deepEqual(DOUBAOWORK_CDP_SPEC.candidatePorts, [9356, 9366, 9376]);
