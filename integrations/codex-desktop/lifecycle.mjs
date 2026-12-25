@@ -48,6 +48,16 @@ const FRESH_PARTIAL_LOCK_MS = 10_000;
 const UPGRADE_LOCK_STALE_MS = 30_000;
 const PENDING_HANDOFF_MS = 8_000;
 const CREATED_AT_MATCH_TOLERANCE_MS = 5;
+const LINUX_CLOCK_TICKS_PER_SECOND = 100;
+const WINDOWS_CIM_TIMEOUT_MS = 12_000;
+const WINDOWS_KILL_TIMEOUT_MS = 10_000;
+const MANAGED_SCRIPT_BASENAMES = new Set([
+  "codex-watchdog.mjs",
+  "watch-host.mjs",
+  "start-watch.ps1",
+  "launcher.ps1",
+  "launcher.sh",
+]);
 
 function isWindowsStylePath(value, platform = process.platform) {
   return platform === "win32" || /^[a-z]:[\\/]/i.test(String(value ?? ""));
@@ -75,7 +85,7 @@ function normalizeRootPath(root, platform = process.platform) {
   const raw = String(root ?? "").trim();
   if (!raw) return "";
   const winStyle = isWindowsStylePath(raw, platform);
-  const resolved = winStyle ? path.win32.resolve(raw) : path.resolve(raw);
+  const resolved = winStyle ? path.win32.resolve(raw) : path.posix.resolve(raw.replaceAll("\\", "/"));
   return normalizeComparablePath(resolved, platform);
 }
 
@@ -94,12 +104,11 @@ export function tokenizeCommandLine(commandLine) {
     let quoted = false;
     while (i < input.length && !/\s/.test(input[i])) {
       const ch = input[i];
-      if (ch === '"' || ch === "'") {
+      if (ch === '"') {
         quoted = true;
-        const quote = ch;
         i += 1;
-        while (i < input.length && input[i] !== quote) {
-          if (quote === '"' && input[i] === "\\" && input[i + 1] === '"') {
+        while (i < input.length && input[i] !== '"') {
+          if (input[i] === "\\" && input[i + 1] === '"') {
             value += '"';
             i += 2;
             continue;
@@ -107,7 +116,20 @@ export function tokenizeCommandLine(commandLine) {
           value += input[i];
           i += 1;
         }
-        if (i < input.length && input[i] === quote) i += 1;
+        if (i < input.length && input[i] === '"') i += 1;
+      } else if (ch === "'" && value.length === 0) {
+        // Only treat single quote as a quoting delimiter when it starts a token
+        // and has a matching closing quote at a token boundary; literal
+        // apostrophes inside unquoted paths (e.g. /tmp/O'Brien/...) stay intact.
+        const close = input.indexOf("'", i + 1);
+        if (close > i && (close + 1 === input.length || /\s/.test(input[close + 1]))) {
+          quoted = true;
+          value += input.slice(i + 1, close);
+          i = close + 1;
+        } else {
+          value += ch;
+          i += 1;
+        }
       } else {
         value += ch;
         i += 1;
@@ -124,17 +146,44 @@ function basenameAny(filePath) {
   return slash >= 0 ? normalized.slice(slash + 1) : normalized;
 }
 
-function classifyInterpreterName(exe) {
+function configuredNodeExecutables(roots = [], env = process.env, platform = process.platform) {
+  const paths = new Set();
+  const names = new Set();
+  const add = (candidate) => {
+    if (typeof candidate !== "string" || !candidate.trim()) return;
+    const norm = normalizeComparablePath(candidate, platform);
+    if (norm) paths.add(norm);
+    const base = basenameAny(candidate);
+    if (base) names.add(isWindowsStylePath(candidate, platform) ? base.toLowerCase() : base);
+  };
+  add(env?.BEAUTICODE_NODE_PATH);
+  for (const root of normalizeRootList(roots)) {
+    try {
+      const raw = readFileSync(path.join(root, "node-source.json"), "utf8");
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.path === "string") add(parsed.path);
+    } catch { /* optional */ }
+  }
+  return { paths, names };
+}
+
+function classifyInterpreterName(exe, extraNodes = null, platform = process.platform) {
   const base = basenameAny(exe);
   if (NODE_EXE_RE.test(base)) return "node";
   if (POWERSHELL_EXE_RE.test(base)) return "powershell";
   if (POSIX_SH_RE.test(base)) return "sh";
+  if (extraNodes && (extraNodes.paths.size > 0 || extraNodes.names.size > 0)) {
+    const norm = normalizeComparablePath(exe, platform);
+    if (norm && extraNodes.paths.has(norm)) return "node";
+    const key = isWindowsStylePath(exe, platform) ? base.toLowerCase() : base;
+    if (key && extraNodes.names.has(key)) return "node";
+  }
   return null;
 }
 
-function consumeExecutableTokens(tokens, executablePath = "") {
+function consumeExecutableTokens(tokens, executablePath = "", extraNodes = null, platform = process.platform) {
   if (!tokens.length) return null;
-  const firstKind = classifyInterpreterName(tokens[0].value);
+  const firstKind = classifyInterpreterName(tokens[0].value, extraNodes, platform);
   if (firstKind) {
     return { kind: firstKind, exe: tokens[0].value, rest: tokens.slice(1) };
   }
@@ -144,13 +193,13 @@ function consumeExecutableTokens(tokens, executablePath = "") {
     for (let i = 1; i < Math.min(tokens.length, 8); i += 1) {
       if (tokens[i].quoted) break;
       combined += ` ${tokens[i].value}`;
-      const kind = classifyInterpreterName(combined);
+      const kind = classifyInterpreterName(combined, extraNodes, platform);
       if (kind) {
         return { kind, exe: combined, rest: tokens.slice(i + 1) };
       }
     }
   }
-  const hintedKind = classifyInterpreterName(executablePath);
+  const hintedKind = classifyInterpreterName(executablePath, extraNodes, platform);
   if (hintedKind) {
     return { kind: hintedKind, exe: executablePath, rest: tokens.slice(1) };
   }
@@ -179,9 +228,11 @@ function readScriptToken(args, startIndex, extensions) {
   return { script: first.value, nextIndex: startIndex + 1 };
 }
 
-function extractExecutedEntrypoint(commandLine, executablePath = "") {
-  const tokens = tokenizeCommandLine(commandLine);
-  const parsed = consumeExecutableTokens(tokens, executablePath);
+function extractExecutedEntrypoint(commandLine, executablePath = "", opts = {}) {
+  const tokens = Array.isArray(opts.argv) && opts.argv.length > 0
+    ? opts.argv.map((value) => ({ value: String(value), quoted: true }))
+    : tokenizeCommandLine(commandLine);
+  const parsed = consumeExecutableTokens(tokens, executablePath, opts.extraNodes ?? null, opts.platform);
   if (!parsed) return null;
   const { kind, rest } = parsed;
 
@@ -316,7 +367,12 @@ export function parseCodexLockOwner(raw) {
 export function isCodexHelperCommand(commandLine, helperHome, opts = {}) {
   const roots = normalizeRootList(helperHome);
   if (!roots.length) return false;
-  const entry = extractExecutedEntrypoint(commandLine, opts.executablePath);
+  const extraNodes = opts.extraNodes ?? configuredNodeExecutables(roots, opts.env, opts.platform);
+  const entry = extractExecutedEntrypoint(commandLine, opts.executablePath, {
+    argv: opts.argv,
+    extraNodes,
+    platform: opts.platform,
+  });
   if (!entry || entry.kind !== "node") return false;
   return isManagedScriptUnderRoots(
     entry.script,
@@ -329,7 +385,12 @@ export function isCodexHelperCommand(commandLine, helperHome, opts = {}) {
 export function isCodexGuardianCommand(commandLine, helperHomes, opts = {}) {
   const roots = normalizeRootList(helperHomes);
   if (!roots.length) return false;
-  const entry = extractExecutedEntrypoint(commandLine, opts.executablePath);
+  const extraNodes = opts.extraNodes ?? configuredNodeExecutables(roots, opts.env, opts.platform);
+  const entry = extractExecutedEntrypoint(commandLine, opts.executablePath, {
+    argv: opts.argv,
+    extraNodes,
+    platform: opts.platform,
+  });
   if (!entry) return false;
   if (entry.args.includes("--quick-launch")) return false;
   if (entry.kind === "node") {
@@ -362,11 +423,15 @@ export function isCodexGuardianCommand(commandLine, helperHomes, opts = {}) {
 export function isCodexManagedProcess(row, helperHomes, opts = {}) {
   const commandLine = String(row?.CommandLine ?? row?.commandLine ?? "");
   const executablePath = String(row?.ExecutablePath ?? row?.executablePath ?? row?.Name ?? row?.name ?? "");
+  const argv = Array.isArray(row?.Argv) ? row.Argv : Array.isArray(row?.argv) ? row.argv : undefined;
   return isCodexGuardianCommand(commandLine, helperHomes, {
     includeWatchHost: true,
     includeLaunchers: true,
     executablePath,
+    argv,
     platform: opts.platform,
+    env: opts.env,
+    extraNodes: opts.extraNodes,
   });
 }
 
@@ -395,7 +460,7 @@ export function classifyCodexLock(raw, opts = {}) {
   ) {
     return { status: "stale", owner };
   }
-  if (!isCodexHelperCommand(commandLine, opts.helperHome, { executablePath: opts.executablePath, platform: opts.platform })) {
+  if (!isCodexHelperCommand(commandLine, opts.helperHome, { executablePath: opts.executablePath, argv: opts.argv, platform: opts.platform, env: opts.env })) {
     return { status: "stale", owner };
   }
   return { status: "owned", owner };
@@ -411,14 +476,20 @@ function pidAlive(pid) {
   }
 }
 
-function linuxCommandLine(pid) {
+function linuxArgv(pid, procRoot = "/proc") {
   try {
-    return readFileSync(`/proc/${Math.trunc(pid)}/cmdline`, "utf8")
-      .split("\0").filter(Boolean)
-      .map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
+    return readFileSync(path.join(procRoot, String(Math.trunc(pid)), "cmdline"), "utf8")
+      .split("\0")
+      .filter(Boolean);
   } catch {
-    return "";
+    return [];
   }
+}
+
+function linuxCommandLine(pid, procRoot = "/proc") {
+  const argv = linuxArgv(pid, procRoot);
+  if (!argv.length) return "";
+  return argv.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
 }
 
 function hasUnreadableProcessText(value) {
@@ -443,7 +514,7 @@ function inspectWindowsProcessByPid(pid) {
   const raw = execFileSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-    { encoding: "utf8", windowsHide: true, timeout: 2_500, maxBuffer: 512 * 1024 },
+    { encoding: "utf8", windowsHide: true, timeout: WINDOWS_CIM_TIMEOUT_MS, maxBuffer: 512 * 1024 },
   ).trim();
   if (!raw || raw === "null") return { found: false };
   if (hasUnreadableProcessText(raw)) {
@@ -479,14 +550,46 @@ export function processCommandLine(pid) {
   }
 }
 
-function linuxStartTicks(pid) {
+let cachedLinuxBootTimeMs;
+
+export function parseLinuxProcessCreatedAtMs(statText, procStatText) {
+  const bootMatch = /^btime\s+(\d+)$/m.exec(String(procStatText ?? ""));
+  if (!bootMatch) return null;
+  const bootMs = Number(bootMatch[1]) * 1_000;
+  const raw = String(statText ?? "");
+  const closeParen = raw.lastIndexOf(")");
+  if (closeParen < 0) return null;
+  const fields = raw.slice(closeParen + 2).trim().split(/\s+/);
+  const startTicks = Number(fields[19]);
+  if (!Number.isFinite(bootMs) || !Number.isFinite(startTicks) || startTicks <= 0) return null;
+  return Math.round(bootMs + (startTicks * 1_000) / LINUX_CLOCK_TICKS_PER_SECOND);
+}
+
+function linuxBootTimeMs(procRoot = "/proc") {
+  if (procRoot === "/proc" && cachedLinuxBootTimeMs !== undefined) return cachedLinuxBootTimeMs;
+  let value = null;
   try {
-    const statText = readFileSync(`/proc/${Math.trunc(pid)}/stat`, "utf8");
+    const match = /^btime\s+(\d+)$/m.exec(readFileSync(path.join(procRoot, "stat"), "utf8"));
+    value = match ? Number(match[1]) * 1_000 : null;
+  } catch {
+    value = null;
+  }
+  if (procRoot === "/proc") cachedLinuxBootTimeMs = value;
+  return value;
+}
+
+function linuxProcessCreatedAtMs(pid, procRoot = "/proc") {
+  try {
+    const bootMs = linuxBootTimeMs(procRoot);
+    if (bootMs == null) return null;
+    const statText = readFileSync(path.join(procRoot, String(Math.trunc(pid)), "stat"), "utf8");
     const closeParen = statText.lastIndexOf(")");
     if (closeParen > 0) {
       const fields = statText.slice(closeParen + 2).trim().split(/\s+/);
       const startTicks = Number(fields[19]);
-      if (Number.isFinite(startTicks) && startTicks > 0) return startTicks;
+      if (Number.isFinite(startTicks) && startTicks > 0) {
+        return Math.round(bootMs + (startTicks * 1_000) / LINUX_CLOCK_TICKS_PER_SECOND);
+      }
     }
   } catch { /* optional */ }
   return null;
@@ -494,12 +597,13 @@ function linuxStartTicks(pid) {
 
 function defaultInspectProcess(pid, platform = process.platform) {
   if (platform === "linux") {
-    const commandLine = linuxCommandLine(pid);
-    const createdAtMs = linuxStartTicks(pid);
+    const argv = linuxArgv(pid);
+    const commandLine = argv.length ? argv.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ") : "";
+    const createdAtMs = linuxProcessCreatedAtMs(pid);
     if (!commandLine) {
-      return pidAlive(pid) ? { found: true, pid, commandLine: "", executablePath: "", createdAtMs } : { found: false };
+      return pidAlive(pid) ? { found: true, pid, commandLine: "", executablePath: "", argv, createdAtMs } : { found: false };
     }
-    return { found: true, pid, commandLine, executablePath: "", createdAtMs };
+    return { found: true, pid, commandLine, executablePath: argv[0] || "", argv, createdAtMs };
   }
   if (platform === "win32") {
     return inspectWindowsProcessByPid(pid);
@@ -548,6 +652,7 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
 
   let commandLine = "";
   let executablePath = "";
+  let argv;
   let createdAtMs = null;
   try {
     if (typeof probes.inspectProcess === "function") {
@@ -557,6 +662,9 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
       }
       commandLine = String(inspected?.commandLine ?? inspected?.CommandLine ?? "");
       executablePath = String(inspected?.executablePath ?? inspected?.ExecutablePath ?? inspected?.name ?? inspected?.Name ?? "");
+      if (Array.isArray(inspected?.argv ?? inspected?.Argv)) {
+        argv = inspected.argv ?? inspected.Argv;
+      }
       const created = Number(inspected?.createdAtMs ?? inspected?.CreatedAtMs);
       createdAtMs = Number.isFinite(created) && created > 0 ? created : null;
     } else if (typeof probes.commandLine === "function") {
@@ -570,6 +678,7 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
       if (!inspected.found) return { status: "stale", reason: "pid-dead", owner, raw };
       commandLine = inspected.commandLine;
       executablePath = inspected.executablePath;
+      argv = inspected.argv;
       createdAtMs = inspected.createdAtMs;
     }
   } catch {
@@ -595,7 +704,9 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
   if (
     !isCodexGuardianCommand(commandLine, helperHomes, {
       executablePath,
+      argv,
       platform: probes.platform,
+      env: probes.env,
     })
   ) {
     return { status: "stale", reason: "pid-reused-unrelated", owner, raw };
@@ -666,8 +777,10 @@ export async function recoverStaleCodexLock(lockPath, helperHome, probes = {}) {
     pidAlive: () => true,
     commandLine,
     executablePath,
+    argv: probes.argv,
     createdAtMs,
     platform: probes.platform,
+    env: probes.env,
   });
   if (state.status !== "stale") return false;
 
@@ -709,62 +822,60 @@ function linuxNodeProcessRows() {
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
-    const command = linuxCommandLine(pid);
-    if (!command) continue;
+    const argv = linuxArgv(pid);
+    if (!argv.length) continue;
+    const command = argv.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
     rows.push({
       ProcessId: pid,
+      ExecutablePath: argv[0] || "",
       CommandLine: command,
-      CreatedAtMs: linuxStartTicks(pid),
+      Argv: argv,
+      CreatedAtMs: linuxProcessCreatedAtMs(pid),
     });
   }
   return rows;
 }
 
-export function buildWindowsGuardianProcessRowsScript() {
+export function buildWindowsGuardianProcessRowsScript(extraNames = []) {
+  const safeExtras = [...new Set(
+    (Array.isArray(extraNames) ? extraNames : [])
+      .map((name) => String(name || "").trim().replace(/\.exe$/i, ""))
+      .filter((name) => name && /^[A-Za-z0-9._-]+$/.test(name) && !NODE_EXE_RE.test(name) && !POWERSHELL_EXE_RE.test(name)),
+  )].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const extraAlt = safeExtras.length ? `|${safeExtras.join("|")}` : "";
   return [
     "$ErrorActionPreference='Stop'",
     "$OutputEncoding=[Text.UTF8Encoding]::new($false)",
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
-    "$p=Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node(-v[0-9.]+(-[0-9a-f]+)?)?|powershell|pwsh)(\\.exe)?$' }",
+    `$p=Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node(-v[0-9.]+(-[0-9a-f]+)?)?|powershell|pwsh${extraAlt})(\\.exe)?$' }`,
     "@($p | ForEach-Object { $c=0; try{$c=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}catch{}; @{ProcessId=[int]$_.ProcessId;Name=[string]$_.Name;ExecutablePath=[string]$_.ExecutablePath;CommandLine=[string]$_.CommandLine;CreatedAtMs=$c} }) | ConvertTo-Json -Compress",
   ].join("; ");
 }
 
-function windowsGuardianProcessRows() {
-  const script = buildWindowsGuardianProcessRowsScript();
+function windowsGuardianProcessRows(roots = [], env = process.env) {
+  const extraNodes = configuredNodeExecutables(roots, env, "win32");
+  const script = buildWindowsGuardianProcessRowsScript([...extraNodes.names]);
   const raw = execFileSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
     {
       encoding: "utf8",
       windowsHide: true,
-      timeout: 5_000,
+      timeout: WINDOWS_CIM_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
     },
   ).trim();
   if (!raw) return [];
-  if (hasUnreadableProcessText(raw)) {
-    throw new Error("unreadable-process-enumeration");
-  }
   if (!raw.startsWith("[") && !raw.startsWith("{")) {
     throw new Error("invalid-process-enumeration");
   }
   const parsed = JSON.parse(raw);
-  const rows = Array.isArray(parsed) ? parsed : [parsed];
-  for (const row of rows) {
-    if (
-      hasUnreadableProcessText(row?.CommandLine) ||
-      hasUnreadableProcessText(row?.ExecutablePath)
-    ) {
-      throw new Error("unreadable-process-enumeration");
-    }
-  }
-  return rows;
+  return Array.isArray(parsed) ? parsed : [parsed];
 }
 
-function defaultListProcessRows(platform = process.platform) {
+function defaultListProcessRows(platform = process.platform, roots = [], env = process.env) {
   if (platform === "linux") return linuxNodeProcessRows();
-  if (platform === "win32") return windowsGuardianProcessRows();
+  if (platform === "win32") return windowsGuardianProcessRows(roots, env);
   return [];
 }
 
@@ -772,11 +883,13 @@ function normalizeProcessRow(row) {
   const pid = Number(row?.ProcessId ?? row?.pid);
   if (!Number.isInteger(pid) || pid <= 0) return null;
   const createdRaw = Number(row?.CreatedAtMs ?? row?.createdAtMs);
+  const argv = Array.isArray(row?.Argv) ? row.Argv : Array.isArray(row?.argv) ? row.argv : undefined;
   return {
     pid,
     name: String(row?.Name ?? row?.name ?? ""),
     executablePath: String(row?.ExecutablePath ?? row?.executablePath ?? ""),
     commandLine: String(row?.CommandLine ?? row?.commandLine ?? ""),
+    ...(argv ? { argv } : {}),
     createdAtMs: Number.isFinite(createdRaw) && createdRaw > 0 ? createdRaw : null,
   };
 }
@@ -791,14 +904,45 @@ function managedRootsFor(helperHome, stableHostRoot, extraRoots = []) {
   return [...new Set(roots)];
 }
 
-function filterManagedGuardianRows(rows, roots, { platform = process.platform, excludePids = new Set([process.pid]) } = {}) {
+function isUnreadableAmbiguousRow(row, extraNodes, platform) {
+  if (!hasUnreadableProcessText(row.commandLine) && !hasUnreadableProcessText(row.executablePath)) {
+    return false;
+  }
+  // If we can unambiguously identify a clean non-Codex script path (only data
+  // arguments contain U+FFFD), do not let an unrelated process block Codex.
+  if (!hasUnreadableProcessText(row.executablePath)) {
+    const entry = extractExecutedEntrypoint(row.commandLine, row.executablePath, {
+      argv: row.argv,
+      extraNodes,
+      platform,
+    });
+    if (
+      entry?.script &&
+      !hasUnreadableProcessText(entry.script) &&
+      !MANAGED_SCRIPT_BASENAMES.has(basenameAny(entry.script).toLowerCase())
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function filterManagedGuardianRows(rows, roots, { platform = process.platform, env = process.env, excludePids = new Set([process.pid]) } = {}) {
   const list = Array.isArray(rows) ? rows : rows ? [rows] : [];
+  const extraNodes = configuredNodeExecutables(roots, env, platform);
   const matched = [];
   for (const rawRow of list) {
     const row = normalizeProcessRow(rawRow);
     if (!row || excludePids.has(row.pid)) continue;
-    if (isCodexManagedProcess(row, roots, { platform })) {
+    if (isCodexManagedProcess(row, roots, { platform, env, extraNodes })) {
+      if (hasUnreadableProcessText(row.commandLine) || hasUnreadableProcessText(row.executablePath)) {
+        throw new Error("unreadable-process-enumeration");
+      }
       matched.push(row);
+      continue;
+    }
+    if (isUnreadableAmbiguousRow(row, extraNodes, platform)) {
+      throw new Error("unreadable-process-enumeration");
     }
   }
   return matched;
@@ -837,11 +981,11 @@ export function buildWindowsVerifiedTerminateScript(row) {
   ].join("; ");
 }
 
-function defaultKillManagedProcess(row, roots, platform = process.platform) {
+function defaultKillManagedProcess(row, roots, platform = process.platform, env = process.env) {
   if (!row || !Number.isInteger(row.pid) || row.pid <= 0 || row.createdAtMs == null) {
     return { status: "unverified" };
   }
-  if (!isCodexManagedProcess(row, roots, { platform })) {
+  if (!isCodexManagedProcess(row, roots, { platform, env })) {
     return { status: "identity-mismatch" };
   }
   if (platform === "win32") {
@@ -849,7 +993,7 @@ function defaultKillManagedProcess(row, roots, platform = process.platform) {
     const out = execFileSync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-      { encoding: "utf8", windowsHide: true, timeout: 4_000, maxBuffer: 256 * 1024 },
+      { encoding: "utf8", windowsHide: true, timeout: WINDOWS_KILL_TIMEOUT_MS, maxBuffer: 256 * 1024 },
     ).trim();
     if (out === "terminated") return { status: "terminated" };
     if (out === "not-found") return { status: "not-found" };
@@ -862,7 +1006,7 @@ function defaultKillManagedProcess(row, roots, platform = process.platform) {
     if (live.createdAtMs == null) return { status: "unverified" };
     if (
       !createdAtMatches(row.createdAtMs, live.createdAtMs) ||
-      !isCodexManagedProcess(live, roots, { platform: "linux" })
+      !isCodexManagedProcess(live, roots, { platform: "linux", env })
     ) {
       return { status: "identity-mismatch" };
     }
@@ -877,11 +1021,11 @@ function defaultKillManagedProcess(row, roots, platform = process.platform) {
   return { status: "unverified" };
 }
 
-async function verifyRowIdentityBeforeKill(row, roots, { platform, inspectProcess }) {
+async function verifyRowIdentityBeforeKill(row, roots, { platform, env = process.env, inspectProcess }) {
   if (!row || row.createdAtMs == null) {
     return { status: "uncertain", reason: "process-identity-unverified" };
   }
-  if (!isCodexManagedProcess(row, roots, { platform })) {
+  if (!isCodexManagedProcess(row, roots, { platform, env })) {
     return { status: "mismatch", reason: "entrypoint-not-managed" };
   }
   if (typeof inspectProcess !== "function") {
@@ -901,11 +1045,13 @@ async function verifyRowIdentityBeforeKill(row, roots, { platform, inspectProces
   if (liveCreatedAtMs == null) {
     return { status: "uncertain", reason: "process-identity-unverified" };
   }
+  const liveArgv = Array.isArray(live?.argv ?? live?.Argv) ? (live.argv ?? live.Argv) : undefined;
   const liveRow = {
     pid: row.pid,
     name: String(live?.name ?? live?.Name ?? row.name ?? ""),
     executablePath: String(live?.executablePath ?? live?.ExecutablePath ?? row.executablePath ?? ""),
     commandLine: String(live?.commandLine ?? live?.CommandLine ?? ""),
+    ...(liveArgv ? { argv: liveArgv } : {}),
     createdAtMs: liveCreatedAtMs,
   };
   if (
@@ -917,7 +1063,7 @@ async function verifyRowIdentityBeforeKill(row, roots, { platform, inspectProces
   }
   if (
     !createdAtMatches(row.createdAtMs, liveCreatedAtMs) ||
-    !isCodexManagedProcess(liveRow, roots, { platform })
+    !isCodexManagedProcess(liveRow, roots, { platform, env })
   ) {
     return { status: "mismatch", reason: "pid-reused-before-kill" };
   }
@@ -931,11 +1077,12 @@ async function verifyRowIdentityBeforeKill(row, roots, { platform, inspectProces
  */
 export function stopInstalledCodexGuardians(helperHome, stableHostRoot, opts = {}) {
   const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
   if (platform !== "win32" && platform !== "linux") return 0;
   const roots = managedRootsFor(helperHome, stableHostRoot, opts.extraRoots);
-  const listProcesses = opts.listProcesses ?? (() => defaultListProcessRows(platform));
+  const listProcesses = opts.listProcesses ?? (() => defaultListProcessRows(platform, roots, env));
   const useCustomKill = typeof opts.killProcess === "function";
-  const killProcess = opts.killProcess ?? ((_pid, row) => defaultKillManagedProcess(row, roots, platform));
+  const killProcess = opts.killProcess ?? ((_pid, row) => defaultKillManagedProcess(row, roots, platform, env));
   const excludePids = new Set(opts.excludePids ?? [process.pid]);
   let rows;
   try {
@@ -943,7 +1090,12 @@ export function stopInstalledCodexGuardians(helperHome, stableHostRoot, opts = {
   } catch {
     return 0;
   }
-  const matched = filterManagedGuardianRows(rows, roots, { platform, excludePids });
+  let matched;
+  try {
+    matched = filterManagedGuardianRows(rows, roots, { platform, env, excludePids });
+  } catch {
+    return 0;
+  }
   let stopped = 0;
   for (const row of matched) {
     if (row.createdAtMs == null) continue;
@@ -969,12 +1121,13 @@ export function stopInstalledCodexGuardians(helperHome, stableHostRoot, opts = {
  */
 export async function stopInstalledCodexGuardiansVerified(helperHome, stableHostRoot, opts = {}) {
   const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
   if (platform !== "win32" && platform !== "linux") {
     return { status: "stopped", reason: "unsupported-platform", stoppedPids: [], remaining: [] };
   }
   const roots = managedRootsFor(helperHome, stableHostRoot, opts.extraRoots);
-  const listProcesses = opts.listProcesses ?? (() => defaultListProcessRows(platform));
-  const killProcess = opts.killProcess ?? ((_pid, row) => defaultKillManagedProcess(row, roots, platform));
+  const listProcesses = opts.listProcesses ?? (() => defaultListProcessRows(platform, roots, env));
+  const killProcess = opts.killProcess ?? ((_pid, row) => defaultKillManagedProcess(row, roots, platform, env));
   const inspectProcess =
     typeof opts.inspectProcess === "function"
       ? opts.inspectProcess
@@ -996,7 +1149,7 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
       }
       return {
         ok: true,
-        matched: filterManagedGuardianRows(rows, roots, { platform, excludePids }),
+        matched: filterManagedGuardianRows(rows, roots, { platform, env, excludePids }),
       };
     } catch {
       return { ok: false, reason: "enumeration-failed" };
@@ -1022,7 +1175,7 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
       }
       const identity = `${row.pid}:${row.createdAtMs}`;
       if (!handledKeys.has(identity)) {
-        const verified = await verifyRowIdentityBeforeKill(row, roots, { platform, inspectProcess });
+        const verified = await verifyRowIdentityBeforeKill(row, roots, { platform, env, inspectProcess });
         if (verified.status === "uncertain") {
           return {
             status: "uncertain",
@@ -1073,21 +1226,26 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
   };
 }
 
-async function acquireUpgradeLock(lockPath, { now = Date.now, pidAlive: aliveFn = pidAlive, staleMs = UPGRADE_LOCK_STALE_MS } = {}) {
+export async function acquireUpgradeLock(lockPath, { now = Date.now, pidAlive: aliveFn = pidAlive, staleMs = UPGRADE_LOCK_STALE_MS } = {}) {
   const resolved = path.resolve(lockPath);
+  const reclaimPath = `${resolved}.reclaim`;
   await fs.mkdir(path.dirname(resolved), { recursive: true });
   const owner = {
     pid: process.pid,
     nonce: crypto.randomUUID(),
     startedAt: new Date(now()).toISOString(),
   };
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+
+  const tryCreateExclusive = async () => {
     let handle;
+    let created = false;
     try {
       handle = await fs.open(resolved, "wx", 0o600);
+      created = true;
       await handle.writeFile(`${JSON.stringify(owner)}\n`, "utf8");
       await handle.close();
       return {
+        nonce: owner.nonce,
         async release() {
           try {
             const raw = await fs.readFile(resolved, "utf8");
@@ -1101,27 +1259,100 @@ async function acquireUpgradeLock(lockPath, { now = Date.now, pidAlive: aliveFn 
       };
     } catch (error) {
       await handle?.close().catch(() => {});
+      if (created) {
+        await fs.rm(resolved, { force: true }).catch(() => {});
+      }
       if (error?.code !== "EEXIST") throw error;
+      return null;
     }
+  };
 
-    let raw = "";
-    let stat = null;
-    try {
-      [raw, stat] = await Promise.all([fs.readFile(resolved, "utf8"), fs.stat(resolved)]);
-    } catch {
-      continue;
-    }
+  const isConfirmedStale = (raw, stat) => {
+    if (now() - stat.mtimeMs < staleMs) return false;
     const existing = parseCodexLockOwner(raw);
-    const fileAge = now() - stat.mtimeMs;
-    if (fileAge < staleMs) return null;
     if (existing) {
       let alive = true;
-      try { alive = aliveFn(existing.pid); } catch { return null; }
-      if (alive) return null;
+      try { alive = aliveFn(existing.pid); } catch { return false; }
+      if (alive) return false;
     }
-    if (!(await quarantineUnchanged(resolved, raw))) return null;
+    return true;
+  };
+
+  const first = await tryCreateExclusive();
+  if (first) return first;
+
+  let raw = "";
+  let stat = null;
+  try {
+    [raw, stat] = await Promise.all([fs.readFile(resolved, "utf8"), fs.stat(resolved)]);
+  } catch (error) {
+    if (error?.code === "ENOENT") return await tryCreateExclusive();
+    return null;
   }
-  return null;
+  if (!isConfirmedStale(raw, stat)) return null;
+
+  // Serialize stale-lock reclamation through a dedicated .reclaim guard
+  // instead of moving upgrade.lock away before comparing its bytes, so a
+  // live lease created by another installer is never displaced or overwritten.
+  const reclaimOwner = {
+    pid: process.pid,
+    nonce: crypto.randomUUID(),
+    startedAt: new Date(now()).toISOString(),
+  };
+  let reclaimAcquired = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let rHandle;
+    let rCreated = false;
+    try {
+      rHandle = await fs.open(reclaimPath, "wx", 0o600);
+      rCreated = true;
+      await rHandle.writeFile(`${JSON.stringify(reclaimOwner)}\n`, "utf8");
+      await rHandle.close();
+      reclaimAcquired = true;
+      break;
+    } catch (error) {
+      await rHandle?.close().catch(() => {});
+      if (rCreated) {
+        await fs.rm(reclaimPath, { force: true }).catch(() => {});
+      }
+      if (error?.code !== "EEXIST") return null;
+      try {
+        const [rRaw, rStat] = await Promise.all([fs.readFile(reclaimPath, "utf8"), fs.stat(reclaimPath)]);
+        if (!isConfirmedStale(rRaw, rStat)) return null;
+        await fs.rm(reclaimPath, { force: true });
+      } catch {
+        return null;
+      }
+    }
+  }
+  if (!reclaimAcquired) return null;
+
+  const reclaimStartedAt = now();
+  try {
+    let currentRaw = "";
+    let currentStat = null;
+    try {
+      [currentRaw, currentStat] = await Promise.all([fs.readFile(resolved, "utf8"), fs.stat(resolved)]);
+    } catch (error) {
+      if (error?.code === "ENOENT") return await tryCreateExclusive();
+      return null;
+    }
+    if (currentRaw !== raw || !isConfirmedStale(currentRaw, currentStat)) {
+      return null;
+    }
+    if (now() - reclaimStartedAt >= staleMs / 2) return null;
+    await fs.rm(resolved, { force: true });
+    return await tryCreateExclusive();
+  } finally {
+    try {
+      const check = await fs.readFile(reclaimPath, "utf8");
+      if (parseCodexLockOwner(check)?.nonce === reclaimOwner.nonce) {
+        await fs.rm(reclaimPath, { force: true });
+      }
+    } catch {
+      /* already released */
+    }
+  }
 }
 
 async function readPendingHandoff(filePath) {
@@ -1175,10 +1406,12 @@ export async function handoffCodexGuardian(opts) {
     upgradeLock = guardianLock ? path.join(path.dirname(guardianLock), "upgrade.lock") : null,
     handoffStatePath = guardianLock ? path.join(path.dirname(guardianLock), "handoff.json") : null,
     pendingHandoffMs = PENDING_HANDOFF_MS,
+    activateRuntime,
     startGuardian,
     timeoutMs = 4_000,
     pollIntervalMs = 200,
     platform = process.platform,
+    env = process.env,
     now = Date.now,
     sleep,
     listProcesses,
@@ -1195,6 +1428,7 @@ export async function handoffCodexGuardian(opts) {
   const lockProbes = {
     now,
     platform,
+    env,
     ...(aliveFn ? { pidAlive: aliveFn } : {}),
     ...(inspectProcess ? { inspectProcess } : {}),
     ...(commandLine ? { commandLine } : {}),
@@ -1257,6 +1491,7 @@ export async function handoffCodexGuardian(opts) {
       timeoutMs,
       pollIntervalMs,
       platform,
+      env,
       now,
       sleep,
       listProcesses,
@@ -1325,6 +1560,7 @@ export async function handoffCodexGuardian(opts) {
       timeoutMs: 0,
       pollIntervalMs,
       platform,
+      env,
       now,
       sleep,
       listProcesses,
@@ -1342,6 +1578,10 @@ export async function handoffCodexGuardian(opts) {
         stoppedPids: stopResult.stoppedPids,
         remaining: recheck.remaining,
       };
+    }
+
+    if (typeof activateRuntime === "function") {
+      await activateRuntime();
     }
 
     const writtenHandoff = await writePendingHandoff(handoffStatePath, {

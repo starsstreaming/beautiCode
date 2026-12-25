@@ -240,7 +240,10 @@ export async function runCli(argv = process.argv.slice(2)) {
       });
     } else if (process.platform === "linux") {
       createCodexAutostartAdapter(path.join(home, "launcher.sh")).removeOwned();
-      await stopManagedGuardians(home);
+      const stopped = await stopManagedGuardians(home);
+      if (stopped.status !== "stopped") {
+        throw new Error(`已移除开机自启，但无法确认旧 Codex 守护进程已退出（${stopped.reason}）。`);
+      }
       const restored = await restoreLinuxCodexPages(home).catch(() => 0);
       if (restored) console.log(`已还原 ${restored} 个打开的 Codex 页面（保存的主题保留）。`);
     }
@@ -266,22 +269,18 @@ export async function runCli(argv = process.argv.slice(2)) {
   });
   try {
     await portable.resolveNodeExecutable({ stableRoot: runtime.hostRoot });
-    await portable.activateStableRuntime(runtime);
   } catch (error) {
     await portable.discardStableRuntime(runtime);
     throw error;
   }
   const watch = path.join(home, "codex-watchdog.mjs");
   const starter = path.join(home, "start-watch.ps1");
-  if (process.platform === "win32") {
-    await portable.writeTextAtomic(starter, portable.renderCodexStarter({ launcher: runtime.launcher }));
-  }
   const namespaceLock = path.join(home, "..", "hosts", "codex", "injector.lock");
   const guardianLock = path.join(home, "..", "hosts", "codex", "guardian.lock");
+  let activated = false;
   if (process.platform === "win32") {
     const runKey = createCodexRunKeyAdapter(starter);
     await runKey.read();
-    await runKey.restore(`powershell.exe -NoProfile -WindowStyle Hidden -File "${starter}"`);
     try {
       const handoff = await handoffCodexGuardian({
         helperHome: home,
@@ -289,41 +288,65 @@ export async function runCli(argv = process.argv.slice(2)) {
         namespaceLock,
         guardianLock,
         timeoutMs: 4_000,
+        activateRuntime: async () => {
+          await portable.activateStableRuntime(runtime);
+          await portable.writeTextAtomic(starter, portable.renderCodexStarter({ launcher: runtime.launcher }));
+          await runKey.restore(`powershell.exe -NoProfile -WindowStyle Hidden -File "${starter}"`);
+          activated = true;
+        },
         startGuardian: () => startIndependentWindows(starter),
       });
       if (!handoff.started) {
+        if (!activated) await portable.discardStableRuntime(runtime).catch(() => {});
         console.warn(
           `旧 Codex 守护状态未确认退出或租约仍被持有（${handoff.reason}），本次跳过启动新实例以避免重复接管。`,
         );
       }
     } catch (error) {
+      if (!activated) {
+        await portable.discardStableRuntime(runtime).catch(() => {});
+        throw error;
+      }
       console.warn(
         `本次未能立即启动后台监视器：${error instanceof Error ? error.message : String(error)}。下次登录时会自动启动。`,
       );
     }
   } else if (process.platform === "linux") {
-    // XDG autostart replaces the scheduled task / Run key; the guardian is
-    // also started now, detached from this terminal.
+    // XDG autostart replaces the scheduled task / Run key; activation and
+    // autostart updates stay inside upgrade.lock so rejected concurrent
+    // installers never overwrite current.json.
     const autostart = createCodexAutostartAdapter(runtime.launcher);
-    autostart.write(portable.renderXdgDesktopEntry({
-      name: "beautiCode Codex background guardian",
-      comment: "Re-applies beautiCode backgrounds to Codex through loopback CDP",
-      launcher: runtime.launcher,
-    }));
     const handoff = await handoffCodexGuardian({
       helperHome: home,
       stableHostRoot: home,
       namespaceLock,
       guardianLock,
       timeoutMs: 6_000,
+      activateRuntime: async () => {
+        await portable.activateStableRuntime(runtime);
+        autostart.write(portable.renderXdgDesktopEntry({
+          name: "beautiCode Codex background guardian",
+          comment: "Re-applies beautiCode backgrounds to Codex through loopback CDP",
+          launcher: runtime.launcher,
+        }));
+        activated = true;
+      },
       startGuardian: () => portable.startDetachedLauncher(runtime.launcher),
     });
     if (!handoff.started) {
+      if (!activated) await portable.discardStableRuntime(runtime).catch(() => {});
       console.warn(
         `旧 Codex 守护状态未确认退出或租约仍被持有（${handoff.reason}），本次跳过启动新实例以避免重复接管。`,
       );
     }
   } else {
+    try {
+      await portable.activateStableRuntime(runtime);
+      activated = true;
+    } catch (error) {
+      await portable.discardStableRuntime(runtime);
+      throw error;
+    }
     await recoverStaleCodexLock(namespaceLock, home).catch(() => false);
     await recoverStaleCodexGuardianLock(guardianLock, [home]).catch(() => false);
     const node = await portable.resolveNodeExecutable({ stableRoot: runtime.hostRoot });

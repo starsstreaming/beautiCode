@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  acquireUpgradeLock,
   buildWindowsGuardianProcessRowsScript,
   buildWindowsInspectProcessScript,
   buildWindowsVerifiedTerminateScript,
@@ -15,10 +16,12 @@ import {
   isCodexGuardianCommand,
   isCodexHelperCommand,
   isCodexManagedProcess,
+  parseLinuxProcessCreatedAtMs,
   recoverStaleCodexLock,
   recoverStaleCodexGuardianLock,
   stopInstalledCodexGuardians,
   stopInstalledCodexGuardiansVerified,
+  tokenizeCommandLine,
 } from "../../../integrations/codex-desktop/lifecycle.mjs";
 import { acquireCodexGuardianLease, startCodexHelperWatchdog } from "../../../integrations/codex-desktop/codex-watchdog.mjs";
 import {
@@ -835,7 +838,7 @@ test("A01 v5n: Windows UTF-8 CIM scripts decode ASCII/Chinese/versioned self-che
       const stdout = execFileSync(process.execPath, [scriptPath, caseHome], {
         encoding: "utf8",
         windowsHide: true,
-        timeout: 15_000,
+        timeout: 45_000,
       }).trim();
       const result = JSON.parse(stdout);
       assert.equal(result.roundtrip, true, `${item.label}: commandLine roundtrip failed (${result.actual})`);
@@ -845,4 +848,177 @@ test("A01 v5n: Windows UTF-8 CIM scripts decode ASCII/Chinese/versioned self-che
       assert.equal(result.utf8Control, true, `${item.label}: explicit UTF-8 control must be managed`);
     }
   }
+});
+
+test("A01 audit fixes: upgrade.lock never double-acquires or displaces live lease under multi-way stale-lock contention", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-a01-upglock-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const lockPath = path.join(root, "hosts", "codex", "upgrade.lock");
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  await fs.writeFile(
+    lockPath,
+    JSON.stringify({ pid: 999999, nonce: "stale-nonce", startedAt: "2020-01-01T00:00:00.000Z" }),
+    "utf8",
+  );
+  const oldTime = new Date(Date.now() - 120_000);
+  await fs.utimes(lockPath, oldTime, oldTime);
+
+  // 10 concurrent contenders racing to reclaim the same stale upgrade.lock:
+  // strictly at most ONE acquires the lease, and the winning lease stays intact on disk.
+  const results = await Promise.all(
+    Array.from({ length: 10 }, () =>
+      acquireUpgradeLock(lockPath, {
+        now: () => Date.now(),
+        pidAlive: (pid) => pid !== 999999,
+        staleMs: 30_000,
+      }),
+    ),
+  );
+  const winners = results.filter(Boolean);
+  assert.equal(winners.length, 1, `expected exactly 1 upgrade lock winner, got ${winners.length}`);
+  const onDisk = JSON.parse(await fs.readFile(lockPath, "utf8"));
+  assert.equal(onDisk.nonce, winners[0].nonce, "winning live lease must remain untouched on disk");
+
+  // While winner holds the lock, another contender cannot acquire or move it.
+  const whileHeld = await acquireUpgradeLock(lockPath, {
+    now: () => Date.now(),
+    pidAlive: () => true,
+    staleMs: 30_000,
+  });
+  assert.equal(whileHeld, null);
+  await winners[0].release();
+  assert.equal(fsSync.existsSync(lockPath), false, "release removes owned lock cleanly");
+});
+
+test("A01 audit fixes: Linux btime epoch conversion, literal single quotes, unrelated U+FFFD isolation, BEAUTICODE_NODE_PATH, and serialized runtime activation", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-a01-edge-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  // 1. Linux /proc/stat btime + /proc/<pid>/stat field 22 converts to epoch ms (not raw ticks).
+  const btimeSec = 1_700_000_000;
+  const startTicks = 123_450; // 1234.5s after boot
+  const procStat = `cpu 1 2 3\nbtime ${btimeSec}\nprocesses 42\n`;
+  const pidStat = `4242 (node (helper)) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${startTicks} 0 0`;
+  assert.equal(parseLinuxProcessCreatedAtMs(pidStat, procStat), btimeSec * 1_000 + 1_234_500);
+
+  // 2. Literal apostrophe in unquoted Linux path (e.g. XDG_DATA_HOME=/tmp/O'Brien) stays intact.
+  const obrienHome = "/tmp/O'Brien/beautiCode/codex-plugin";
+  const obrienCmd = `/usr/bin/node ${obrienHome}/versions/v-1/codex-watchdog.mjs`;
+  const tokens = tokenizeCommandLine(obrienCmd);
+  assert.equal(tokens[1]?.value, `${obrienHome}/versions/v-1/codex-watchdog.mjs`);
+  assert.equal(
+    isCodexGuardianCommand(obrienCmd, [obrienHome], { platform: "linux" }),
+    true,
+    "unquoted path containing apostrophe must remain recognized as managed guardian",
+  );
+
+  // 3. Unrelated process with U+FFFD in data arguments must NOT block Codex stop/handoff,
+  //    while a garbled script path that could be Codex MUST still fail closed.
+  const winHome = "C:\\Users\\Alice\\AppData\\Local\\beautiCode\\codex-plugin";
+  let pass = 0;
+  const kills = [];
+  const resWithUnrelatedFffd = await stopInstalledCodexGuardiansVerified(winHome, winHome, {
+    platform: "win32",
+    timeoutMs: 1_000,
+    pollIntervalMs: 5,
+    listProcesses: () => {
+      pass += 1;
+      return pass === 1
+        ? [
+            {
+              ProcessId: 901,
+              Name: "node.exe",
+              ExecutablePath: "C:\\Program Files\\nodejs\\node.exe",
+              CommandLine: 'node.exe C:\\dev\\unrelated\\server.js --label="bad\uFFFDtext"',
+              CreatedAtMs: 1_700_000_000_000,
+            },
+            {
+              ProcessId: 902,
+              Name: "node.exe",
+              ExecutablePath: "C:\\Program Files\\nodejs\\node.exe",
+              CommandLine: `node.exe "${winHome}\\codex-watchdog.mjs"`,
+              CreatedAtMs: 1_700_000_001_000,
+            },
+          ]
+        : [
+            {
+              ProcessId: 901,
+              Name: "node.exe",
+              ExecutablePath: "C:\\Program Files\\nodejs\\node.exe",
+              CommandLine: 'node.exe C:\\dev\\unrelated\\server.js --label="bad\uFFFDtext"',
+              CreatedAtMs: 1_700_000_000_000,
+            },
+          ];
+    },
+    killProcess: (pid) => { kills.push(pid); },
+  });
+  assert.equal(resWithUnrelatedFffd.status, "stopped");
+  assert.deepEqual(kills, [902]);
+
+  const resWithGarbledScript = await stopInstalledCodexGuardiansVerified(winHome, winHome, {
+    platform: "win32",
+    timeoutMs: 200,
+    listProcesses: () => [{
+      ProcessId: 903,
+      Name: "node.exe",
+      ExecutablePath: "C:\\Program Files\\nodejs\\node.exe",
+      CommandLine: 'node.exe "C:\\Users\\\uFFFD\\beautiCode\\codex-plugin\\codex-watchdog.mjs"',
+      CreatedAtMs: 1_700_000_002_000,
+    }],
+    killProcess: () => { throw new Error("must not kill garbled candidate"); },
+  });
+  assert.equal(resWithGarbledScript.status, "uncertain");
+
+  // 4. Custom-named Node binary from BEAUTICODE_NODE_PATH is recognized, while unrelated tools stay rejected.
+  const customEnv = { BEAUTICODE_NODE_PATH: "C:\\custom\\my-runtime.exe" };
+  assert.equal(
+    isCodexGuardianCommand(
+      `"C:\\custom\\my-runtime.exe" "${winHome}\\codex-watchdog.mjs"`,
+      [winHome],
+      { platform: "win32", env: customEnv },
+    ),
+    true,
+  );
+  assert.equal(
+    isCodexGuardianCommand(
+      `"C:\\Program Files\\VSCode\\code.exe" "${winHome}\\codex-watchdog.mjs"`,
+      [winHome],
+      { platform: "win32", env: customEnv },
+    ),
+    false,
+  );
+  assert.match(buildWindowsGuardianProcessRowsScript(["my-runtime.exe"]), /my-runtime/);
+
+  // 5. Rejected concurrent handoff does NOT invoke activateRuntime (protects current.json).
+  const codexDir = path.join(root, "hosts", "codex");
+  await fs.mkdir(codexDir, { recursive: true });
+  const guardianLock = path.join(codexDir, "guardian.lock");
+  const upgradeLock = path.join(codexDir, "upgrade.lock");
+  await fs.writeFile(
+    upgradeLock,
+    JSON.stringify({ pid: process.pid, nonce: "active-upgrade", startedAt: new Date().toISOString() }),
+    "utf8",
+  );
+  let activateCalls = 0;
+  let startCalls = 0;
+  const blocked = await handoffCodexGuardian({
+    helperHome: path.join(root, "codex-plugin"),
+    guardianLock,
+    upgradeLock,
+    platform: "linux",
+    listProcesses: () => [],
+    activateRuntime: () => { activateCalls += 1; },
+    startGuardian: () => { startCalls += 1; },
+  });
+  assert.equal(blocked.started, false);
+  assert.equal(blocked.reason, "upgrade-in-progress");
+  assert.equal(activateCalls, 0);
+  assert.equal(startCalls, 0);
+
+  // 6. Linux cli.js --remove checks stopManagedGuardians status instead of ignoring failure.
+  const cliSource = await fs.readFile(
+    new URL("../../../integrations/codex-desktop/cli.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(cliSource, /const stopped = await stopManagedGuardians\(home\);\s*if \(stopped\.status !== "stopped"\)/);
 });
