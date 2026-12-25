@@ -33,6 +33,8 @@ const CODEX_CLI_EXEC_PATTERNS = [
 
 const CODEX_CLI_SUBCOMMANDS = new Set([
   "app-server",
+  "exec-server",
+  "remote-control",
   "mcp-server",
   "mcp",
   "exec",
@@ -48,23 +50,36 @@ const CODEX_CLI_SUBCOMMANDS = new Set([
   "review",
 ]);
 
-const CODEX_CLI_SHORT_FLAGS = new Set(["-c", "-m", "-s", "-a", "-C", "-p"]);
+const CODEX_CLI_SHORT_FLAGS = new Set(["-c", "-i", "-m", "-s", "-a", "-C", "-p"]);
 
 const CODEX_CLI_VALUE_FLAGS = new Set([
   "--config",
+  "--image",
   "--model",
+  "--local-provider",
   "--profile",
   "--enable",
   "--disable",
   "--sandbox",
   "--ask-for-approval",
   "--cd",
+  "--add-dir",
+  "--remote",
+  "--remote-auth-token-env",
 ]);
 
 const CODEX_CLI_LONG_FLAGS = new Set([
   ...CODEX_CLI_VALUE_FLAGS,
+  "--oss",
+  "--search",
+  "--no-alt-screen",
+  "--no-daemon",
+  "--strict-config",
+  "--worktree",
+  "--approve-for-me",
   "--full-auto",
   "--dangerously-bypass-approvals-and-sandbox",
+  "--dangerously-bypass-hook-trust",
 ]);
 
 const DESKTOP_VALUE_FLAGS = new Set([

@@ -628,3 +628,34 @@ test("BeautiSession applies image against mock CDP", async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("Codex process scan excludes CLI global value flags before app-server while preserving desktop paths", () => {
+  const cliExe = "C:\\Tools\\Codex.exe";
+  for (const args of [
+    "--add-dir C:\\repo app-server",
+    "-i C:\\shot.png app-server",
+    "--image C:\\shot.png app-server",
+    "--local-provider ollama app-server",
+    "--remote ws://127.0.0.1:8080 app-server",
+    "--remote-auth-token-env MY_TOK app-server",
+    "--oss app-server",
+    "--search app-server",
+    "exec-server",
+    "remote-control",
+  ]) {
+    assert.equal(
+      looksLikeCodexMain(`"${cliExe}" ${args}`, "Codex.exe", cliExe),
+      false,
+      args,
+    );
+  }
+  const desktopExe = "C:\\Users\\bin\\AppData\\Local\\Programs\\Codex\\Codex.exe";
+  assert.equal(
+    looksLikeCodexMain(
+      `"${desktopExe}" --user-data-dir="C:\\Users\\O'Brien\\app-server"`,
+      "Codex.exe",
+      desktopExe,
+    ),
+    true,
+  );
+});
