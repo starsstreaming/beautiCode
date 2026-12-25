@@ -307,13 +307,13 @@ test("Codex health-to-Doctor pipeline classifies actively cleared background as 
   };
   const healthRunner = createHealthRunner({
     hosts: ["codex"],
-    defaultOptions: (opts) => ({ platform: "win32", home: root, env, runtimeRoot, ...opts }),
+    defaultOptions: (opts) => ({ platform: process.platform, home: root, env, runtimeRoot, ...opts }),
     getHostStatus: () => ({ installed: true }),
     runCodexHealth: async () => probePayload,
   });
   const doctor = createDoctor({
     hosts: ["codex"],
-    defaultOptions: (opts) => ({ platform: "win32", home: root, env, runtimeRoot, ...opts }),
+    defaultOptions: (opts) => ({ platform: process.platform, home: root, env, runtimeRoot, ...opts }),
     detectHostAvailability: () => ({ available: true }),
     getHostStatus: () => ({ installed: true, runtimeReady: true, missingRuntime: [] }),
     runHostHealth: (host, opts) => healthRunner.runHostHealth(host, opts),
