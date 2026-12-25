@@ -26,7 +26,7 @@ const CODEX_CLI_EXEC_PATTERNS = [
   /(?:^|\/)node_modules\/(?:@openai\/codex(?:-[^/]+)?\/|\.bin\/)/,
   /(?:^|\/)@openai\/codex(?:-[^/]+)?\/.*\/codex(?:\.exe)?$/,
   // Confirmed CLI tool binary directories (immediate parent bin/shims/npm dir,
-  // never arbitrary ancestor directories like C:\Users\bin\AppData\Local\Programs\Codex\Codex.exe).
+  // never arbitrary ancestor directories named "bin" in a user profile path).
   /(?:^|\/)(?:\.cargo|\.local|\.bun|\.volta|\.pnpm|\.npm-global|homebrew|linuxbrew|usr\/local|usr)\/bin\/codex(?:\.exe)?$/,
   /(?:^|\/)(?:scoop\/shims|\.asdf\/shims|appdata\/roaming\/npm)\/codex(?:\.exe|\.cmd)?$/,
 ];
