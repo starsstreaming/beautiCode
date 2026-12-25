@@ -435,6 +435,15 @@ test("Codex process scan filters standalone CLI while preserving desktop builds"
     true,
   );
   // Real app-server subcommand, resources helper, and --type child remain excluded.
+  for (const name of ["Codex.exe", "ChatGPT.exe"]) {
+    const exe = "C:\\Apps\\" + name;
+    const isMain = (args) => looksLikeCodexMain('"' + exe + '" ' + args, name, exe);
+    for (const args of [
+      "--profile dev app-server", "-p dev app-server", "--enable feature app-server",
+      "--user-data-dir=C:\\O'Brien --type utility", "--profile-directory --type=renderer",
+    ]) assert.equal(isMain(args), false, args);
+    assert.equal(isMain("--user-data-dir=C:\\O'Brien --profile-directory 'app-server'"), true);
+  }
   assert.equal(
     looksLikeCodexMain(
       '"C:\\Apps\\Codex.exe" app-server',

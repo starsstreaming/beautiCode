@@ -48,16 +48,23 @@ const CODEX_CLI_SUBCOMMANDS = new Set([
   "review",
 ]);
 
-const CODEX_CLI_SHORT_FLAGS = new Set(["-c", "-m", "-s", "-a", "-C"]);
+const CODEX_CLI_SHORT_FLAGS = new Set(["-c", "-m", "-s", "-a", "-C", "-p"]);
 
-const CODEX_CLI_LONG_FLAGS = new Set([
+const CODEX_CLI_VALUE_FLAGS = new Set([
   "--config",
   "--model",
+  "--profile",
+  "--enable",
+  "--disable",
   "--sandbox",
   "--ask-for-approval",
+  "--cd",
+]);
+
+const CODEX_CLI_LONG_FLAGS = new Set([
+  ...CODEX_CLI_VALUE_FLAGS,
   "--full-auto",
   "--dangerously-bypass-approvals-and-sandbox",
-  "--cd",
 ]);
 
 const DESKTOP_VALUE_FLAGS = new Set([
@@ -138,10 +145,20 @@ function tokenizeArgs(argsText: string): string[] {
         i++;
         continue;
       }
-      if (ch === '"' || ch === "'") {
+      if (ch === '"') {
         quote = ch;
         i++;
         continue;
+      }
+      // Single quotes inside a Windows path (O'Brien) are literal, not
+      // delimiters that can hide the next --type switch.
+      if (ch === "'" && (!token || (token.startsWith("-") && token.indexOf("=") === token.length - 1))) {
+        const close = argsText.indexOf("'", i + 1);
+        if (close > i && (close + 1 === argsText.length || /\s/.test(argsText[close + 1]!))) {
+          quote = ch;
+          i++;
+          continue;
+        }
       }
       if (/\s/.test(ch)) break;
       token += ch;
@@ -178,19 +195,22 @@ function inspectCodexArgs(argsText: string): {
       const eq = raw.indexOf("=");
       const flag = eq > 0 ? raw.slice(0, eq) : raw;
       const lowerFlag = flag.toLowerCase();
+      const hasNextValue = eq < 0 && i + 1 < tokens.length && !tokens[i + 1]!.startsWith("-");
       if (lowerFlag === "--type") {
         isChildType = true;
-        if (eq < 0 && i + 1 < tokens.length) i += 1;
+        if (hasNextValue) i += 1;
         continue;
       }
       if (flag.startsWith("--")) {
         if (CODEX_CLI_LONG_FLAGS.has(lowerFlag)) {
           hasCliFlag = true;
-        } else if (eq < 0 && DESKTOP_VALUE_FLAGS.has(lowerFlag) && i + 1 < tokens.length) {
+          if (hasNextValue && CODEX_CLI_VALUE_FLAGS.has(lowerFlag)) i += 1;
+        } else if (hasNextValue && DESKTOP_VALUE_FLAGS.has(lowerFlag)) {
           i += 1;
         }
       } else if (CODEX_CLI_SHORT_FLAGS.has(flag)) {
         hasCliFlag = true;
+        if (hasNextValue) i += 1;
       }
       continue;
     }
