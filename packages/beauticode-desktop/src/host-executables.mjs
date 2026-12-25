@@ -13,44 +13,51 @@ export function codexPluginHome({ env, platform, home }) {
   return path.join(home, ".beauticode", "codex-plugin");
 }
 
+function joinWinPath(base, ...parts) {
+  if (process.platform !== "win32" && typeof base === "string" && base.startsWith("/")) {
+    return path.posix.join(base, ...parts);
+  }
+  return path.win32.join(base, ...parts);
+}
+
 function windowsExecutableCandidates(host, env, home) {
-  const local = env.LOCALAPPDATA || path.win32.join(home, "AppData", "Local");
+  const local = env.LOCALAPPDATA || joinWinPath(home, "AppData", "Local");
   const programFiles = env.ProgramFiles || "C:\\Program Files";
   const programFilesX86 = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
   if (host === "codex") return [
-    path.win32.join(local, "Programs", "ChatGPT", "ChatGPT.exe"),
-    path.win32.join(local, "Programs", "chatgpt", "ChatGPT.exe"),
-    path.win32.join(local, "Programs", "Codex", "Codex.exe"),
-    path.win32.join(local, "Programs", "codex", "Codex.exe"),
-    path.win32.join(local, "OpenAI", "Codex", "Codex.exe"),
-    path.win32.join(local, "OpenAI", "ChatGPT", "ChatGPT.exe"),
-    path.win32.join(local, "Codex", "app", "Codex.exe"),
-    path.win32.join(programFiles, "Codex", "Codex.exe"),
-    path.win32.join(programFiles, "ChatGPT", "ChatGPT.exe"),
-    path.win32.join(programFilesX86, "ChatGPT", "ChatGPT.exe"),
+    joinWinPath(local, "Programs", "ChatGPT", "ChatGPT.exe"),
+    joinWinPath(local, "Programs", "chatgpt", "ChatGPT.exe"),
+    joinWinPath(local, "Programs", "Codex", "Codex.exe"),
+    joinWinPath(local, "Programs", "codex", "Codex.exe"),
+    joinWinPath(local, "OpenAI", "Codex", "Codex.exe"),
+    joinWinPath(local, "OpenAI", "ChatGPT", "ChatGPT.exe"),
+    joinWinPath(local, "Codex", "app", "Codex.exe"),
+    joinWinPath(programFiles, "Codex", "Codex.exe"),
+    joinWinPath(programFiles, "ChatGPT", "ChatGPT.exe"),
+    joinWinPath(programFilesX86, "ChatGPT", "ChatGPT.exe"),
   ];
   if (host === "workbuddy") return [
-    path.win32.join(local, "Programs", "WorkBuddy", "WorkBuddy.exe"),
-    path.win32.join(local, "WorkBuddy", "WorkBuddy.exe"),
-    path.win32.join(programFiles, "WorkBuddy", "WorkBuddy.exe"),
-    path.win32.join(programFilesX86, "WorkBuddy", "WorkBuddy.exe"),
+    joinWinPath(local, "Programs", "WorkBuddy", "WorkBuddy.exe"),
+    joinWinPath(local, "WorkBuddy", "WorkBuddy.exe"),
+    joinWinPath(programFiles, "WorkBuddy", "WorkBuddy.exe"),
+    joinWinPath(programFilesX86, "WorkBuddy", "WorkBuddy.exe"),
   ];
   if (host === "cursor") return [
-    path.win32.join(local, "Programs", "cursor", "Cursor.exe"),
-    path.win32.join(programFiles, "Cursor", "Cursor.exe"),
-    path.win32.join(programFilesX86, "Cursor", "Cursor.exe"),
+    joinWinPath(local, "Programs", "cursor", "Cursor.exe"),
+    joinWinPath(programFiles, "Cursor", "Cursor.exe"),
+    joinWinPath(programFilesX86, "Cursor", "Cursor.exe"),
   ];
   if (host === "doubao") return [
     // Pre-install detection runs before the desktop adapter is loaded.
-    path.win32.join(local, "Doubao", "Application", "app", "Doubao.exe"),
-    path.win32.join(local, "Doubao", "Application", "Doubao.exe"),
-    path.win32.join(local, "Doubao", "Doubao.exe"),
-    path.win32.join(local, "Programs", "Doubao", "Doubao.exe"),
-    path.win32.join(programFiles, "Doubao", "Doubao.exe"),
+    joinWinPath(local, "Doubao", "Application", "app", "Doubao.exe"),
+    joinWinPath(local, "Doubao", "Application", "Doubao.exe"),
+    joinWinPath(local, "Doubao", "Doubao.exe"),
+    joinWinPath(local, "Programs", "Doubao", "Doubao.exe"),
+    joinWinPath(programFiles, "Doubao", "Doubao.exe"),
     "D:\\Doubao\\app\\Doubao.exe",
   ];
   if (host === "doubaowork") return [
-    path.win32.join(local, "DoubaoWork", "Application", "app", "DoubaoWork.exe"),
+    joinWinPath(local, "DoubaoWork", "Application", "app", "DoubaoWork.exe"),
   ];
   return [];
 }
