@@ -150,12 +150,12 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
 <span class="bc-row-desc">隐藏浏览器标签页和地址栏，Esc 退出</span>
 </div><div class="bc-control"><button type="button" class="bc-btn bc-pill" data-act="fullscreen" aria-pressed="false">进入全屏</button></div></div>
 <div class="bc-row" data-row="page-material"><div class="bc-row-text">
-<span class="bc-row-title">页面材质</span>
-<span class="bc-row-desc">给插件页、技能页等页面铺一层材质，0% 关闭</span>
+<span class="bc-row-title">页面透明度</span>
+<span class="bc-row-desc">给插件页、技能页等页面铺一层灰幕，100% 时关闭</span>
 </div><div class="bc-control">
 <span class="bc-slider">
-<input type="range" class="bc-range bc-page-material-slider" min="0" max="100" step="1" value="30" aria-label="页面材质"/>
-<span class="bc-range-value bc-page-material-value">30%</span>
+<input type="range" class="bc-range bc-page-material-slider" min="0" max="100" step="1" value="70" aria-label="页面透明度"/>
+<span class="bc-range-value bc-page-material-value">70%</span>
 </span>
 <button type="button" class="bc-page-material-reset" data-act="page-material-reset" aria-label="恢复默认" title="恢复默认">${RESET_ICON}</button>
 </div></div>
@@ -229,7 +229,7 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
 <div class="bc-row" data-row="page-blur"><div class="bc-row-text">
 <span class="bc-row-title">页面模糊</span>
 <span class="bc-row-desc">给页面加模糊；关闭后页面只保留底色</span>
-<span class="bc-row-hint" hidden>需要页面材质 &gt;0</span>
+<span class="bc-row-hint" hidden>需要页面透明度低于 100%</span>
 </div><div class="bc-control">
 <button type="button" class="bc-pill bc-page-blur-toggle" data-act="page-blur" aria-pressed="true">已开</button>
 <button type="button" class="bc-page-blur-reset" data-act="page-blur-reset" aria-label="恢复默认" title="恢复默认">${RESET_ICON}</button>
@@ -398,7 +398,8 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
   }
 
   function renderMaterial() {
-    renderRange(pageMaterialSlider, pageMaterialValue, material.page, "%");
+    // The saved page strength is the opacity of the gray scrim.
+    renderRange(pageMaterialSlider, pageMaterialValue, 100 - material.page, "%");
     renderRange(alphaStepSlider, alphaStepValue, material.alphaStep, "%");
     renderRange(blurStepSlider, blurStepValue, material.blurStep, "px");
     renderRange(maxBlurSlider, maxBlurValue, material.maxBlur, "px");
@@ -1174,7 +1175,7 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
   renderReadability();
   pageMaterialSlider.addEventListener("input", (event) => {
     event.stopPropagation();
-    setMaterialValue("page", pageMaterialSlider.value);
+    setMaterialValue("page", 100 - Number(pageMaterialSlider.value));
   });
   pageMaterialReset.addEventListener("click", (event) => {
     event.stopPropagation();

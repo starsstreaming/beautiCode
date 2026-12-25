@@ -202,6 +202,16 @@ function publicStatus(current, modes, clients, clientStates) {
   };
 }
 
+// DSH 0.3 admits every route before the handler. A missing auth means
+// "session required" and the server answers 401 "unauthorized" without
+// calling us, which disables background apply, the settings actions, and
+// the event stream together. These routes are not part of that login:
+// they keep the loopback, bearer-token, and desktop-key checks below.
+// "anonymous" still has to pass the host's own loopback and Origin fence.
+function registerBridgeRoute(webServer, route) {
+  return webServer.register(route.auth == null ? { ...route, auth: "anonymous" } : route);
+}
+
 export function apply(ctx, config = {}) {
   const browserInjection = createBrowserInjection();
   const isSameOrigin = (req) => browserInjection.isSameOrigin(req);
@@ -252,8 +262,8 @@ export function apply(ctx, config = {}) {
           }
           return null;
         },
-      }).map((route) => ctx.webServer.register(route)),
-      ctx.webServer.register({
+      }).map((route) => registerBridgeRoute(ctx.webServer, route)),
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/transport.js",
         handler: async (req, res) => {
@@ -270,7 +280,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/version",
         handler: async (req, res) => {
@@ -290,7 +300,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true, ...identity });
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/atmosphere.js",
         handler: async (req, res) => {
@@ -307,7 +317,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         // Keep the existing route while serving the canonical lossless WebP.
         path: "/__beauticode/themes/bg-canvas.png",
@@ -330,7 +340,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/themes/ice-frost.png",
         handler: async (req, res) => {
@@ -352,7 +362,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/client.js",
         handler: async (req, res) => {
@@ -374,7 +384,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/gallery.js",
         handler: async (req, res) => {
@@ -391,7 +401,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/console.js",
         handler: async (req, res) => {
@@ -408,72 +418,72 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/status",
         handler: (req, res) => ui.status(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/import",
         handler: (req, res) => ui.importFile(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/pick",
         handler: (req, res) => ui.pickMedia(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/import-selected",
         handler: (req, res) => ui.importSelected(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/clear",
         handler: (req, res) => ui.clear(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/mode",
         handler: (req, res) => ui.mode(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/theme/use",
         handler: (req, res) => ui.useTheme(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/theme/delete",
         handler: (req, res) => ui.deleteTheme(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/preset",
         handler: (req, res) => ui.applyPreset(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/gallery/config",
         handler: (req, res) => ui.galleryConfig(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/gallery/catalog",
         handler: (req, res) => ui.galleryCatalog(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/gallery/operation",
         handler: (req,res) => ui.galleryOperation(req,res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ui/gallery/install",
         handler: (req, res) => ui.galleryInstall(req, res),
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/events",
         handler: (req, res) => {
@@ -509,7 +519,7 @@ export function apply(ctx, config = {}) {
           });
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/apply",
         handler: async (req, res) => {
@@ -542,7 +552,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true });
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/mode",
         handler: async (req, res) => {
@@ -574,7 +584,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true, modes: { ...modes } });
         },
       }),
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/status",
         handler: async (req, res) => {
@@ -594,7 +604,7 @@ export function apply(ctx, config = {}) {
       // /status. Guarded by isSameOrigin() plus binding to a live SSE
       // session for the given clientId; clientId is a public correlation
       // id, not a secret.
-      ctx.webServer.register({
+      registerBridgeRoute(ctx.webServer, {
         kind: "exact",
         path: "/__beauticode/ack",
         handler: async (req, res) => {

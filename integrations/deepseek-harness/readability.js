@@ -168,10 +168,12 @@
   style.textContent = `
 html[data-bc-active="true"] body{
   --bc-material-base:var(--dsw-static-neutral-bluish-800,#232833);
+  --bc-page-scrim:#3a3a3a;
   --bc-text-halo:#000;
 }
 html[data-bc-active="true"][data-bc-resolved-tone="light"] body{
   --bc-material-base:var(--dsw-static-neutral-bluish-00,#fff);
+  --bc-page-scrim:#c8c8c8;
   --bc-text-halo:#fff;
 }
 /* CSS defaults mirror the storage defaults; JS overrides --bc-material-alpha
@@ -187,6 +189,11 @@ html[data-bc-active="true"] [data-bc-material-root],
 html[data-bc-active="true"] [data-bc-material-layer]{
   --bc-material-fill:color-mix(in srgb,var(--bc-material-base,#232833) calc(var(--bc-material-alpha,1) * 100%),transparent);
   background-color:var(--bc-material-fill);
+}
+
+/* The page takes a single gray scrim. Panel fills still follow the host tone. */
+html[data-bc-active="true"] [data-bc-material-root="page"]{
+  background-color:color-mix(in srgb,var(--bc-page-scrim) calc(var(--bc-material-alpha) * 100%),transparent);
 }
 
 /* Panel roots and nested layers repaint the seven surface tokens so menus,

@@ -88,6 +88,7 @@ async function surface(page, selector, pseudo = null) {
     const context = document.createElement("canvas").getContext("2d");
     context.fillStyle = style.backgroundColor;
     context.fillRect(0, 0, 1, 1);
+    const pixel = [...context.getImageData(0, 0, 1, 1).data];
     const attributes = {};
     for (const name of [
       "data-bc-material-root",
@@ -100,7 +101,8 @@ async function surface(page, selector, pseudo = null) {
     }
     return {
       background: style.backgroundColor,
-      alpha: context.getImageData(0, 0, 1, 1).data[3],
+      alpha: pixel[3],
+      rgb: pixel.slice(0, 3),
       filter: style.filter,
       backdrop: style.backdropFilter || style.webkitBackdropFilter || "none",
       // Computed values inherit custom properties from the root, so they cannot
@@ -273,6 +275,19 @@ browserTest("page mode: page 30% + blur on, panels 60% + 3.69px", async (t) => {
     { page: 2.4, panel: 3.69 });
   assert.equal(await page.evaluate(() => globalThis.BeauticodeReadableSurfaces.getPageBlur()), true);
   assert.equal(await page.evaluate(() => globalThis.BeauticodeReadableSurfaces.get()), 60);
+});
+
+browserTest("page transparency paints one neutral gray scrim in each appearance", async (t) => {
+  const page = await open(t, { pageStrength: 45 });
+  const dark = await surface(page, '[data-bc-material-root="page"]');
+  assert.ok(dark.alpha >= 114 && dark.alpha <= 116);
+  assert.deepEqual(dark.rgb, [dark.rgb[0], dark.rgb[0], dark.rgb[0]]);
+  await page.evaluate(() => { document.documentElement.dataset.bcResolvedTone = "light"; });
+  const light = await surface(page, '[data-bc-material-root="page"]');
+  assert.deepEqual(light.rgb, [light.rgb[0], light.rgb[0], light.rgb[0]]);
+  assert.ok(light.rgb[0] > dark.rgb[0]);
+  assert.equal(light.alpha, dark.alpha);
+  assert.equal((await surface(page, '[data-plugin-panel]')).alpha, 0);
 });
 
 browserTest("conversation mode: no page material; composer and pending cards get 2px", async (t) => {

@@ -411,8 +411,9 @@ test("the material rows start at their defaults and apply them on load", async (
   const pageMaterial = page.querySelector(".bc-page-material-slider");
   assert.equal(pageMaterial.getAttribute("min"), "0");
   assert.equal(pageMaterial.getAttribute("max"), "100");
-  assert.equal(pageMaterial.value, "30");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "30%");
+  assert.equal(pageMaterial.value, "70");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "70%");
+  assert.equal(pageMaterial.getAttribute("aria-label"), "页面透明度");
   assert.match(page.innerHTML, /插件页、技能页/, "the row says which pages it covers");
   assert.equal(
     page.querySelector(".bc-readability-slider").value,
@@ -451,10 +452,10 @@ test("each material slider writes its key, its variable and its label", async ()
   const page = pageEl(document);
   const root = rootEl(document);
 
-  dragSlider(page.querySelector(".bc-page-material-slider"), 45);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 55);
   assert.equal(runtime.storage.getItem("beauticode-page-material"), "45");
   assert.equal(root.style.getPropertyValue("--bc-page-material-strength"), "45");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "45%");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "55%");
   assert.equal(
     runtime.storage.getItem("beauticode-readable-surfaces"),
     null,
@@ -490,7 +491,7 @@ test("material values are clamped to the range each row offers", async () => {
   const page = pageEl(document);
   const root = rootEl(document);
   dragSlider(page.querySelector(".bc-page-material-slider"), 140);
-  assert.equal(runtime.storage.getItem("beauticode-page-material"), "100");
+  assert.equal(runtime.storage.getItem("beauticode-page-material"), "0");
   assert.equal(page.querySelector(".bc-page-material-value").textContent, "100%");
   dragSlider(page.querySelector(".bc-alpha-step-slider"), 40);
   assert.equal(runtime.storage.getItem("beauticode-material-alpha-step"), "30");
@@ -517,14 +518,14 @@ test("the material reset arrows write the ADR defaults", async () => {
   navCell(document).click();
 
   const page = pageEl(document);
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "70%", "stored values win over defaults");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "30%", "stored opacity is shown as transparency");
   assert.equal(page.querySelector(".bc-alpha-step-value").textContent, "20%");
   assert.equal(page.querySelector(".bc-blur-step-value").textContent, "5px");
   assert.equal(page.querySelector(".bc-max-blur-value").textContent, "12px");
 
   page.querySelector('[data-act="page-material-reset"]').click();
   assert.equal(storage.getItem("beauticode-page-material"), "30");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "30%");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "70%");
   page.querySelector('[data-act="alpha-step-reset"]').click();
   assert.equal(storage.getItem("beauticode-material-alpha-step"), "8");
   assert.equal(page.querySelector(".bc-alpha-step-value").textContent, "8%");
@@ -684,7 +685,7 @@ test("the page blur reset arrow writes the on default", async () => {
  * explains itself instead of storing an option with no effect. The preference
  * survives: turning the page material back on restores it.
  */
-test("page 0% disables the page blur and says why", async () => {
+test("100% page transparency disables page blur and says why", async () => {
   const document = createConsoleDocument();
   mountSettingsDialog(document);
   const runtime = await loadConsole(document);
@@ -697,11 +698,11 @@ test("page 0% disables the page blur and says why", async () => {
   assert.equal(toggle.textContent, "已开");
   assert.equal(root.dataset.bcPageBlur, "true");
 
-  dragSlider(page.querySelector(".bc-page-material-slider"), 0);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 100);
   assert.equal(toggle.disabled, true, "the switch is unavailable without a page plate");
   assert.equal(reset.disabled, true);
   assert.equal(page.querySelector(".bc-row-hint").hidden, false);
-  assert.match(page.innerHTML, /需要页面材质/);
+  assert.match(page.innerHTML, /需要页面透明度低于 100%/);
   assert.equal(root.dataset.bcPageBlur, undefined, "no page flag while the page channel is off");
   toggle.click();
   assert.equal(
@@ -711,7 +712,7 @@ test("page 0% disables the page blur and says why", async () => {
   );
   assert.equal(toggle.textContent, "已开", "the row still shows the preference");
 
-  dragSlider(page.querySelector(".bc-page-material-slider"), 30);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 70);
   assert.equal(toggle.disabled, false);
   assert.equal(reset.disabled, false);
   assert.equal(page.querySelector(".bc-row-hint").hidden, true);
@@ -880,7 +881,7 @@ test("only the literal false turns the page blur off", async () => {
  * The two 0% opt-outs are independent: page 0% drops only the page channel and
  * panel 0% only the panel channel, exactly as ADR 0011 §3.3 defines them.
  */
-test("0% page material drops only the page channel", async () => {
+test("100% page transparency drops only the page channel", async () => {
   const document = createConsoleDocument();
   mountSettingsDialog(document);
   const storage = createMemoryStorage();
@@ -890,7 +891,7 @@ test("0% page material drops only the page channel", async () => {
 
   const page = pageEl(document);
   const root = rootEl(document);
-  dragSlider(page.querySelector(".bc-page-material-slider"), 0);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 100);
   assert.equal(storage.getItem("beauticode-page-material"), "0");
   assert.equal(root.dataset.bcPageMaterial, undefined, "the page gate is removed, not set to false");
   assert.equal(root.style.getPropertyValue("--bc-page-material-strength"), "");
@@ -898,7 +899,7 @@ test("0% page material drops only the page channel", async () => {
   assert.equal(storage.getItem("beauticode-readable-surfaces"), null);
   assert.equal(page.querySelector(".bc-readability-slider").value, "60");
 
-  dragSlider(page.querySelector(".bc-page-material-slider"), 30);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 70);
   assert.equal(root.dataset.bcPageMaterial, "true");
   assert.equal(root.style.getPropertyValue("--bc-page-material-strength"), "30");
 });
@@ -942,8 +943,8 @@ test("another window's material changes re-render the rows", async () => {
   const page = pageEl(document);
   const root = rootEl(document);
   runtime.emitStorage("beauticode-page-material", "55");
-  assert.equal(page.querySelector(".bc-page-material-slider").value, "55");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "55%");
+  assert.equal(page.querySelector(".bc-page-material-slider").value, "45");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "45%");
   assert.equal(root.style.getPropertyValue("--bc-page-material-strength"), "55");
 
   runtime.emitStorage("beauticode-material-alpha-step", "12");
@@ -954,7 +955,7 @@ test("another window's material changes re-render the rows", async () => {
   assert.equal(page.querySelector(".bc-max-blur-value").textContent, "10px");
 
   runtime.emitStorage("beauticode-unrelated", "x");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "55%", "unrelated keys are ignored");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "45%", "unrelated keys are ignored");
 
   // In production readability.js' own storage listener runs first and publishes
   // the new strength; the console only has to refresh the label.
@@ -975,7 +976,7 @@ test("invalid stored material values fall back to the ADR defaults", async () =>
   navCell(document).click();
 
   const page = pageEl(document);
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "30%", "unparsable falls back");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "70%", "unparsable falls back");
   assert.equal(page.querySelector(".bc-alpha-step-value").textContent, "0%", "out of range is clamped");
   assert.equal(page.querySelector(".bc-blur-step-value").textContent, "8px", "too large is clamped");
   assert.equal(page.querySelector(".bc-max-blur-value").textContent, "8px", "unparsable falls back");
@@ -1054,11 +1055,11 @@ test("the console drives the layered preferences through readability.js' API", a
   const page = pageEl(document);
   assert.equal(
     page.querySelector(".bc-page-material-value").textContent,
-    "35%",
+    "65%",
     "the row reads the live state, not the markup default",
   );
 
-  dragSlider(page.querySelector(".bc-page-material-slider"), 60);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 40);
   assert.deepEqual(api.calls.at(-1), ["setPage", 60], "the slider goes through the live API");
   assert.equal(storage.getItem("beauticode-page-material"), "60");
   assert.equal(root.style.getPropertyValue("--bc-page-material-strength"), "60");
@@ -1076,7 +1077,7 @@ test("the console drives the layered preferences through readability.js' API", a
   page.querySelector('[data-act="page-material-reset"]').click();
   assert.deepEqual(api.calls.at(-1), ["setPage", 30]);
   assert.equal(storage.getItem("beauticode-page-material"), "30");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "30%");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "70%");
 });
 
 /**
@@ -1147,10 +1148,10 @@ test("a broken material bridge falls back to the standalone write", async () => 
 
   navCell(document).click();
   const page = pageEl(document);
-  dragSlider(page.querySelector(".bc-page-material-slider"), 40);
+  dragSlider(page.querySelector(".bc-page-material-slider"), 60);
   assert.equal(storage.getItem("beauticode-page-material"), "40");
   assert.equal(root.style.getPropertyValue("--bc-page-material-strength"), "40");
-  assert.equal(page.querySelector(".bc-page-material-value").textContent, "40%");
+  assert.equal(page.querySelector(".bc-page-material-value").textContent, "60%");
   dragSlider(page.querySelector(".bc-alpha-step-slider"), 12);
   assert.equal(storage.getItem("beauticode-material-alpha-step"), "12");
   assert.equal(root.style.getPropertyValue("--bc-material-alpha-step"), "12");

@@ -6,9 +6,11 @@ const TOKEN = "b".repeat(64);
 
 class FakeWebServer {
   routes = new Map();
+  registered = [];
   injections = [];
 
   register(route) {
+    this.registered.push(route);
     this.routes.set(route.path, route.handler);
     return () => this.routes.delete(route.path);
   }
