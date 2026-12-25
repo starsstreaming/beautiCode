@@ -1117,7 +1117,7 @@ root.addEventListener("click", (ev) => {
       if (res.diagnosis) { state.doctor = res.diagnosis; updateHealthDot(); renderDoctor(); }
       setToast(res.message || "操作完成。", res.warnings?.length ? "info" : "ok");
       if (res.reconnecting) {
-        setTimeout(() => { if (!disposed && !root.hidden) void loadDoctor(false, true); }, 4000);
+        schedulePostRepairRecheck();
       }
     });
     return;

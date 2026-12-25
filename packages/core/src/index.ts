@@ -47,6 +47,7 @@ export {
   finalizeControlCenterBindingResult,
   parseControlCenterBindingPayload,
   resolveControlCenterPreviewFile,
+  resolveDesktopCliBin,
   resolveDesktopPackageSrcDir,
   sanitizeControlCenterError,
   type ControlCenterApplyInput,

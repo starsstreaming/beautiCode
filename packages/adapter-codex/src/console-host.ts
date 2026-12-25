@@ -204,6 +204,7 @@ export function createConsoleHost(session: BeautiSession) {
 
   const controlCenter = createControlCenterBackend({
     host: "codex",
+    ...(typeof session.dataRoot === "string" && session.dataRoot ? { dataRoot: session.dataRoot } : {}),
     listCurrentHostThemes: async () => {
       const current = await session.status();
       const list = await session.listSavedThemes();

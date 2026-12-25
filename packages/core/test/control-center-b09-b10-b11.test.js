@@ -45,6 +45,7 @@ async function runInHeadlessBrowser(t, fnSource) {
     [
       "--headless=new",
       "--disable-gpu",
+      ...(process.platform === "linux" ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] : []),
       "--no-first-run",
       "--no-default-browser-check",
       "--window-size=1280,800",

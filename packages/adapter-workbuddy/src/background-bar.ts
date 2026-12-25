@@ -1068,12 +1068,12 @@ window.__bcApplyBackgroundPath = function (p, meta) { try { return meta && meta.
 window.__bcCancelBackgroundApply = function (requestId, filePath) {
   if (requestId && committedApplyRequests.has(requestId)) return { status: 'committed' };
   if (requestId && failedApplyRequests.has(requestId)) return { status: 'failed-not-committed' };
-  if (filePath && PERSIST.wallpaper === filePath) return { status: 'committed' };
   if (requestId && activeApplyRequestId === requestId) {
     activeApplyRequestId = null;
     cancelPendingMedia();
     return { status: 'cancelled-not-committed' };
   }
+  if (filePath && PERSIST.wallpaper === filePath) return { status: 'committed' };
   return { status: 'unknown' };
 };
 window.__bcControlEditTheme = function (id, patch) {

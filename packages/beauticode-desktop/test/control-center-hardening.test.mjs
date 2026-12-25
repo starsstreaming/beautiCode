@@ -11,8 +11,11 @@ import {
   CONTROL_CENTER_UI_REV,
   buildControlCenterModalScript,
   createControlCenterBackend,
+  resolveDesktopCliBin,
+  resolveDesktopPackageSrcDir,
 } from "../../core/dist/index.js";
 import { executeRepairAction, launchHostInBackgroundMode } from "../src/control-actions.mjs";
+import { writeControlCenterPackagePointer } from "../src/control-center-pointer.mjs";
 import { desktopState } from "../src/theme-state.mjs";
 
 const desktopSrcDir = fileURLToPath(new URL("../src", import.meta.url));
@@ -198,6 +201,7 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 8 -> r
     [
       "--headless=new",
       "--disable-gpu",
+      ...(process.platform === "linux" ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] : []),
       "--no-first-run",
       "--no-default-browser-check",
       `--remote-debugging-port=${port}`,
@@ -292,4 +296,52 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 8 -> r
   assert.equal(v.dshCanEdit, true);
   assert.equal(v.wbCanFav, false, "cross-host state theme must NOT show doomed favorite button");
   assert.equal(v.wbCanEdit, false, "cross-host state theme must NOT show doomed edit button");
+});
+
+test("Packaged runtime resolution: Linux resolves beauticode-linux.mjs, Windows resolves beauticode-desktop.mjs, and pointer bridges installed guardians", async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-pkg-resolve-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+
+  // 1. Simulated packaged beauticode-linux (has bin/beauticode-linux.mjs, NO bin/beauticode-desktop.mjs).
+  const linuxPkg = path.join(root, "beauticode-linux");
+  await fsp.mkdir(path.join(linuxPkg, "bin"), { recursive: true });
+  await fsp.mkdir(path.join(linuxPkg, "src"), { recursive: true });
+  await fsp.writeFile(path.join(linuxPkg, "bin", "beauticode-linux.mjs"), "#!/usr/bin/env node\n", "utf8");
+  await fsp.writeFile(path.join(linuxPkg, "src", "index.mjs"), "export {};\n", "utf8");
+  await fsp.writeFile(path.join(linuxPkg, "src", "control-actions.mjs"), "export {};\n", "utf8");
+
+  assert.equal(
+    resolveDesktopCliBin(path.join(linuxPkg, "src"), "linux"),
+    path.join(linuxPkg, "bin", "beauticode-linux.mjs"),
+  );
+
+  // 2. Simulated packaged beauticode-desktop (has bin/beauticode-desktop.mjs).
+  const winPkg = path.join(root, "beauticode-desktop");
+  await fsp.mkdir(path.join(winPkg, "bin"), { recursive: true });
+  await fsp.mkdir(path.join(winPkg, "src"), { recursive: true });
+  await fsp.writeFile(path.join(winPkg, "bin", "beauticode-desktop.mjs"), "#!/usr/bin/env node\n", "utf8");
+  await fsp.writeFile(path.join(winPkg, "src", "index.mjs"), "export {};\n", "utf8");
+  await fsp.writeFile(path.join(winPkg, "src", "control-actions.mjs"), "export {};\n", "utf8");
+
+  assert.equal(
+    resolveDesktopCliBin(path.join(winPkg, "src"), "win32"),
+    path.join(winPkg, "bin", "beauticode-desktop.mjs"),
+  );
+
+  // 3. writeControlCenterPackagePointer writes an atomic pointer usable on both platforms.
+  const localRoot = path.join(root, "user-local");
+  const written = writeControlCenterPackagePointer({
+    platform: "linux",
+    home: root,
+    env: { XDG_DATA_HOME: localRoot },
+    srcDir: path.join(linuxPkg, "src"),
+  });
+  assert.ok(written && fs.existsSync(written));
+  const parsed = JSON.parse(await fsp.readFile(written, "utf8"));
+  assert.equal(parsed.srcDir, path.join(linuxPkg, "src"));
+  assert.equal(parsed.cliPath, path.join(linuxPkg, "bin", "beauticode-linux.mjs"));
+
+  // 4. Current workspace/package ancestor takes precedence over any stale external pointer.
+  const resolved = resolveDesktopPackageSrcDir();
+  assert.equal(path.resolve(resolved || ""), path.resolve(desktopSrcDir));
 });

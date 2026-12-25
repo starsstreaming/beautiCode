@@ -562,7 +562,6 @@ window.__bcDesktopCancelApply=function(requestId,filePath){
     if(r.status==='ok')return {status:'committed'};
     if(r.status==='error')return {status:'failed-not-committed'};
   }
-  if(filePath&&PERSIST.wallpaper===filePath)return {status:'committed'};
   if(requestId&&activeApplyRequestId===requestId){
     activeApplyRequestId=null;
     invalidateMedia();
@@ -573,6 +572,7 @@ window.__bcDesktopCancelApply=function(requestId,filePath){
     window.__bcDesktopPendingFile=null;
     return {status:'cancelled-not-committed'};
   }
+  if(filePath&&PERSIST.wallpaper===filePath)return {status:'committed'};
   return {status:'unknown'};
 };
 window.__bcDesktopPrepareFile=function(meta,expectedRequestId){

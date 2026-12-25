@@ -610,20 +610,34 @@ async function editBackgroundStoreThemeMeta(
   });
 }
 
+export function resolveDesktopCliBin(
+  srcDir: string | null,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (!srcDir) return null;
+  const pkgRoot = path.resolve(srcDir, "..");
+  const candidates = platform === "linux"
+    ? [
+        path.join(pkgRoot, "bin", "beauticode-linux.mjs"),
+        path.resolve(pkgRoot, "..", "beauticode-linux", "bin", "beauticode-linux.mjs"),
+        path.join(pkgRoot, "bin", "beauticode-desktop.mjs"),
+      ]
+    : [
+        path.join(pkgRoot, "bin", "beauticode-desktop.mjs"),
+        path.join(pkgRoot, "bin", "beauticode-linux.mjs"),
+      ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 export function resolveDesktopPackageSrcDir(explicit?: string): string | null {
   const candidates: string[] = [];
   if (explicit && path.isAbsolute(explicit) && !/^[\\/]{2}/.test(explicit)) candidates.push(explicit);
-  try {
-    const pointerPath = path.join(localBeautiCodeRoot(), "control-center", "package.json");
-    const st = fs.lstatSync(pointerPath);
-    if (st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= 65_536) {
-      const parsed = JSON.parse(fs.readFileSync(pointerPath, "utf8")) as { srcDir?: unknown };
-      if (typeof parsed.srcDir === "string" && path.isAbsolute(parsed.srcDir) && !/^[\\/]{2}/.test(parsed.srcDir)) {
-        candidates.push(parsed.srcDir);
-      }
-    }
-  } catch { /* ignore */ }
 
+  // Prefer the current package / workspace tree ahead of any persisted pointer
+  // so staged packages and fresh versions never accidentally load an older build.
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 8; i += 1) {
     candidates.push(path.join(dir, "src"));
@@ -632,6 +646,41 @@ export function resolveDesktopPackageSrcDir(explicit?: string): string | null {
     if (parent === dir) break;
     dir = parent;
   }
+
+  const envRoot = process.env.BEAUTICODE_DESKTOP_PACKAGE_ROOT;
+  if (envRoot && path.isAbsolute(envRoot) && !/^[\\/]{2}/.test(envRoot)) {
+    candidates.push(path.join(envRoot, "src"));
+    candidates.push(envRoot);
+  }
+
+  try {
+    const rootDir = localBeautiCodeRoot();
+    const ccDir = path.join(rootDir, "control-center");
+    const pointerPath = path.join(ccDir, "package.json");
+    const rootStat = fs.lstatSync(rootDir);
+    const dirStat = fs.lstatSync(ccDir);
+    const st = fs.lstatSync(pointerPath);
+    if (
+      rootStat.isDirectory() &&
+      !rootStat.isSymbolicLink() &&
+      dirStat.isDirectory() &&
+      !dirStat.isSymbolicLink() &&
+      st.isFile() &&
+      !st.isSymbolicLink() &&
+      st.size > 0 &&
+      st.size <= 65_536
+    ) {
+      const parsed = JSON.parse(fs.readFileSync(pointerPath, "utf8")) as { schema?: unknown; srcDir?: unknown };
+      if (
+        parsed.schema === "beauticode.control-center-package/v1" &&
+        typeof parsed.srcDir === "string" &&
+        path.isAbsolute(parsed.srcDir) &&
+        !/^[\\/]{2}/.test(parsed.srcDir)
+      ) {
+        candidates.push(parsed.srcDir);
+      }
+    }
+  } catch { /* ignore */ }
 
   for (const candidate of candidates) {
     if (
@@ -1220,11 +1269,12 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           executeDoctor = adapter.runDoctorCli;
         } else {
           const srcDir = resolveDesktopPackageSrcDir(adapter.desktopSrcDir);
-          const cliPath = srcDir ? path.resolve(srcDir, "..", "bin", "beauticode-desktop.mjs") : null;
-          if (!cliPath || !fs.existsSync(cliPath)) {
+          const cliPath = resolveDesktopCliBin(srcDir);
+          if (!cliPath) {
+            const pkgName = process.platform === "linux" ? "beauticode-linux" : "beauticode-desktop";
             return {
               ok: false,
-              error: "未检测到 beauticode-desktop 诊断组件，请通过 beauticode-desktop all install 安装完整包。",
+              error: `未检测到 ${pkgName} 诊断组件，请通过 ${pkgName} all install 安装完整包。`,
             };
           }
           executeDoctor = () => runDoctorCliAsync(cliPath);
@@ -1271,9 +1321,10 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           (normalizedAct === "install-host" && targetHost === adapter.host && adapter.host !== "dsh");
         if (restartsSelf) {
           const srcDir = resolveDesktopPackageSrcDir(adapter.desktopSrcDir);
-          const cliPath = srcDir ? path.resolve(srcDir, "..", "bin", "beauticode-desktop.mjs") : null;
-          if (!cliPath || !fs.existsSync(cliPath)) {
-            return { ok: false, error: "未检测到 beauticode-desktop 命令行入口。" };
+          const cliPath = resolveDesktopCliBin(srcDir);
+          if (!cliPath) {
+            const pkgName = process.platform === "linux" ? "beauticode-linux" : "beauticode-desktop";
+            return { ok: false, error: `未检测到 ${pkgName} 命令行入口。` };
           }
           const cliArgs = normalizedAct === "install-all"
             ? ["all", "install"]

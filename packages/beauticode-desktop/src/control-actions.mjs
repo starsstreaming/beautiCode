@@ -1,16 +1,17 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { beauticodeLocalRoot, resolveDesktopCliBin } from "./control-center-pointer.mjs";
 import { stableQuickLauncher } from "./quick-shortcuts.mjs";
 import { openLibrary, relink } from "./theme-library.mjs";
 import { recoverDeleted } from "./theme-recovery.mjs";
 import { HOSTS, resolveRoute, runDoctor } from "./index.mjs";
 
+export { beauticodeLocalRoot, resolveDesktopCliBin };
+
 const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopCliPath = path.resolve(here, "..", "bin", "beauticode-desktop.mjs");
 const QUICK_LAUNCH_HOSTS = new Set(["codex", "workbuddy", "cursor", "doubao", "doubaowork"]);
 const PICKER_TIMEOUT_MS = 5 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 120_000;
@@ -32,23 +33,6 @@ const INSTALL_FAILURE_CODES = new Set([
   "MEDIA_FAILED",
   "RESTORE_FAILED",
 ]);
-
-export function beauticodeLocalRoot(options = {}) {
-  const platform = options.platform || process.platform;
-  const env = options.env || process.env;
-  const home = options.home || os.homedir();
-  if (platform === "linux") {
-    const xdg = env.XDG_DATA_HOME && path.isAbsolute(env.XDG_DATA_HOME)
-      ? env.XDG_DATA_HOME
-      : path.join(home, ".local", "share");
-    return path.join(xdg, "beautiCode");
-  }
-  if (platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "beautiCode");
-  }
-  const local = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
-  return path.join(local, "beautiCode");
-}
 
 function buildWindowsPickerScript(kind) {
   const filter = kind === "video"
@@ -454,11 +438,16 @@ export async function executeRepairAction(request, deps = {}) {
   const openStore = deps.openStore || ((targetHost) => openLibrary(targetHost));
 
   if (action === "install-all") {
-    const result = await (deps.runAllInstallAsync || (() => runNodeChild(desktopCliPath, ["all", "install"], {
-      cwd: path.dirname(desktopCliPath),
-      env: deps.env,
-      spawnFn: deps.spawnFn,
-    })))();
+    const runAll = deps.runAllInstallAsync || (() => {
+      const cliPath = resolveDesktopCliBin(here, deps.platform || process.platform);
+      if (!cliPath) throw new Error("未检测到 beautiCode 命令行入口。");
+      return runNodeChild(cliPath, ["all", "install"], {
+        cwd: path.dirname(cliPath),
+        env: deps.env,
+        spawnFn: deps.spawnFn,
+      });
+    });
+    const result = await runAll();
     const diagnosis = await diagnose();
     if (result.code !== 0) {
       const msg = "部分客户端配置或守护拉起未完全成功，请查看下方各宿主诊断结果。";
