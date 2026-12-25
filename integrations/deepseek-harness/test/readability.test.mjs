@@ -768,7 +768,19 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
   const child = spawn(browser, [
     "--headless=new",
     "--disable-gpu",
-    ...(process.platform === "linux" ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] : []),
+    ...(process.platform === "linux"
+      ? [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-extensions",
+          "--disable-background-networking",
+          "--disable-sync",
+          "--disable-crash-reporter",
+          "--no-pings",
+          "--mute-audio",
+        ]
+      : []),
     "--no-first-run",
     "--no-default-browser-check",
     "--window-size=1200,800",
@@ -776,7 +788,11 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profile}`,
     "about:blank",
-  ], { stdio: "ignore", windowsHide: true });
+  ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  let stderr = "";
+  child.stderr?.setEncoding("utf8").on("data", (chunk) => {
+    if (stderr.length < 4096) stderr += chunk;
+  });
 
   let ws = null;
   t.after(async () => {
@@ -787,7 +803,9 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
   });
 
   let wsUrl = null;
-  for (let i = 0; i < 60; i += 1) {
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) break;
     try {
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const target = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
@@ -795,7 +813,7 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
-  assert.ok(wsUrl, "headless browser CDP page target must be reachable");
+  assert.ok(wsUrl, `headless browser CDP page target must be reachable (exit=${child.exitCode}, stderr=${stderr.trim().slice(0, 300)})`);
 
   ws = new WebSocket(wsUrl);
   await new Promise((resolve, reject) => {
