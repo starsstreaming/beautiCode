@@ -11,6 +11,7 @@ const REGISTRY_PATHS = [
 ];
 
 const HOSTS = Object.freeze({
+  workbuddy: { executable: "WorkBuddy.exe", names: new Set(["WorkBuddy"]), prefixes: ["WorkBuddy "] },
   cursor: { executable: "Cursor.exe", names: new Set(["Cursor", "Cursor (User)"]) },
   doubao: { executable: "Doubao.exe", names: new Set(["豆包", "Doubao"]) },
   doubaowork: { executable: "DoubaoWork.exe", names: new Set(["豆包工作"]) },
@@ -46,7 +47,10 @@ export function resolveRegisteredExecutable(host, options = {}) {
   const realpath = options.realpath || fs.realpathSync.native;
   const found = new Map();
   for (const row of query()) {
-    if (!row || !config.names.has(String(row.DisplayName || "").trim())) continue;
+    const displayName = String(row?.DisplayName || "").trim();
+    const matchedName = config.names.has(displayName) ||
+      (Array.isArray(config.prefixes) && config.prefixes.some((prefix) => displayName.startsWith(prefix)));
+    if (!row || !matchedName) continue;
     const candidates = [];
     if (host === "doubaowork") {
       // Doubao Work registers an .ico beside its launcher, while its main

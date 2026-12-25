@@ -46,6 +46,35 @@ export interface WorkBuddyEnsureLog {
   warn: (...m: string[]) => void;
 }
 
+export type WorkBuddyLaunchErrorCode =
+  | "executable-not-found"
+  | "multiple-main-processes"
+  | "already-running-without-cdp"
+  | "cdp-target-unavailable";
+
+function workBuddyLaunchError(
+  code: WorkBuddyLaunchErrorCode,
+  message: string,
+): Error & { code: WorkBuddyLaunchErrorCode } {
+  const error = new Error(message) as Error & { code: WorkBuddyLaunchErrorCode };
+  error.code = code;
+  return error;
+}
+
+export interface EnsureWorkBuddyCdpDeps {
+  discover?: typeof discoverWorkBuddyCdp;
+  listProcesses?: typeof listWorkBuddyProcesses;
+  findExecutable?: () => string | null;
+  pickPort?: (preferred: number) => Promise<number>;
+  launchWithCdp?: (port: number, executable: string) => Promise<void>;
+  waitForCdp?: (
+    ports: readonly number[],
+    timeoutMs: number,
+  ) => Promise<DiscoveredWorkBuddyCdp | null>;
+  stopFreshProcess?: (proc: WorkBuddyProcess) => Promise<boolean>;
+  now?: () => number;
+}
+
 export interface EnsureWorkBuddyCdpOptions {
   preferredPort?: number;
   launch?: boolean;
@@ -55,6 +84,7 @@ export interface EnsureWorkBuddyCdpOptions {
   repairWindowMs?: number;
   timeoutMs?: number;
   log?: WorkBuddyEnsureLog;
+  deps?: EnsureWorkBuddyCdpDeps;
 }
 
 export interface EnsuredWorkBuddyCdp extends DiscoveredWorkBuddyCdp {
@@ -71,12 +101,44 @@ export function workBuddyInstallCandidates(
     const local = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
     const pf = env.ProgramFiles || "C:\\Program Files";
     const pf86 = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
-    return [
+    const values = [
+      env.BEAUTICODE_WORKBUDDY_EXECUTABLE &&
+      /^[a-z]:[\\/]/i.test(env.BEAUTICODE_WORKBUDDY_EXECUTABLE) &&
+      path.win32.basename(env.BEAUTICODE_WORKBUDDY_EXECUTABLE).toLowerCase() === "workbuddy.exe"
+        ? env.BEAUTICODE_WORKBUDDY_EXECUTABLE
+        : "",
       path.join(local, "Programs", "WorkBuddy", "WorkBuddy.exe"),
       path.join(local, "WorkBuddy", "WorkBuddy.exe"),
       path.join(pf, "WorkBuddy", "WorkBuddy.exe"),
       path.join(pf86, "WorkBuddy", "WorkBuddy.exe"),
     ];
+    try {
+      const recordPath = path.join(local, "beauticode", "hosts", "workbuddy", "executable.json");
+      const record = JSON.parse(fs.readFileSync(recordPath, "utf8")) as {
+        schema?: unknown;
+        host?: unknown;
+        path?: unknown;
+      };
+      const candidate = typeof record?.path === "string" ? record.path : "";
+      if (
+        record?.schema === "beauticode.host-executable/v1" &&
+        record.host === "workbuddy" &&
+        /^[a-z]:[\\/]/i.test(candidate) &&
+        path.win32.basename(candidate).toLowerCase() === "workbuddy.exe" &&
+        fs.existsSync(candidate)
+      ) {
+        const canonical = path.win32.normalize(fs.realpathSync.native(candidate));
+        if (/^[a-z]:[\\/]/i.test(canonical) && path.win32.basename(canonical).toLowerCase() === "workbuddy.exe") {
+          values.push(canonical);
+        }
+      }
+    } catch { /* Missing or invalid ownership record must not change default discovery. */ }
+    const unique = new Map<string, string>();
+    for (const value of values.filter(Boolean)) {
+      const normalized = path.win32.normalize(value);
+      if (!unique.has(normalized.toLowerCase())) unique.set(normalized.toLowerCase(), normalized);
+    }
+    return [...unique.values()];
   }
   if (platform === "darwin") {
     return [
@@ -262,8 +324,16 @@ export async function ensureWorkBuddyCdp(
     opts.repairWindowMs ?? DEFAULT_WORKBUDDY_REPAIR_WINDOW_MS;
   const timeoutMs = opts.timeoutMs ?? 40_000;
   const log = opts.log;
+  const discover = opts.deps?.discover ?? discoverWorkBuddyCdp;
+  const listProcs = opts.deps?.listProcesses ?? listWorkBuddyProcesses;
+  const findExe = opts.deps?.findExecutable ?? (() => findWorkBuddyExecutable());
+  const pickPort = opts.deps?.pickPort ?? pickAvailableLoopbackPort;
+  const launchWithCdp = opts.deps?.launchWithCdp ?? launchWorkBuddyWithCdp;
+  const waitCdp = opts.deps?.waitForCdp ?? waitForWorkBuddyCdp;
+  const stopFresh = opts.deps?.stopFreshProcess ?? stopFreshWorkBuddyProcess;
+  const now = opts.deps?.now ?? Date.now;
 
-  const existing = await discoverWorkBuddyCdp({
+  const existing = await discover({
     ports: [preferred, ...DEFAULT_WORKBUDDY_CDP_PORTS],
     timeoutMs: 450,
   });
@@ -272,17 +342,19 @@ export async function ensureWorkBuddyCdp(
   }
 
   if (!launch) {
-    throw new Error(
+    throw workBuddyLaunchError(
+      "cdp-target-unavailable",
       `WorkBuddy CDP is missing on loopback (preferred ${preferred}). Start WorkBuddy with ${WORKBUDDY_CDP_ENV_KEY}.`,
     );
   }
 
-  const procs = await listWorkBuddyProcesses();
+  const procs = await listProcs();
   const exe =
-    findWorkBuddyExecutable() ||
+    findExe() ||
     parseExecutableFromCommand(procs[0]?.commandLine ?? "");
-  if (!exe) {
-    throw new Error(
+  if (!exe && procs.length === 0) {
+    throw workBuddyLaunchError(
+      "executable-not-found",
       "找不到 WorkBuddy。请先安装，或用带 WORKBUDDY_REMOTE_DEBUGGING_PORT 的方式启动它。",
     );
   }
@@ -290,22 +362,37 @@ export async function ensureWorkBuddyCdp(
   let restarted = false;
   if (procs.length > 0) {
     const hasCdp = procs.some((p) => p.port != null);
+    if (!restartIfBlind && procs.length > 1) {
+      throw workBuddyLaunchError(
+        "multiple-main-processes",
+        "检测到多个 WorkBuddy 主进程；为保护用户会话，不自动启动或重启。",
+      );
+    }
     if (!hasCdp && restartIfBlind) {
       const repairable = procs.filter(
         (proc) =>
-          classifyWorkBuddyStartupProcess(proc, Date.now(), repairWindowMs) ===
+          classifyWorkBuddyStartupProcess(proc, now(), repairWindowMs) ===
           "repair-now",
       );
       if (repairable.length !== 1 || procs.length !== 1) {
-        throw new Error(
+        throw workBuddyLaunchError(
+          procs.length > 1
+            ? "multiple-main-processes"
+            : "already-running-without-cdp",
           "WorkBuddy 已运行超过 10 秒或存在多个主进程；为保护用户会话，不自动重启。",
+        );
+      }
+      if (!exe) {
+        throw workBuddyLaunchError(
+          "executable-not-found",
+          "找不到 WorkBuddy。请先安装，或用带 WORKBUDDY_REMOTE_DEBUGGING_PORT 的方式启动它。",
         );
       }
       const proc = repairable[0]!;
       log?.warn(
         `WorkBuddy 新主进程 ${proc.pid} 没有 CDP，正在执行一次修复性重启…`,
       );
-      if (!(await stopFreshWorkBuddyProcess(proc))) {
+      if (!(await stopFresh(proc))) {
         throw new Error("WorkBuddy 新主进程已退出，取消本次自动重启。");
       }
       await delay(120);
@@ -314,14 +401,18 @@ export async function ensureWorkBuddyCdp(
       const declaredPorts = procs
         .map((proc) => proc.port)
         .filter((port): port is number => port != null);
-      const waiting = await waitForWorkBuddyCdp(
+      const waiting = await waitCdp(
         declaredPorts,
         Math.min(timeoutMs, 8_000),
       );
       if (waiting) return { ...waiting, launched: false, restarted: false };
-      throw new Error("WorkBuddy 进程带有调试端口，但本机 CDP 尚未就绪。");
+      throw workBuddyLaunchError(
+        "cdp-target-unavailable",
+        "WorkBuddy 进程带有调试端口，但本机 CDP 尚未就绪。",
+      );
     } else if (!restartIfBlind) {
-      throw new Error(
+      throw workBuddyLaunchError(
+        "already-running-without-cdp",
         "WorkBuddy 已在运行但未开启 CDP。请退出后用带 WORKBUDDY_REMOTE_DEBUGGING_PORT 的方式启动。",
       );
     }
@@ -329,12 +420,19 @@ export async function ensureWorkBuddyCdp(
     throw new Error("WorkBuddy 未运行；等待用户从原始图标启动。");
   }
 
-  const port = await pickAvailableLoopbackPort(preferred);
+  if (!exe) {
+    throw workBuddyLaunchError(
+      "executable-not-found",
+      "找不到 WorkBuddy。请先安装，或用带 WORKBUDDY_REMOTE_DEBUGGING_PORT 的方式启动它。",
+    );
+  }
+  const port = await pickPort(preferred);
   log?.info(`带 ${WORKBUDDY_CDP_ENV_KEY}=${port} 启动 WorkBuddy`);
-  await launchWorkBuddyWithCdp(port, exe);
-  const ready = await waitForWorkBuddyCdp([port], timeoutMs);
+  await launchWithCdp(port, exe);
+  const ready = await waitCdp([port], timeoutMs);
   if (!ready) {
-    throw new Error(
+    throw workBuddyLaunchError(
+      "cdp-target-unavailable",
       `已启动 WorkBuddy，但 ${timeoutMs}ms 内未出现本机 CDP。请确认官方版本仍读取 ${WORKBUDDY_CDP_ENV_KEY}。`,
     );
   }
