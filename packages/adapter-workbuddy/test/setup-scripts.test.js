@@ -29,5 +29,6 @@ test("wb-setup persists env, installs a watchdog runner, and logs under LocalApp
   const source = fs.readFileSync(path.join(repo, "scripts", "wb-setup.mjs"), "utf8");
   assert.match(source, /setx/);
   assert.match(source, /--watchdog/);
-  assert.match(source, /['"]beauticode['"],\s*['"]logs['"]/);
+  const guardian = fs.readFileSync(path.join(repo, "scripts", "workbuddy-guardian.mjs"), "utf8");
+  assert.match(guardian, /['"]beauticode['"],\s*['"]logs['"]/);
 });

@@ -33,6 +33,13 @@ PID file also does not prove that a guardian is alive.
   Codex and the desktop-CDP guardians retain their existing owned identities.
   The aggregate reports `host`, `client`, `guardian`, `cdp`, `entry` and
   `state` consistently.
+- WorkBuddy installs on Windows and Linux only commit after two checks of the
+  same newly registered watchdog in the staged version. A launcher can return
+  before Node loads, and a closed client may legitimately have no CDP endpoint.
+  On failure, restore the previous wiring and runtime before restarting a
+  previously verified running watchdog. Recheck its identity. If ownership or
+  configuration changed concurrently, preserve the conflicting state and
+  report incomplete recovery instead of starting a second watchdog.
 - DSH is a plugin, not a CDP host. Its guardian remains `not-applicable` and
   a foreign development Junction is not replaced.
 
