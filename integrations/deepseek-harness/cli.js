@@ -152,25 +152,148 @@ function shouldCopy(source) {
   return true;
 }
 
-async function sameInstalledVersion(dest) {
+const VALID_MANIFEST_SCHEMAS = new Set(["beauticode.build/v1", "beauticode.build/v2"]);
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const REQUIRED_MANIFEST_FILES = Object.freeze([
+  "package.json",
+  "index.mjs",
+  "console.js",
+  "client.js",
+  "vendor/adapter-dsh/index.js",
+  "vendor/core/index.js",
+]);
+
+function isSafeManifestRelativePath(relative) {
+  if (typeof relative !== "string" || !relative || relative.startsWith("/") || relative.includes("\\")) {
+    return false;
+  }
+  const segments = relative.split("/");
+  return segments.every((segment) => segment && segment !== "." && segment !== "..");
+}
+
+async function parseTrustedManifest(manifestPath, expectedPkg) {
   try {
-    const incoming = JSON.parse(await fsp.readFile(path.join(here, "package.json"), "utf8"));
+    const stat = await fsp.lstat(manifestPath);
+    if (!stat.isFile()) return null;
+    const manifest = JSON.parse(await fsp.readFile(manifestPath, "utf8"));
+    if (
+      !manifest ||
+      typeof manifest !== "object" ||
+      Array.isArray(manifest) ||
+      !VALID_MANIFEST_SCHEMAS.has(manifest.schema) ||
+      manifest.packageName !== expectedPkg?.name ||
+      manifest.packageVersion !== expectedPkg?.version ||
+      !manifest.files ||
+      typeof manifest.files !== "object" ||
+      Array.isArray(manifest.files)
+    ) {
+      return null;
+    }
+    for (const required of REQUIRED_MANIFEST_FILES) {
+      if (!Object.hasOwn(manifest.files, required)) return null;
+    }
+    for (const [relative, digest] of Object.entries(manifest.files)) {
+      if (!isSafeManifestRelativePath(relative) || typeof digest !== "string" || !SHA256_HEX_RE.test(digest)) {
+        return null;
+      }
+    }
+    return manifest;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyDirectoryAgainstManifest(rootDir, manifest) {
+  const resolvedRoot = path.resolve(rootDir);
+  for (const [relative, expectedHash] of Object.entries(manifest.files)) {
+    const targetFile = path.join(resolvedRoot, ...relative.split("/"));
+    const rel = path.relative(resolvedRoot, targetFile);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+    let stat;
+    try {
+      stat = await fsp.lstat(targetFile);
+    } catch {
+      return false;
+    }
+    if (!stat.isFile()) return false;
+    let actualHash;
+    try {
+      actualHash = crypto.createHash("sha256").update(await fsp.readFile(targetFile)).digest("hex");
+    } catch {
+      return false;
+    }
+    if (actualHash !== expectedHash) return false;
+  }
+  return true;
+}
+
+function sameManifestFileMap(left, right) {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(right, key) || left[key] !== right[key]) return false;
+  }
+  return true;
+}
+
+/**
+ * Verify that `dest` matches the incoming package's trusted build-manifest.json
+ * by hashing every declared file on disk (entrypoints, scripts, and vendor/).
+ * Source-tree dev installs without a manifest never claim a verified match and
+ * always re-stage atomically instead of treating missing evidence as valid.
+ */
+export async function verifyInstalledPlugin(dest, incomingDir = here) {
+  try {
+    const incoming = JSON.parse(await fsp.readFile(path.join(incomingDir, "package.json"), "utf8"));
     const installed = JSON.parse(await fsp.readFile(path.join(dest, "package.json"), "utf8"));
-    return (
-      incoming.name === installed.name &&
-      incoming.version === installed.version &&
-      fs.existsSync(path.join(dest, "index.mjs")) &&
-      fs.existsSync(path.join(dest, "vendor", "adapter-dsh", "index.js"))
-    );
+    if (
+      incoming.name !== installed.name ||
+      incoming.version !== installed.version ||
+      !fs.existsSync(path.join(dest, "index.mjs")) ||
+      !fs.existsSync(path.join(dest, "vendor", "adapter-dsh", "index.js"))
+    ) {
+      return false;
+    }
+    const incomingManifestPath = path.join(incomingDir, "build-manifest.json");
+    if (!fs.existsSync(incomingManifestPath)) {
+      return false;
+    }
+    const incomingManifest = await parseTrustedManifest(incomingManifestPath, incoming);
+    if (!incomingManifest) return false;
+    const installedManifest = await parseTrustedManifest(path.join(dest, "build-manifest.json"), installed);
+    if (!installedManifest) return false;
+    if (
+      incomingManifest.schema !== installedManifest.schema ||
+      incomingManifest.sourceCommit !== installedManifest.sourceCommit ||
+      !sameManifestFileMap(incomingManifest.files, installedManifest.files)
+    ) {
+      return false;
+    }
+    return await verifyDirectoryAgainstManifest(dest, incomingManifest);
   } catch {
     return false;
   }
+}
+
+async function sameInstalledVersion(dest) {
+  return verifyInstalledPlugin(dest, here);
 }
 
 async function copyPackage(dest) {
   const target = path.resolve(dest);
   await assertPluginHomeTarget(target);
   if (await sameInstalledVersion(target)) return false;
+
+  const incomingManifestPath = path.join(here, "build-manifest.json");
+  let trustedIncomingManifest = null;
+  if (fs.existsSync(incomingManifestPath)) {
+    const incomingPkg = JSON.parse(await fsp.readFile(path.join(here, "package.json"), "utf8"));
+    trustedIncomingManifest = await parseTrustedManifest(incomingManifestPath, incomingPkg);
+    if (!trustedIncomingManifest) {
+      throw new Error("插件包清单无效或已损坏，已中止安装并保留现有插件。");
+    }
+  }
 
   const parent = path.dirname(target);
   await fsp.mkdir(parent, { recursive: true });
@@ -185,6 +308,9 @@ async function copyPackage(dest) {
       filter: (source) => shouldCopy(source),
     });
     await ensureEngine(stage);
+    if (trustedIncomingManifest && !(await verifyDirectoryAgainstManifest(stage, trustedIncomingManifest))) {
+      throw new Error("插件包内容与构建清单不一致，已中止安装并保留现有插件。");
+    }
     if (await entryExists(target)) backup = await backupDirectory(target);
     await fsp.rename(stage, target);
     return true;
@@ -337,37 +463,53 @@ async function ensureWebPackageDep(webPackage, pluginHome) {
   return loadsPluginBundle;
 }
 
+const DSH_UI_PROFILES = ["web", "desktop"];
+
+function uiProfileDirs(dshHome) {
+  return DSH_UI_PROFILES.map((name) => ({
+    name,
+    dir: path.join(dshHome, "profiles", name),
+    patch: path.join(dshHome, "profiles", name, "cordis.patch.yml"),
+    pkg: path.join(dshHome, "profiles", name, "package.json"),
+  }));
+}
+
 async function checkProfileWiring(opts) {
-  const profile = path.join(opts.dshHome, "profiles", "web");
-  const manifest = path.join(profile, "package.json");
-  const link = pluginLinkPath(profile);
-  const legacy = legacyPluginLinkPath(profile);
-  for (const entry of [link, legacy, manifest, path.join(profile, "cordis.patch.yml"), path.join(opts.dshHome, "cordis.patch.yml")]) {
-    await assertNoSymlinkAncestors(entry);
-    if (entry !== link && entry !== legacy && await entryExists(entry) && (await fsp.lstat(entry)).isSymbolicLink()) {
-      throw new Error("拒绝改写链接指向的 DSH 配置：" + entry);
-    }
+  const homePatch = path.join(opts.dshHome, "cordis.patch.yml");
+  await assertNoSymlinkAncestors(homePatch);
+  if (await entryExists(homePatch) && (await fsp.lstat(homePatch)).isSymbolicLink()) {
+    throw new Error("拒绝改写链接指向的 DSH 配置：" + homePatch);
   }
-  for (const entry of [link, legacy]) {
-    if (await entryExists(entry) && !(await isOwnedPluginLink(entry, entry === link ? opts.pluginHome : undefined))) {
-      throw new Error("DSH 插件链接属于其他安装：" + entry);
+  for (const { dir: profile, pkg: manifest, patch: profilePatch } of uiProfileDirs(opts.dshHome)) {
+    const link = pluginLinkPath(profile);
+    const legacy = legacyPluginLinkPath(profile);
+    for (const entry of [link, legacy, manifest, profilePatch]) {
+      await assertNoSymlinkAncestors(entry);
+      if (entry !== link && entry !== legacy && await entryExists(entry) && (await fsp.lstat(entry)).isSymbolicLink()) {
+        throw new Error("拒绝改写链接指向的 DSH 配置：" + entry);
+      }
     }
-  }
-  if (!fs.existsSync(manifest)) return;
-  const { dependencies } = JSON.parse(await fsp.readFile(manifest, "utf8"));
-  if (dependencies === undefined) return;
-  if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) {
-    throw new Error("无效的 DSH dependencies 配置。");
-  }
-  for (const name of [pluginName, "@beauticode/dsh-plugin"]) {
-    if (!Object.hasOwn(dependencies, name)) continue;
-    const value = dependencies[name];
-    if (typeof value === "string" && value.startsWith("link:") && value.length > 5) {
-      const target = path.resolve(profile, value.slice(5));
-      if (await sameDirectory(opts.pluginHome, target)) continue;
-      if (opts.legacyPluginHome && await sameDirectory(opts.legacyPluginHome, target) && await isManagedPluginDirectory(target)) continue;
+    for (const entry of [link, legacy]) {
+      if (await entryExists(entry) && !(await isOwnedPluginLink(entry, entry === link ? opts.pluginHome : undefined))) {
+        throw new Error("DSH 插件链接属于其他安装：" + entry);
+      }
     }
-    throw new Error("DSH 依赖属于其他安装：" + name);
+    if (!fs.existsSync(manifest)) continue;
+    const { dependencies } = JSON.parse(await fsp.readFile(manifest, "utf8"));
+    if (dependencies === undefined) continue;
+    if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) {
+      throw new Error("无效的 DSH dependencies 配置。");
+    }
+    for (const name of [pluginName, "@beauticode/dsh-plugin"]) {
+      if (!Object.hasOwn(dependencies, name)) continue;
+      const value = dependencies[name];
+      if (typeof value === "string" && value.startsWith("link:") && value.length > 5) {
+        const target = path.resolve(profile, value.slice(5));
+        if (await sameDirectory(opts.pluginHome, target)) continue;
+        if (opts.legacyPluginHome && await sameDirectory(opts.legacyPluginHome, target) && await isManagedPluginDirectory(target)) continue;
+      }
+      throw new Error("DSH 依赖属于其他安装：" + name);
+    }
   }
 }
 
@@ -397,10 +539,8 @@ async function removeWebPackageDep(webPackage) {
 async function install(opts) {
   const dest = path.resolve(opts.pluginHome);
   const dshHome = path.resolve(opts.dshHome);
-  const webProfile = path.join(dshHome, "profiles", "web");
-  const webPatch = path.join(webProfile, "cordis.patch.yml");
-  const webPackage = path.join(webProfile, "package.json");
   const homePatch = path.join(dshHome, "cordis.patch.yml");
+  const activeProfiles = uiProfileDirs(dshHome).filter((profile) => fs.existsSync(profile.pkg));
 
   const copied = await copyPackage(dest);
   await ensureEngine(dest);
@@ -409,35 +549,41 @@ async function install(opts) {
     throw new Error(`缺少插件入口：${indexFile}`);
   }
 
-  if (fs.existsSync(webPackage)) {
-    await linkPluginIntoProfile(webProfile, dest);
-    const loadsPluginBundle = await ensureWebPackageDep(webPackage, dest);
+  if (activeProfiles.length > 0) {
     const pluginPatch = path.join(dest, "cordis.patch.yml");
     const pluginShipsBridge =
       fs.existsSync(pluginPatch) && hasBridge(await fsp.readFile(pluginPatch, "utf8"));
-    if (loadsPluginBundle && pluginShipsBridge) {
-      // DSH composes only the bundles listed by this profile. Keep its
-      // existing bundle mount and back up any redundant overlay entry.
-      if (fs.existsSync(webPatch)) {
-        const profilePatch = await fsp.readFile(webPatch, "utf8");
-        if (hasBridge(profilePatch)) {
-          await backupPatch(webPatch);
-          await removePatch(webPatch);
+    const writtenPatches = [];
+    for (const profile of activeProfiles) {
+      await linkPluginIntoProfile(profile.dir, dest);
+      const loadsPluginBundle = await ensureWebPackageDep(profile.pkg, dest);
+      if (loadsPluginBundle && pluginShipsBridge) {
+        // DSH composes only the bundles listed by this profile. Keep its
+        // existing bundle mount and back up any redundant overlay entry.
+        if (fs.existsSync(profile.patch)) {
+          const profilePatch = await fsp.readFile(profile.patch, "utf8");
+          if (hasBridge(profilePatch)) {
+            await backupPatch(profile.patch);
+            await removePatch(profile.patch);
+          }
         }
+      } else {
+        await writePatch(profile.patch, packageInsert(pluginName));
       }
-    } else {
-      await writePatch(webPatch, packageInsert(pluginName));
+      writtenPatches.push(profile.patch);
     }
     if (fs.existsSync(homePatch)) {
       const homeRaw = await fsp.readFile(homePatch, "utf8");
       if (hasBridge(homeRaw)) await removePatch(homePatch);
     }
     const migrated = await removeLegacyManagedPlugin(opts.legacyPluginHome, dest);
-    console.log(`已写入 ${webPatch}`);
+    for (const patchFile of writtenPatches) {
+      console.log(`已写入 ${patchFile}`);
+    }
     console.log(copied ? `插件已安装到 ${dest}` : `已复用已安装的插件 ${dest}`);
     if (migrated) console.log("已迁移 1.0.5 的旧插件目录，已保留主题数据。");
     console.log("请自己运行：npx @deepseek-ai/dsh web");
-    return { dest, patch: webPatch };
+    return { dest, copied, patch: writtenPatches[0], patches: writtenPatches };
   }
 
   await fsp.mkdir(dshHome, { recursive: true });
@@ -447,32 +593,33 @@ async function install(opts) {
   console.log(copied ? `插件已安装到 ${dest}` : `已复用已安装的插件 ${dest}`);
   if (migrated) console.log("已迁移 1.0.5 的旧插件目录，已保留主题数据。");
   console.log("请自己运行：npx @deepseek-ai/dsh web");
-  return { dest, patch: homePatch };
+  return { dest, copied, patch: homePatch };
 }
 
 async function uninstall(opts) {
   const dshHome = path.resolve(opts.dshHome);
-  const webProfile = path.join(dshHome, "profiles", "web");
   const dest = path.resolve(opts.pluginHome);
   const pluginTarget = await assertPluginHomeTarget(dest, { forRemoval: true });
   const removed = [];
-  if (await removePatch(path.join(webProfile, "cordis.patch.yml"))) {
-    removed.push("web patch");
+  for (const profile of uiProfileDirs(dshHome)) {
+    if (await removePatch(profile.patch)) {
+      removed.push(`${profile.name} patch`);
+    }
+    if (await removeWebPackageDep(profile.pkg)) {
+      removed.push(`${profile.name} package.json`);
+    }
+    for (const link of [pluginLinkPath(profile.dir), legacyPluginLinkPath(profile.dir)]) {
+      if (await entryExists(link)) {
+        const expected = link === pluginLinkPath(profile.dir) ? dest : undefined;
+        if (await isOwnedPluginLink(link, expected)) {
+          await removeOwnedPluginEntry(link);
+          removed.push(link);
+        }
+      }
+    }
   }
   if (await removePatch(path.join(dshHome, "cordis.patch.yml"))) {
     removed.push("home patch");
-  }
-  if (await removeWebPackageDep(path.join(webProfile, "package.json"))) {
-    removed.push("web package.json");
-  }
-  for (const link of [pluginLinkPath(webProfile), legacyPluginLinkPath(webProfile)]) {
-    if (await entryExists(link)) {
-      const expected = link === pluginLinkPath(webProfile) ? dest : undefined;
-      if (await isOwnedPluginLink(link, expected)) {
-        await removeOwnedPluginEntry(link);
-        removed.push(link);
-      }
-    }
   }
   if (pluginTarget.exists) {
     await removeOwnedPluginEntry(dest);

@@ -60,3 +60,10 @@ test("Desktop transport sends its key as a header and parses the event stream", 
   assert.equal(received[0].headers["X-Beauticode-Desktop-Key"], "a".repeat(64));
   assert.equal(received[0].mode, "same-origin");
 });
+
+test("Windows Desktop client CSS flattens redundant [data-windows-titlebar] outer shell layers while preserving dialogs/panels", async () => {
+  const client = await fs.readFile(path.join(here, "..", "client.js"), "utf8");
+  assert.match(client, /html\[data-bc-active="true"\]\[data-windows-titlebar\]\s+#root\s*>\s*div:not\(\[data-global-panel\]\)[^\n]*,/);
+  assert.match(client, /html\[data-bc-active="true"\]\[data-windows-titlebar\]\s+#root\s*>\s*div:not\(\[data-global-panel\]\)[^\n]*::before,/);
+  assert.match(client, /:not\(\[data-global-panel\]\):not\(\[data-bc-material-root\]\):not\(\[data-bc-material-layer\]\):not\(\[data-shell-overlay\]\):not\(\[role\]\):not\(\[aria-modal="true"\]\)/);
+});

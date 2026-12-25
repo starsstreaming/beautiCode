@@ -229,3 +229,116 @@ test("plugin upgrades stage first and retain a rollback directory", async () => 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("A04: packaged reinstall verifies actual file hashes, repairs tampered/missing/corrupt installs, and preserves themes and web/desktop wiring", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-a04-manifest-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkgDir = path.join(root, "staged-pkg");
+  const dshHome = path.join(root, "dsh-home");
+  const pluginHome = path.join(dshHome, "plugins", "beauticode-dsh");
+  const dataRoot = path.join(root, "user-data");
+  await stageDshPlugin(pkgDir, { build: false });
+
+  // Prepare Web + Desktop profiles with existing user deps and user theme data.
+  for (const name of ["web", "desktop"]) {
+    const pdir = path.join(dshHome, "profiles", name);
+    await fs.mkdir(pdir, { recursive: true });
+    await fs.writeFile(
+      path.join(pdir, "package.json"),
+      JSON.stringify({ dependencies: { "user-custom-plugin": "^1.0.0" } }, null, 2),
+      "utf8",
+    );
+  }
+  await fs.mkdir(path.join(dataRoot, "hosts", "dsh", "themes"), { recursive: true });
+  await fs.writeFile(path.join(dataRoot, "hosts", "dsh", "themes", "saved.json"), '{"keep":true}', "utf8");
+
+  const { runCli: runPackagedCli } = await import(pathToFileURL(path.join(pkgDir, "cli.js")).href);
+
+  // 1. Fresh install copies and wires both web & desktop profiles.
+  const first = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(first.copied, true);
+  assert.equal(first.patches.length, 2);
+
+  // 2. Intact same-version reinstall reuses verified installation.
+  const intact = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(intact.copied, false);
+
+  // 3. Single-file corruption (console.js) with identical package.json & build-manifest.json triggers reinstall.
+  const originalConsole = await fs.readFile(path.join(pluginHome, "console.js"), "utf8");
+  await fs.writeFile(path.join(pluginHome, "console.js"), "// tampered\n", "utf8");
+  const repairedConsole = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(repairedConsole.copied, true);
+  assert.equal(await fs.readFile(path.join(pluginHome, "console.js"), "utf8"), originalConsole);
+
+  // 4. Single-file corruption inside vendor/ triggers reinstall.
+  const vendorFile = path.join(pluginHome, "vendor", "core", "index.js");
+  const originalVendor = await fs.readFile(vendorFile, "utf8");
+  await fs.writeFile(vendorFile, "// broken vendor\n", "utf8");
+  const repairedVendor = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(repairedVendor.copied, true);
+  assert.equal(await fs.readFile(vendorFile, "utf8"), originalVendor);
+
+  // 5. Missing file triggers reinstall.
+  await fs.rm(path.join(pluginHome, "client.js"));
+  const repairedMissing = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(repairedMissing.copied, true);
+  await fs.access(path.join(pluginHome, "client.js"));
+
+  // 6. Corrupted installed build-manifest.json triggers reinstall.
+  await fs.writeFile(path.join(pluginHome, "build-manifest.json"), "{broken", "utf8");
+  const repairedManifest = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(repairedManifest.copied, true);
+
+  // 7a. Corrupted incoming build-manifest.json aborts BEFORE replacing existing working install.
+  const badManifestPkg = path.join(root, "bad-manifest-pkg");
+  await fs.cp(pkgDir, badManifestPkg, { recursive: true });
+  await fs.writeFile(path.join(badManifestPkg, "build-manifest.json"), "{broken", "utf8");
+  const { runCli: runBadManifestCli } = await import(pathToFileURL(path.join(badManifestPkg, "cli.js")).href);
+  await assert.rejects(
+    () => runBadManifestCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]),
+    /插件包清单无效或已损坏/,
+  );
+  assert.equal(await fs.readFile(path.join(pluginHome, "console.js"), "utf8"), originalConsole);
+
+  // 7b. Corrupted incoming file during upgrade aborts BEFORE replacing existing install.
+  const badPayloadPkg = path.join(root, "bad-payload-pkg");
+  await fs.cp(pkgDir, badPayloadPkg, { recursive: true });
+  await fs.writeFile(path.join(badPayloadPkg, "console.js"), "// bad incoming\n", "utf8");
+  const badInstallTarget = path.join(root, "rollback-plugin");
+  await fs.cp(pluginHome, badInstallTarget, { recursive: true });
+  await fs.writeFile(path.join(badInstallTarget, "console.js"), "// previous valid custom build\n", "utf8");
+  const { runCli: runBadPayloadCli } = await import(pathToFileURL(path.join(badPayloadPkg, "cli.js")).href);
+  await assert.rejects(
+    () => runBadPayloadCli(["--dsh-home", path.join(root, "dsh-rollback"), "--plugin-home", badInstallTarget]),
+    /构建清单不一致/,
+  );
+  assert.equal(
+    await fs.readFile(path.join(badInstallTarget, "console.js"), "utf8"),
+    "// previous valid custom build\n",
+  );
+
+  // 8. Verify packaged dependencies load cleanly & user themes + Web/Desktop wiring remain intact.
+  const loaded = await import(pathToFileURL(path.join(pluginHome, "index.mjs")).href);
+  assert.equal(loaded.name, "beauticode-bridge");
+  assert.equal(await fs.readFile(path.join(dataRoot, "hosts", "dsh", "themes", "saved.json"), "utf8"), '{"keep":true}');
+  for (const name of ["web", "desktop"]) {
+    const pkg = JSON.parse(await fs.readFile(path.join(dshHome, "profiles", name, "package.json"), "utf8"));
+    assert.equal(pkg.dependencies["user-custom-plugin"], "^1.0.0");
+    assert.ok(String(pkg.dependencies["beauticode-dsh"]).startsWith("link:"));
+    const patch = await fs.readFile(path.join(dshHome, "profiles", name, "cordis.patch.yml"), "utf8");
+    assert.match(patch, /id: beauticode-bridge/);
+  }
+});
+
+test("A04: source dev mode without build-manifest.json never treats missing evidence as verified reuse", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-a04-srcdev-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dshHome = path.join(root, "dsh");
+  const pluginHome = path.join(root, "plugin");
+  const first = await runCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(first.copied, true);
+  await fs.writeFile(path.join(pluginHome, "console.js"), "// drifted\n", "utf8");
+  const second = await runCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  assert.equal(second.copied, true);
+  assert.notEqual(await fs.readFile(path.join(pluginHome, "console.js"), "utf8"), "// drifted\n");
+});

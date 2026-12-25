@@ -10,7 +10,12 @@ import {
   registerAgentSurfaces,
   runBgCommand,
 } from "../agent.mjs";
-import { resolveApplyBackend, stopInProcessSession } from "../host-apply.mjs";
+import {
+  ensureInProcessSession,
+  resolveApplyBackend,
+  resolvePluginBaseUrl,
+  stopInProcessSession,
+} from "../host-apply.mjs";
 import {
   CONTROL_FILE,
   CONTROL_SCHEMA,
@@ -547,4 +552,346 @@ test("resolveApplyBackend refuses in-process start while a live tray claim remai
     () => resolveApplyBackend({ dataRoot: root, baseUrl: "http://127.0.0.1:1" }),
     (error) => error.message === TRAY_STARTING_MESSAGE && error.code === "TRAY_CLAIMED",
   );
+});
+
+test("A03: resolvePluginBaseUrl handles dynamic server port, observed port, fixed port and 3080 fallback", () => {
+  assert.equal(resolvePluginBaseUrl({ webServer: { port: 0 } }, null), "http://127.0.0.1:3080");
+  assert.equal(resolvePluginBaseUrl({ webServer: { port: 4512 } }, null), "http://127.0.0.1:4512");
+  assert.equal(
+    resolvePluginBaseUrl({ webServer: { port: 0, server: { address: () => ({ port: 43210 }) } } }, null),
+    "http://127.0.0.1:43210",
+  );
+  assert.equal(resolvePluginBaseUrl({ webServer: { port: 0 } }, 43210), "http://127.0.0.1:43210");
+  assert.equal(resolvePluginBaseUrl({}, null), "http://127.0.0.1:3080");
+});
+
+test("A03: ephemeral port observed after registration reaches page UI, agent tools, slash commands, and recycles session on port change", async (t) => {
+  const root = await createTempRoot();
+  const dataRoot = path.join(root, "hosts", "dsh");
+  const tokenFile = path.join(dataRoot, "dsh-bridge.token");
+  await fs.mkdir(dataRoot, { recursive: true });
+  const routes = new Map();
+  const tools = new Map();
+  const commands = new Map();
+  const statusHitsA = [];
+  const statusHitsB = [];
+  const applyHitsA = [];
+  const applyHitsB = [];
+
+  const startBridgeServer = async (statusHits, applyHits) => {
+    const server = http.createServer(async (req, res) => {
+      const pathname = (req.url || "/").split("?")[0];
+      if (pathname === "/__beauticode/status" && req.method === "GET") {
+        statusHits.push(req.socket.localPort);
+        json(res, 200, {
+          ok: true,
+          connectedClients: 1,
+          current: null,
+          readyClients: 0,
+          failedClients: 0,
+          visibleClients: 0,
+          modeReadyClients: 1,
+          blockedClients: 0,
+          resolvedTone: "dark",
+          modes: { fish: false, muted: true, tone: "dark" },
+          playback: null,
+        });
+        return;
+      }
+      if (pathname === "/__beauticode/apply" && req.method === "POST") {
+        applyHits.push(req.socket.localPort);
+        json(res, 200, { ok: true });
+        return;
+      }
+      const handler = routes.get(pathname);
+      if (handler) {
+        await handler(req, res);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return server;
+  };
+
+  const ctx = {
+    webServer: {
+      port: 0,
+      register(route) {
+        routes.set(route.path, route.handler);
+        return () => routes.delete(route.path);
+      },
+    },
+    on() { return () => {}; },
+    effect(factory) { return factory(); },
+    inject(deps, callback) {
+      callback({
+        tools: {
+          register(def) {
+            tools.set(def.name, def);
+            return () => tools.delete(def.name);
+          },
+        },
+        commands: {
+          register(def) {
+            commands.set(def.name, def);
+            return () => commands.delete(def.name);
+          },
+        },
+        get() { return undefined; },
+      });
+    },
+  };
+
+  // Register while port === 0 and before any request arrives.
+  apply(ctx, { tokenFile });
+
+  const serverA = await startBridgeServer(statusHitsA, applyHitsA);
+  const portA = serverA.address().port;
+  const serverB = await startBridgeServer(statusHitsB, applyHitsB);
+  const portB = serverB.address().port;
+  t.after(async () => {
+    await stopInProcessSession(dataRoot);
+    await new Promise((resolve) => serverA.close(resolve));
+    await new Promise((resolve) => serverB.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  // 1. First page request arrives on ephemeral portA -> observes portA.
+  const uiStatusRes = await fetch(`http://127.0.0.1:${portA}/__beauticode/ui/status`, {
+    headers: { host: `127.0.0.1:${portA}`, origin: `http://127.0.0.1:${portA}` },
+  });
+  assert.equal(uiStatusRes.status, 200);
+  assert.ok(statusHitsA.includes(portA), "page UI status should use observed ephemeral portA");
+
+  // 2. Agent tool uses observed portA (not frozen 3080) and reuses the open session.
+  const sessionOnA = await ensureInProcessSession({ dataRoot, baseUrl: `http://127.0.0.1:${portA}` });
+  const hitsBeforeTool = statusHitsA.length;
+  const statusTool = tools.get("beauticode_status");
+  assert.ok(statusTool);
+  const toolOut = await statusTool.execute({}, {});
+  assert.equal(toolOut.ok, true);
+  assert.ok(statusHitsA.length > hitsBeforeTool, "agent tool should talk to portA");
+  assert.equal(sessionOnA.isOpen, true);
+
+  // 3. Slash command uses observed portA (not frozen 3080).
+  const hitsBeforeCmd = statusHitsA.length;
+  const bgCmd = commands.get("bg");
+  assert.ok(bgCmd);
+  const cmdOut = await bgCmd.handler({ rawInput: "" });
+  assert.equal(cmdOut.kind, "success");
+  assert.ok(statusHitsA.length > hitsBeforeCmd, "slash command should talk to portA");
+
+  // 4. Port changes to portB: old session on portA is closed cleanly and new session uses portB.
+  const uiStatusB = await fetch(`http://127.0.0.1:${portB}/__beauticode/ui/status`, {
+    headers: { host: `127.0.0.1:${portB}`, origin: `http://127.0.0.1:${portB}` },
+  });
+  assert.equal(uiStatusB.status, 200);
+  assert.equal(sessionOnA.isOpen, false, "superseded session on portA must be stopped cleanly");
+  assert.ok(statusHitsB.includes(portB), "page UI should switch to portB");
+
+  const hitsBeforeCmdB = statusHitsB.length;
+  const cmdOutB = await bgCmd.handler({ rawInput: "" });
+  assert.equal(cmdOutB.kind, "success");
+  assert.ok(statusHitsB.length > hitsBeforeCmdB, "slash command should switch to portB");
+});
+
+test("A03 rework: concurrent port switch, chained switches, dispose mid-start, and start failure retry never deadlock", async (t) => {
+  const root = await createTempRoot();
+  const dataRoot = path.join(root, "hosts", "dsh");
+  await fs.mkdir(dataRoot, { recursive: true });
+  t.after(async () => {
+    await stopInProcessSession(dataRoot);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const makeDeferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  // 1. Codex review counterexample: start(3080) paused -> port switches to 43210 concurrently -> release 3080.
+  // Both callers MUST resolve to the 43210 session; 3080 stopped exactly once; 43210 started and open.
+  {
+    const events = [];
+    const gate3080 = makeDeferred();
+    let currentPort = 3080;
+    const fakeDeps = {
+      hasLiveTray: async () => false,
+      hasLiveTrayClaim: async () => false,
+      loadAdapter: async () => ({
+        toChineseErrorMessage: (err) => err instanceof Error ? err.message : String(err),
+        DshSession: class FakeSession {
+          constructor(opts) {
+            this.baseUrl = opts.baseUrl;
+            this.port = Number(new URL(opts.baseUrl).port);
+            this.isOpen = false;
+            this.stopCount = 0;
+          }
+          async start() {
+            events.push(`start:${this.port}`);
+            if (this.port === 3080) await gate3080.promise;
+            this.isOpen = true;
+          }
+          async stop() {
+            this.stopCount += 1;
+            this.isOpen = false;
+            events.push(`stop:${this.port}`);
+          }
+        },
+      }),
+    };
+
+    const req1 = ensureInProcessSession({
+      dataRoot,
+      getBaseUrl: () => `http://127.0.0.1:${currentPort}`,
+      _deps: fakeDeps,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    currentPort = 43210;
+    const req2 = ensureInProcessSession({
+      dataRoot,
+      getBaseUrl: () => `http://127.0.0.1:${currentPort}`,
+      _deps: fakeDeps,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    gate3080.resolve();
+
+    const [s1, s2] = await Promise.race([
+      Promise.all([req1, req2]),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("A03 concurrent port switch deadlocked")), 1_000)),
+    ]);
+    assert.equal(s1, s2);
+    assert.equal(s1.port, 43210);
+    assert.equal(s1.isOpen, true);
+    assert.deepEqual(events, ["start:3080", "stop:3080", "start:43210"]);
+    await stopInProcessSession(dataRoot);
+    assert.equal(s1.isOpen, false);
+  }
+
+  // 2. Chained rapid port switches during startup (3080 -> 43210 -> 54321): 43210 skipped, all 3 resolve to 54321.
+  {
+    const events = [];
+    const gate3080 = makeDeferred();
+    const fakeDeps = {
+      hasLiveTray: async () => false,
+      hasLiveTrayClaim: async () => false,
+      loadAdapter: async () => ({
+        toChineseErrorMessage: (err) => String(err),
+        DshSession: class FakeSession {
+          constructor(opts) {
+            this.port = Number(new URL(opts.baseUrl).port);
+            this.isOpen = false;
+          }
+          async start() {
+            events.push(`start:${this.port}`);
+            if (this.port === 3080) await gate3080.promise;
+            this.isOpen = true;
+          }
+          async stop() {
+            this.isOpen = false;
+            events.push(`stop:${this.port}`);
+          }
+        },
+      }),
+    };
+
+    const p1 = ensureInProcessSession({ dataRoot, baseUrl: "http://127.0.0.1:3080", _deps: fakeDeps });
+    await new Promise((r) => setTimeout(r, 10));
+    const p2 = ensureInProcessSession({ dataRoot, baseUrl: "http://127.0.0.1:43210", _deps: fakeDeps });
+    const p3 = ensureInProcessSession({ dataRoot, baseUrl: "http://127.0.0.1:54321", _deps: fakeDeps });
+    gate3080.resolve();
+
+    const [s1, s2, s3] = await Promise.race([
+      Promise.all([p1, p2, p3]),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("chained port switch deadlocked")), 1_000)),
+    ]);
+    assert.equal(s1, s2);
+    assert.equal(s2, s3);
+    assert.equal(s3.port, 54321);
+    assert.equal(s3.isOpen, true);
+    assert.deepEqual(events, ["start:3080", "stop:3080", "start:54321"]);
+    await stopInProcessSession(dataRoot);
+  }
+
+  // 3. Explicit dispose (stopInProcessSession) mid-start stops the started session once and rejects caller cleanly.
+  {
+    const events = [];
+    const gate = makeDeferred();
+    const fakeDeps = {
+      hasLiveTray: async () => false,
+      hasLiveTrayClaim: async () => false,
+      loadAdapter: async () => ({
+        toChineseErrorMessage: (err) => String(err),
+        DshSession: class FakeSession {
+          constructor(opts) {
+            this.port = Number(new URL(opts.baseUrl).port);
+            this.isOpen = false;
+          }
+          async start() {
+            events.push(`start:${this.port}`);
+            await gate.promise;
+            this.isOpen = true;
+          }
+          async stop() {
+            this.isOpen = false;
+            events.push(`stop:${this.port}`);
+          }
+        },
+      }),
+    };
+
+    const starting = ensureInProcessSession({ dataRoot, baseUrl: "http://127.0.0.1:3081", _deps: fakeDeps });
+    await new Promise((r) => setTimeout(r, 10));
+    const stopping = stopInProcessSession(dataRoot);
+    gate.resolve();
+    await stopping;
+    await assert.rejects(starting, (err) => err?.code === "DSH_SESSION_DISPOSED");
+    assert.deepEqual(events, ["start:3081", "stop:3081"]);
+  }
+
+  // 4. Old-port start failure followed by clean retry succeeds; failure of superseded old port does not block new port.
+  {
+    const events = [];
+    let fail3082 = true;
+    const fakeDeps = {
+      hasLiveTray: async () => false,
+      hasLiveTrayClaim: async () => false,
+      loadAdapter: async () => ({
+        toChineseErrorMessage: (err) => err instanceof Error ? err.message : String(err),
+        DshSession: class FakeSession {
+          constructor(opts) {
+            this.port = Number(new URL(opts.baseUrl).port);
+            this.isOpen = false;
+          }
+          async start() {
+            events.push(`start:${this.port}`);
+            if (this.port === 3082 && fail3082) {
+              throw new Error("port 3082 refused");
+            }
+            this.isOpen = true;
+          }
+          async stop() {
+            this.isOpen = false;
+            events.push(`stop:${this.port}`);
+          }
+        },
+      }),
+    };
+
+    await assert.rejects(
+      () => ensureInProcessSession({ dataRoot, baseUrl: "http://127.0.0.1:3082", _deps: fakeDeps }),
+      /port 3082 refused/,
+    );
+    fail3082 = false;
+    const retried = await ensureInProcessSession({ dataRoot, baseUrl: "http://127.0.0.1:3082", _deps: fakeDeps });
+    assert.equal(retried.port, 3082);
+    assert.equal(retried.isOpen, true);
+    await stopInProcessSession(dataRoot);
+  }
 });
