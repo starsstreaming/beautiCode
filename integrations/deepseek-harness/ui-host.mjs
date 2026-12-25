@@ -8,7 +8,7 @@ import { Transform } from "node:stream";
 import { createBeauticodeActions } from "./agent.mjs";
 import { callDshControl } from "./control-client.mjs";
 import { createGalleryHandlers, resolveConfiguredSkinCenterUrl } from "./gallery-host.mjs";
-import { hasLiveTray, resolveApplyBackend, stopInProcessSession } from "./host-apply.mjs";
+import { hasLiveTray, loadAdapter, resolveApplyBackend, stopInProcessSession } from "./host-apply.mjs";
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".avif"]);
 const VIDEO_EXTENSIONS = new Set([".mp4", ".mov"]);
@@ -366,6 +366,88 @@ export function createBeauticodeUi({
       : process.platform !== "win32";
   const now = typeof injectedNow === "function" ? injectedNow : Date.now;
   const pendingSelections = new Map();
+  let controlCenterBackendPromise = null;
+  function getControlCenterBackend() {
+    if (!controlCenterBackendPromise) {
+      controlCenterBackendPromise = loadAdapter().then((core) =>
+        core.createControlCenterBackend({
+        host: "dsh",
+        dataRoot,
+        listCurrentHostThemes: async () => {
+          const [st, listed] = await Promise.all([
+            actions.status().catch(() => null),
+            actions.listThemes().catch(() => null),
+          ]);
+          if (!listed || !Array.isArray(listed.themes)) return null;
+          const activeId = typeof st?.themeId === "string" && st.themeId ? st.themeId : null;
+          return listed.themes.map((t) => ({
+            id: t.id,
+            name: t.name,
+            type: t.type === "video" ? "video" : "image",
+            ...(activeId ? { current: activeId === t.id } : {}),
+            builtin: Boolean(t.bundled),
+            local: t.sourceMode === "local",
+            favorite: t.favorite === true,
+            tags: Array.isArray(t.tags) ? t.tags : [],
+            savedAt: typeof t.savedAt === "string" ? t.savedAt : "",
+            lastUsedAt: typeof t.lastUsedAt === "string" ? t.lastUsedAt : "",
+          }));
+        },
+        applyCurrentHostTheme: async (input) => {
+          if (input.themeId && !input.filePath) {
+            const resApply = await actions.useTheme(input.themeId);
+            return { ok: true, message: resApply?.message || "已切换背景主题。" };
+          }
+          if (!input.filePath) return { ok: false, error: "缺少可用的本地壁纸文件。" };
+          if (input.mediaType === "video") {
+            await actions.applyVideo({ path: input.filePath, themeName: input.name || "跨宿主主题", source: "local" });
+          } else {
+            await actions.applyImage(input.filePath, undefined, { themeName: input.name || "跨宿主主题", source: "local" });
+          }
+          return { ok: true, message: `已将「${input.name || "主题"}」应用到 DSH。` };
+        },
+        clearBackground: async () => {
+          const resClear = await actions.clear();
+          return { ok: true, message: resClear?.message || "已清除背景。" };
+        },
+        pickMedia: async (kind) => {
+          if (pickerBusy) throw new Error("文件选择器已经打开。");
+          pickerBusy = true;
+          try {
+            const picked = await nativePicker(kind);
+            if (picked.cancelled) return { cancelled: true };
+            return { cancelled: false, path: picked.path, name: picked.name };
+          } finally {
+            pickerBusy = false;
+          }
+        },
+        importLocalMedia: async ({ kind, filePath, themeName }) => {
+          if (kind === "video") {
+            await actions.applyVideo({ path: filePath, themeName, source: "local" });
+          } else {
+            await actions.applyImage(filePath, undefined, { themeName, source: "local" });
+          }
+          return { ok: true, message: `已将「${themeName}」设为背景。` };
+        },
+        deleteCurrentHostTheme: async (themeId) => {
+          await actions.deleteTheme(themeId);
+          return { ok: true, message: "已删除主题。" };
+        },
+        onlineCatalog: async (query, signal) => {
+          const skins = await core.listApprovedSkins({ query, signal });
+          return { ok: true, skins, url: core.SKIN_CENTER_ORIGIN };
+        },
+        onlineInstall: async (skinId, signal) => {
+          return await gallery.installSkin(skinId, { signal });
+        },
+      }),
+      ).catch((error) => {
+        controlCenterBackendPromise = null;
+        throw error;
+      });
+    }
+    return controlCenterBackendPromise;
+  }
   let restoreStarted = false;
   let pickerBusy = false;
   let activePickerAbort = null;
@@ -808,6 +890,63 @@ export function createBeauticodeUi({
     async galleryOperation(req,res) { return gallery.operation(req,res,sendJson,isSameOrigin,readJson); },
     async galleryInstall(req, res) {
       return gallery.install(req, res, sendJson, isSameOrigin, readJson);
+    },
+
+    async controlCenter(req, res) {
+      if (req.method !== "POST") {
+        res.writeHead(405).end();
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        res.writeHead(403).end();
+        return;
+      }
+      try {
+        const body = await readJson(req);
+        const backend = await getControlCenterBackend();
+        sendJson(res, 200, await backend.handle(body));
+      } catch {
+        sendJson(res, 422, {
+          ok: false,
+          error: "控制中心操作失败，请稍后重试。",
+        });
+      }
+    },
+
+    async controlCenterPreview(req, res) {
+      if (req.method !== "GET") {
+        res.writeHead(405).end();
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        res.writeHead(403).end();
+        return;
+      }
+      try {
+        const parsed = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        const host = parsed.searchParams.get("host") || "dsh";
+        const themeId = parsed.searchParams.get("id") || "";
+        if (!["codex", "dsh", "workbuddy", "cursor", "doubao", "doubaowork"].includes(host) || !themeId) {
+          res.writeHead(404).end();
+          return;
+        }
+        const core = await loadAdapter();
+        const file = await core.resolveControlCenterPreviewFile(
+          host,
+          themeId,
+          null,
+          host === "dsh" ? { root: dataRoot } : {},
+        );
+        if (!file) { res.writeHead(404).end(); return; }
+        res.writeHead(200, {
+          "content-type": file.mime,
+          "content-length": file.size,
+          "cache-control": "no-store",
+        });
+        await pipeline(fs.createReadStream(file.filePath), res);
+      } catch {
+        if (!res.headersSent) res.writeHead(404).end();
+      }
     },
 
     async applyPreset(req, res) {

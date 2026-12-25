@@ -84,6 +84,8 @@ export function toChineseErrorMessage(value: unknown): string {
     [/Host is not connected/i, "尚未连接到 Codex 主机。"],
     [/CodexHostApplier is closed/i, "Codex 注入器已经关闭。"],
     [/Another beautiCode injector is running \(pid (\d+)\)\.?/i, (match) => `另一个 beautiCode 注入器正在运行（进程 ${match[1] ?? "未知"}）。`],
+    [/Another beautiCode store mutation is running \(pid \d+\)\.?/i, "主题库正在执行其他修改，请稍后重试。"],
+    [/Another beautiCode store mutation may be starting; lock owner is not readable yet\.?/i, "主题库正在执行其他修改，请稍后重试。"],
     [/CodexHostApplier port must be 1[–-]65535/i, "Codex 注入器端口必须是 1–65535 之间的整数。"],
     [/Another (.+) is running \(pid (\d+)\)\.?/i, (match) => `另一个${match[1] ?? "操作"}正在运行（进程 ${match[2] ?? "未知"}）。`],
     [/Another (.+) may be starting; lock owner is not readable yet\.?/i, (match) => `另一个${match[1] ?? "操作"}可能正在启动，暂时无法读取锁的所有者。`],

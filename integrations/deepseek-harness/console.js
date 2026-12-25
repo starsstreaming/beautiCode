@@ -34,6 +34,12 @@
 #beauticode-console-page .bc-control{display:inline-flex;flex:none;align-items:center;gap:8px}
 #beauticode-console-page .bc-pill{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:72px;height:36px;padding:0 14px;border:0;border-radius:18px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:400;line-height:22px}
 #beauticode-console-page .bc-pill:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+#beauticode-console-page .bc-pill-primary{background:var(--dsw-alias-button-primary-fill,#2563eb);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:500}
+#beauticode-console-page .bc-pill-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,#1d4ed8)}
+#beauticode-dsh-sidebar-entry{box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:8px;width:100%;height:36px;margin-bottom:4px;padding:0 12px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:400;line-height:20px;text-align:left;transition:background .15s ease}
+#beauticode-dsh-sidebar-entry:hover{background:var(--dsw-specific-sidebar-nav-item-hover,var(--dsw-alias-interactive-bg-hover))}
+#beauticode-dsh-sidebar-entry svg{flex:none;display:block}
+#beauticode-dsh-sidebar-entry span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #beauticode-console-page .bc-pill.on::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
 #beauticode-console-page .bc-link{cursor:pointer;height:auto;padding:0;border:0;border-radius:6px;background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;text-decoration:underline;text-underline-offset:3px}
 #beauticode-console-page .bc-link:hover{color:var(--dsw-alias-label-primary)}
@@ -129,6 +135,20 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
     "</svg>" +
     "<span>背景</span>";
 
+  const sidebarEntryBtn = document.createElement("button");
+  sidebarEntryBtn.id = "beauticode-dsh-sidebar-entry";
+  sidebarEntryBtn.type = "button";
+  sidebarEntryBtn.setAttribute("data-bc-ui", "true");
+  sidebarEntryBtn.setAttribute("aria-label", "背景与控制中心");
+  sidebarEntryBtn.title = "打开 beautiCode 控制中心（主题库 · 诊断修复）";
+  sidebarEntryBtn.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+    '<rect x="1.75" y="3.25" width="12.5" height="9.5" rx="2" stroke="currentColor" stroke-width="1.25"/>' +
+    '<path d="M2.5 11.25 5.6 8.2a1 1 0 0 1 1.35 0L9.2 10.4l1.05-.95a1 1 0 0 1 1.3.04L13.5 11.3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<circle cx="5.25" cy="6.25" r="1" fill="currentColor"/>' +
+    "</svg>" +
+    "<span>背景 · 控制中心</span>";
+
   // The arrow every reset control in this page renders. One constant keeps the
   // nine rows from carrying nine copies of the same path data.
   const RESET_ICON =
@@ -145,6 +165,10 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
 <p class="bc-page-intro">给 DSH 换一张背景图或视频。</p>
 <p class="bc-msg" role="status" aria-live="polite" hidden></p>
 <div class="bc-group">
+<div class="bc-row" data-row="control-center"><div class="bc-row-text">
+<span class="bc-row-title">控制中心（我的主题库 · 诊断修复）</span>
+<span class="bc-row-desc">搜索跨宿主本地主题、查看体检报告并一键修复</span>
+</div><div class="bc-control"><button type="button" class="bc-btn bc-pill bc-pill-primary" data-act="control-center">打开</button></div></div>
 <div class="bc-row" data-row="fullscreen"><div class="bc-row-text">
 <span class="bc-row-title">全屏显示</span>
 <span class="bc-row-desc">隐藏浏览器标签页和地址栏，Esc 退出</span>
@@ -729,7 +753,55 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
     setPageActive(false);
   }
 
+  function isVisibleSlot(el) {
+    if (!el || el.isConnected === false) return false;
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      if (cur.hidden) return false;
+      if (cur.getAttribute?.("aria-hidden") === "true") return false;
+      if (cur.style && (cur.style.display === "none" || cur.style.visibility === "hidden" || cur.style.visibility === "collapse")) {
+        return false;
+      }
+      if (typeof getComputedStyle === "function") {
+        try {
+          const cs = getComputedStyle(cur);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) === 0)) {
+            return false;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    const hasLayout = Boolean(document.documentElement && (document.documentElement.clientWidth > 0 || document.documentElement.clientHeight > 0));
+    if (hasLayout && typeof el.getBoundingClientRect === "function") {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+    }
+    return true;
+  }
+
+  function findVisibleSettingsSlot() {
+    const slots = document.querySelectorAll('[data-slot="sidebar.settings"]');
+    for (const candidate of slots) {
+      if (isVisibleSlot(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  function syncSidebarEntry() {
+    const slot = findVisibleSettingsSlot();
+    if (!slot || !slot.parentElement) {
+      if (sidebarEntryBtn.parentElement) sidebarEntryBtn.remove();
+      return;
+    }
+    const container = slot.parentElement;
+    if (sidebarEntryBtn.parentElement !== container || sidebarEntryBtn.nextElementSibling !== slot) {
+      container.insertBefore(sidebarEntryBtn, slot);
+    }
+  }
+
   function sync() {
+    syncSidebarEntry();
     const found = findSettingsDialog();
     if (!found) {
       if (dialogEl) teardown();
@@ -1124,6 +1196,23 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
     startImport();
   });
   syncImportControls();
+  sidebarEntryBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (window.BeauticodeControlCenter) {
+      window.BeauticodeControlCenter.open({ tab: "library" });
+      return;
+    }
+    const slot = findVisibleSettingsSlot();
+    const settingsBtn = slot?.querySelector?.("button");
+    settingsBtn?.click?.();
+  });
+  page.querySelector('[data-act="control-center"]')?.addEventListener("click", () => {
+    if (window.BeauticodeControlCenter) {
+      window.BeauticodeControlCenter.open({ tab: "library" });
+      return;
+    }
+    showMessage("控制中心脚本尚未加载。");
+  });
   page.querySelector('[data-act="gallery"]').addEventListener("click", () => {
     // No setPageActive(false): the gallery is a fixed overlay above the dialog.
     if (window.BeauticodeGallery) {
@@ -1366,7 +1455,21 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
       sync();
     });
   }
-  new MutationObserver(scheduleSync).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver((records) => {
+    if (
+      Array.isArray(records) &&
+      records.length > 0 &&
+      records.every((r) => sidebarEntryBtn.contains(r.target) || page.contains(r.target) || navButton.contains(r.target))
+    ) {
+      return;
+    }
+    scheduleSync();
+  }).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["style", "class", "hidden", "aria-hidden"],
+  });
   // Drift safety net: one query per second, no layout reads.
   setInterval(sync, 1000);
   sync();

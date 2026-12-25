@@ -222,6 +222,31 @@ export function createGalleryHandlers({ dataRoot, actions }) {
   }
 
   return {
+    async installSkin(id, { signal } = {}) {
+      if (!isSafeSkinId(id)) {
+        return { ok: false, error: "皮肤 ID 无效。" };
+      }
+      const controller = new AbortController();
+      const onAbort = () => controller.abort(signal?.reason);
+      if (signal) {
+        if (signal.aborted) return { ok: false, error: "操作已取消。" };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        return await performInstall(id, {
+          signal: controller.signal,
+          progress() {},
+          beginApply() {},
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+    },
     async operation(req,res,sendJson,isSameOrigin,readJson) {
       if(req.method!=="POST"){res.writeHead(405).end();return;}
       if(!isSameOrigin(req)){res.writeHead(403).end();return;}

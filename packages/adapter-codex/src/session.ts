@@ -868,6 +868,7 @@ export class BeautiSession implements HostSession {
       pollMs: Math.min(this.pollMs, 400),
       connectDeadlineMs: 15_000,
       onConsoleRequest: (request) => this.consoleHost.handle(request),
+      onControlCenterRequest: (request, ctx) => this.consoleHost.handleControlCenter(request, ctx),
     };
     if (this.urlPrefix !== undefined) options.urlPrefix = this.urlPrefix;
     return new CodexHostApplier(options);

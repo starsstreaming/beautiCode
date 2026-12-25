@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   validateVideoFile,
 } from "./media-validation.js";
 import { normalizeBackgroundEffects } from "./types.js";
+import { createSerialTaskQueue } from "./serial-task.js";
 import type { BackgroundEffects } from "./types.js";
 
 /** The production skin center is intentionally not configurable at runtime. */
@@ -22,6 +24,8 @@ const CATALOG_MAX_BYTES = 512 * 1024;
 const METADATA_MAX_BYTES = 128 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
+const DEFAULT_APPLY_TIMEOUT_MS = 30_000;
 
 export type SkinAssetPart = "image" | "video";
 
@@ -51,6 +55,87 @@ export class SkinCatalogError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SkinCatalogError";
+  }
+}
+
+export type OnlineSkinInstallPhase =
+  | "download"
+  | "backup"
+  | "replace"
+  | "apply"
+  | "apply-unknown"
+  | "post-apply"
+  | "cleanup-failed"
+  | "restore-failed";
+
+export type OnlineSkinCommitState =
+  | "not-dispatched"
+  | "confirmed-not-committed"
+  | "committed"
+  | "unknown-pending"
+  | "confirmed-rolled-back";
+
+export function markNotCommittedError(error: unknown): Error {
+  const err = error instanceof Error ? error : new Error(String(error ?? "外部皮肤应用未提交。"));
+  Object.defineProperty(err, "notCommitted", {
+    value: true,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return err;
+}
+
+function isExplicitNotCommittedError(error: unknown): boolean {
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    (error as { notCommitted?: unknown }).notCommitted === true,
+  );
+}
+
+export class OnlineSkinInstallError extends SkinCatalogError {
+  readonly phase: OnlineSkinInstallPhase;
+  readonly commitState: OnlineSkinCommitState;
+  readonly applied: boolean;
+  readonly rolledBack: boolean;
+  readonly pendingVerify: boolean;
+  readonly recoveryPending: boolean;
+  readonly requestId?: string;
+  readonly file?: string;
+  readonly backupPath?: string;
+
+  constructor(
+    message: string,
+    details: {
+      phase: OnlineSkinInstallPhase;
+      commitState?: OnlineSkinCommitState;
+      applied: boolean;
+      rolledBack: boolean;
+      pendingVerify?: boolean;
+      recoveryPending?: boolean;
+      requestId?: string;
+      file?: string;
+      backupPath?: string;
+    },
+  ) {
+    super(message);
+    this.name = "OnlineSkinInstallError";
+    this.phase = details.phase;
+    this.commitState =
+      details.commitState ??
+      (details.applied
+        ? "committed"
+        : details.rolledBack
+          ? "confirmed-rolled-back"
+          : "unknown-pending");
+    this.applied = details.applied;
+    this.rolledBack = details.rolledBack;
+    this.pendingVerify = Boolean(details.pendingVerify);
+    this.recoveryPending = Boolean(details.recoveryPending);
+    if (details.requestId) this.requestId = details.requestId;
+    if (details.file) this.file = details.file;
+    if (details.backupPath) this.backupPath = details.backupPath;
   }
 }
 
@@ -303,6 +388,7 @@ export async function downloadApprovedAsset(
     directory: string;
     fetchImpl?: FetchImpl;
     signal?: AbortSignal;
+    stallTimeoutMs?: number;
     onProgress?: (bytes: number, total: number | null) => void;
   },
 ): Promise<SkinCatalogDownload> {
@@ -318,9 +404,28 @@ export async function downloadApprovedAsset(
   const target = new URL(skinAssetUrl(skin.sourceSkinId, part));
   const maxBytes = part === "video" ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
   const timeoutSignal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, timeoutSignal])
-    : timeoutSignal;
+  const stallMs =
+    Number.isFinite(options.stallTimeoutMs) && (options.stallTimeoutMs ?? 0) > 0
+      ? Number(options.stallTimeoutMs)
+      : DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS;
+  const stallController = new AbortController();
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  const armStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      stallController.abort(new SkinCatalogError("Skin asset download stalled."));
+    }, stallMs);
+  };
+  const clearStallTimer = () => {
+    if (stallTimer) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+  };
+  const signals = [timeoutSignal, stallController.signal];
+  if (options.signal) signals.push(options.signal);
+  const signal = AbortSignal.any(signals);
+  armStallTimer();
   let response: Response;
   try {
     response = await (options.fetchImpl ?? fetch)(target, {
@@ -328,6 +433,10 @@ export async function downloadApprovedAsset(
       signal,
     });
   } catch (error) {
+    clearStallTimer();
+    if (stallController.signal.aborted) {
+      throw new SkinCatalogError("Skin asset download stalled.");
+    }
     if (error instanceof SkinCatalogError) throw error;
     throw new SkinCatalogError("Skin asset download failed.");
   }
@@ -345,6 +454,7 @@ export async function downloadApprovedAsset(
     let bytes = 0;
     const limiter = new Transform({
       transform(chunk, _encoding, callback) {
+        armStallTimer();
         bytes += Buffer.byteLength(chunk);
         if (bytes > maxBytes) {
           callback(new SkinCatalogError("Skin asset exceeds the size limit."));
@@ -355,6 +465,7 @@ export async function downloadApprovedAsset(
       },
     });
     await pipeline(Readable.fromWeb(response.body as never), limiter, fs.createWriteStream(filePath, { flags: "wx" }), { signal });
+    clearStallTimer();
     if (part === "image") await validateImageFile(filePath, { maxBytes });
     else await validateVideoFile(filePath, { maxBytes });
     return {
@@ -366,8 +477,801 @@ export async function downloadApprovedAsset(
       part,
     };
   } catch (error) {
+    clearStallTimer();
     if (tempDir) await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    if (stallController.signal.aborted) {
+      throw new SkinCatalogError("Skin asset download stalled.");
+    }
     if (error instanceof SkinCatalogError) throw error;
     throw new SkinCatalogError(error instanceof Error ? error.message : "Skin asset validation failed.");
-  } finally { await response.body?.cancel().catch(() => {}); }
+  } finally {
+    clearStallTimer();
+    await response.body?.cancel().catch(() => {});
+  }
+}
+
+export interface InstallApprovedSkinFsOps {
+  existsSync?: (targetPath: fs.PathLike) => boolean;
+  mkdir?: (targetPath: fs.PathLike, options?: fs.MakeDirectoryOptions) => Promise<string | undefined>;
+  rename?: (oldPath: fs.PathLike, newPath: fs.PathLike) => Promise<void>;
+  rm?: (targetPath: fs.PathLike, options?: fs.RmOptions) => Promise<void>;
+}
+
+export interface InstallApprovedSkinToStateHostOptions {
+  skinId: string;
+  dataDir: string;
+  hostLabel?: string;
+  requestId?: string;
+  cachedSkin?: ApprovedSkin | null;
+  fetchImpl?: FetchImpl;
+  signal?: AbortSignal;
+  stallTimeoutMs?: number;
+  downloadTimeoutMs?: number;
+  applyTimeoutMs?: number;
+  isCurrent?: () => boolean;
+  fsOps?: InstallApprovedSkinFsOps;
+  apply: (selection: {
+    file: string;
+    name: string;
+    skin: ApprovedSkin;
+    requestId: string;
+    signal: AbortSignal;
+    provenance: {
+      source: ApprovedSkin["source"];
+      sourceSkinId: string;
+      sourceVersion: string;
+    };
+  }) => Promise<void>;
+  verifyApplied?: (selection: {
+    file: string;
+    requestId: string;
+    skin: ApprovedSkin;
+  }) => Promise<"committed" | "not-committed" | "unknown"> | "committed" | "not-committed" | "unknown";
+  rollbackApply?: (selection: {
+    file: string;
+    hadPrevious: boolean;
+    skin: ApprovedSkin;
+  }) => Promise<void> | void;
+  onApplied?: (selection: {
+    file: string;
+    skin: ApprovedSkin;
+  }) => Promise<void> | void;
+}
+
+export interface PendingOnlineInstallRecord {
+  schema: "beauticode.online-install-journal/v1";
+  requestId: string;
+  skinId: string;
+  file: string;
+  fileSha256?: string | undefined;
+  fileIdentity?: string | undefined;
+  backupPath: string | null;
+  createdAt: string;
+  state: "unknown-pending" | "committed-backup-preserved" | "cleanup-failed" | "restore-failed";
+}
+
+export interface ReconcilePendingOnlineInstallsOptions {
+  dataDir: string;
+  activeWallpaper?: string | null;
+  knownThemePaths?: readonly string[];
+  stateReadable?: boolean;
+  fsOps?: InstallApprovedSkinFsOps;
+}
+
+export interface ReconcilePendingOnlineInstallsResult {
+  reconciled: number;
+  keptActive: number;
+  restored: number;
+  removed: number;
+  preserved: number;
+}
+
+const ONLINE_INSTALL_JOURNAL_FILE = ".online-install-journal.json";
+const activeTargetOwners = new Map<string, string>();
+// Only guard local journal transactions and ownership changes. Never hold
+// the queue across a download, renderer callback, or cancellation.
+const withJournal = createSerialTaskQueue();
+
+function normalizeOwnershipKey(filePath: string): string {
+  const resolved = path.resolve(String(filePath || ""));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function journalPathFor(dataDir: string): string {
+  return path.join(dataDir, "themes", ONLINE_INSTALL_JOURNAL_FILE);
+}
+
+async function sha256FileIfPresent(filePath: string): Promise<string | undefined> {
+  try {
+    const bytes = await fsp.readFile(filePath);
+    return crypto.createHash("sha256").update(bytes).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+// A retry of the same download can have identical bytes but a new owner.
+async function installedFileIdentity(file: string): Promise<string | undefined> {
+  try {
+    const stat = await fsp.lstat(file, { bigint: true });
+    if (stat.isFile()) return [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs].join(":");
+  } catch {
+    // Never use a failed stat to authorize replacing another file.
+  }
+  return undefined;
+}
+
+async function readPendingJournal(dataDir: string): Promise<PendingOnlineInstallRecord[]> {
+  try {
+    const raw = await fsp.readFile(journalPathFor(dataDir), "utf8");
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.records) ? parsed.records : [];
+    return list.filter(
+      (item: unknown): item is PendingOnlineInstallRecord =>
+        Boolean(
+          item &&
+          typeof item === "object" &&
+          (item as PendingOnlineInstallRecord).schema === "beauticode.online-install-journal/v1" &&
+          typeof (item as PendingOnlineInstallRecord).requestId === "string" &&
+          typeof (item as PendingOnlineInstallRecord).file === "string",
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function writePendingJournal(
+  dataDir: string,
+  records: PendingOnlineInstallRecord[],
+): Promise<void> {
+  const file = journalPathFor(dataDir);
+  if (records.length === 0) {
+    await fsp.rm(file, { force: true }).catch(() => {});
+    return;
+  }
+  await fsp.mkdir(path.dirname(file), { recursive: true }).catch(() => {});
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await fsp.writeFile(
+      tmp,
+      JSON.stringify({ schema: "beauticode.online-install-journal/v1", records }, null, 2) + "\n",
+      "utf8",
+    );
+    await fsp.rename(tmp, file);
+  } catch {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+async function upsertPendingJournalRecord(
+  dataDir: string,
+  record: PendingOnlineInstallRecord,
+): Promise<void> {
+  await withJournal(async () => {
+    const existing = await readPendingJournal(dataDir);
+    const filtered = existing.filter((item) => item.requestId !== record.requestId);
+    filtered.push(record);
+    await writePendingJournal(dataDir, filtered);
+  });
+}
+
+function isJournalTarget(themesDir: string, record: PendingOnlineInstallRecord): boolean {
+  if (!isSafeSkinId(record.skinId)) return false;
+  const ext = path.extname(record.file);
+  if (!/^\.(png|jpg|avif|webp|mov|mp4)$/.test(ext)) return false;
+  const expected = path.join(themesDir, record.skinId + ext);
+  if (normalizeOwnershipKey(record.file) !== normalizeOwnershipKey(expected)) return false;
+  if (record.backupPath === null) return true;
+  if (typeof record.backupPath !== "string") return false;
+  const backup = normalizeOwnershipKey(record.backupPath);
+  const prefix = normalizeOwnershipKey(expected) + ".previous-";
+  return backup.startsWith(prefix) && /^\d+-\d+-[a-f0-9]{6}$/.test(backup.slice(prefix.length));
+}
+
+/**
+ * Idempotently reconcile pending/unconfirmed online skin installs on reconnect
+ * or next startup. If host state cannot be read reliably (`stateReadable: false`),
+ * conservatively preserves all files and backups without deleting anything.
+ */
+export async function reconcilePendingOnlineInstalls(
+  options: ReconcilePendingOnlineInstallsOptions,
+): Promise<ReconcilePendingOnlineInstallsResult> {
+  return withJournal(() => reconcileJournal(options));
+}
+
+async function reconcileJournal(
+  options: ReconcilePendingOnlineInstallsOptions,
+): Promise<ReconcilePendingOnlineInstallsResult> {
+  const records = await readPendingJournal(options.dataDir);
+  if (records.length === 0) {
+    return { reconciled: 0, keptActive: 0, restored: 0, removed: 0, preserved: 0 };
+  }
+  if (options.stateReadable === false) {
+    return { reconciled: 0, keptActive: 0, restored: 0, removed: 0, preserved: records.length };
+  }
+
+  const existsSyncFn = options.fsOps?.existsSync ?? fs.existsSync;
+  const renameFn = options.fsOps?.rename ?? fsp.rename;
+  const rmFn = options.fsOps?.rm ?? fsp.rm;
+  const themesDir = path.join(options.dataDir, "themes");
+
+  const referenced = new Set<string>();
+  if (typeof options.activeWallpaper === "string" && options.activeWallpaper.trim()) {
+    referenced.add(normalizeOwnershipKey(options.activeWallpaper));
+  }
+  if (Array.isArray(options.knownThemePaths)) {
+    for (const item of options.knownThemePaths) {
+      if (typeof item === "string" && item.trim()) {
+        referenced.add(normalizeOwnershipKey(item));
+      }
+    }
+  }
+
+  let reconciled = 0;
+  let keptActive = 0;
+  let restored = 0;
+  let removed = 0;
+  const remaining: PendingOnlineInstallRecord[] = [];
+
+  for (const record of records) {
+    const targetKey = normalizeOwnershipKey(record.file);
+    if (activeTargetOwners.has(targetKey) || !isJournalTarget(themesDir, record)) {
+      remaining.push(record);
+      continue;
+    }
+
+    const backup = record.backupPath;
+    const inUse = referenced.has(targetKey);
+    const filePresent = existsSyncFn(record.file);
+    // A path may already have been selected before the attempted update.
+    // Conversely, even a readable snapshot can precede a late renderer commit.
+    const rollback = record.state === "restore-failed" || record.state === "cleanup-failed";
+    if (rollback && filePresent && (record.state === "restore-failed" ||
+        (record.fileIdentity && await installedFileIdentity(record.file) !== record.fileIdentity))) {
+      remaining.push(record);
+      continue;
+    }
+    if ((!rollback && (!filePresent || !inUse)) ||
+        (backup && referenced.has(normalizeOwnershipKey(backup)))) {
+      remaining.push(record);
+      continue;
+    }
+    if (filePresent && (!record.fileSha256 || await sha256FileIfPresent(record.file) !== record.fileSha256)) {
+      // A newer install or an unreadable target must never be overwritten.
+      remaining.push(record);
+      continue;
+    }
+    try {
+      if (rollback && backup) {
+        // Atomic replacement also handles cleanup-failed without a second gap
+        // between deleting the new file and restoring the user's only copy.
+        if (!existsSyncFn(backup)) {
+          remaining.push(record);
+          continue;
+        }
+        await renameFn(backup, record.file);
+        restored += 1;
+      } else if (rollback && !inUse) {
+        if (filePresent) {
+          await rmFn(record.file, { force: true });
+          if (existsSyncFn(record.file)) {
+            remaining.push(record);
+            continue;
+          }
+          removed += 1;
+        }
+      } else if (!rollback && (record.state === "committed-backup-preserved" || !backup)) {
+        if (backup) await rmFn(backup, { force: true });
+        keptActive += 1;
+      } else {
+        remaining.push(record);
+        continue;
+      }
+      reconciled += 1;
+    } catch {
+      remaining.push(record);
+    }
+  }
+
+  await writePendingJournal(options.dataDir, remaining);
+  return {
+    reconciled,
+    keptActive,
+    restored,
+    removed,
+    preserved: remaining.length,
+  };
+}
+
+class ApplyWaitTimeoutError extends SkinCatalogError {
+  readonly isApplyTimeout = true;
+  constructor(message: string) {
+    super(message);
+    this.name = "ApplyWaitTimeoutError";
+  }
+}
+
+async function runApplyWithTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+  onTimeout: (err: Error) => void,
+): Promise<T> {
+  // Prevent late unhandled rejections if the outer timeout wins the race.
+  work.catch(() => {});
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return work;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new ApplyWaitTimeoutError(timeoutMessage);
+          onTimeout(err);
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Shared rollback-safe online skin installer for state-file hosts
+ * (WorkBuddy, Cursor, Doubao, DoubaoWork):
+ * Distinguishes not-dispatched, confirmed-not-committed, committed,
+ * unknown-pending and confirmed-rolled-back outcomes. Never deletes or
+ * overwrites a target file once apply() is dispatched unless non-commit or
+ * renderer rollback is explicitly confirmed, never claims rolledBack when
+ * file cleanup fails, and records a journal for idempotent reconnect recovery.
+ */
+export async function installApprovedSkinToStateHost(
+  options: InstallApprovedSkinToStateHostOptions,
+): Promise<{
+  ok: true;
+  skin: ApprovedSkin;
+  file: string;
+  requestId: string;
+  message: string;
+}> {
+  assertSafeSkinId(options.skinId);
+  const skinId = options.skinId;
+  const requestId =
+    options.requestId || `online-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+  const existsSyncFn = options.fsOps?.existsSync ?? fs.existsSync;
+  const mkdirFn = options.fsOps?.mkdir ?? fsp.mkdir;
+  const renameFn = options.fsOps?.rename ?? fsp.rename;
+  const rmFn = options.fsOps?.rm ?? fsp.rm;
+
+  const checkAlive = () => {
+    if (options.signal?.aborted) throw new SkinCatalogError("操作已取消。");
+    if (options.isCurrent && !options.isCurrent()) {
+      throw new SkinCatalogError("窗口连接已失效，请重试。");
+    }
+  };
+
+  // Phase 1: Metadata & Download (separate timeout / stall detection; target
+  // file is never touched in this phase).
+  const downloadSignals: AbortSignal[] = [];
+  if (options.signal) downloadSignals.push(options.signal);
+  if (Number.isFinite(options.downloadTimeoutMs) && (options.downloadTimeoutMs ?? 0) > 0) {
+    downloadSignals.push(AbortSignal.timeout(Number(options.downloadTimeoutMs)));
+  }
+  const downloadSignal = downloadSignals.length > 1
+    ? AbortSignal.any(downloadSignals)
+    : downloadSignals[0];
+
+  let skin: ApprovedSkin;
+  let download: SkinCatalogDownload;
+  try {
+    checkAlive();
+    skin = options.cachedSkin && options.cachedSkin.id === skinId
+      ? options.cachedSkin
+      : await getApprovedSkin(skinId, {
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          ...(downloadSignal ? { signal: downloadSignal } : {}),
+        });
+    checkAlive();
+    download = await downloadApprovedAsset(skin, skin.type, {
+      directory: path.join(options.dataDir, "tmp", "gallery"),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(downloadSignal ? { signal: downloadSignal } : {}),
+      ...(options.stallTimeoutMs ? { stallTimeoutMs: options.stallTimeoutMs } : {}),
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : "外部皮肤下载失败。";
+    throw new OnlineSkinInstallError(msg, {
+      phase: "download",
+      commitState: "not-dispatched",
+      applied: false,
+      rolledBack: true,
+      pendingVerify: false,
+      requestId,
+    });
+  }
+
+  const persistentDir = path.join(options.dataDir, "themes");
+  const persistent = path.join(persistentDir, `${skin.sourceSkinId}${path.extname(download.filePath)}`);
+  const persistentKey = normalizeOwnershipKey(persistent);
+  const backup = `${persistent}.previous-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+
+  // Explicit lifecycle & ownership flags:
+  // - claimedOwnership: activeTargetOwners registered this requestId for `persistent`
+  // - movedPreviousToBackup: `backup` holds the user's pre-existing file
+  // - installedTarget: THIS operation placed the new file at `persistent`
+  // - applyDispatched: host apply() was invoked (renderer may have selected or may commit late)
+  // - applyCommitted: host apply() resolved cleanly
+  let claimedOwnership = false;
+  let movedPreviousToBackup = false;
+  let installedTarget = false;
+  let installedSha256: string | undefined;
+  let installedIdentity: string | undefined;
+  let applyDispatched = false;
+  let applyWork: Promise<void> | undefined;
+  let applyCommitted = false;
+  let backupPreserved = false;
+  let committed = false;
+  let phase: OnlineSkinInstallPhase = "backup";
+
+  const ownsTarget = () =>
+    claimedOwnership && activeTargetOwners.get(persistentKey) === requestId;
+
+  const cleanupAndRestoreConfirmed = async (
+    baseMsg: string,
+    reportPhase: OnlineSkinInstallPhase,
+  ): Promise<never> => {
+    // If nothing on disk was touched yet (e.g. disconnected before backup rename),
+    // the pre-existing file is completely untouched and safe.
+    if (!installedTarget && !movedPreviousToBackup) {
+      throw new OnlineSkinInstallError(baseMsg, {
+        phase: reportPhase,
+        commitState: "not-dispatched",
+        applied: false,
+        rolledBack: true,
+        pendingVerify: false,
+        recoveryPending: false,
+        requestId,
+      });
+    }
+    if (!ownsTarget()) {
+      // A newer operation has taken ownership of `persistent`; never delete or
+      // overwrite the newer operation's target file.
+      if (movedPreviousToBackup) {
+        backupPreserved = true;
+        await upsertPendingJournalRecord(options.dataDir, {
+          schema: "beauticode.online-install-journal/v1",
+          requestId,
+          skinId,
+          file: persistent,
+          fileSha256: installedSha256,
+          backupPath: backup,
+          createdAt: new Date().toISOString(),
+          state: "unknown-pending",
+        });
+      }
+      throw new OnlineSkinInstallError(baseMsg, {
+        phase: reportPhase,
+        commitState: "unknown-pending",
+        applied: false,
+        rolledBack: false,
+        pendingVerify: true,
+        recoveryPending: movedPreviousToBackup,
+        requestId,
+        file: persistent,
+        ...(movedPreviousToBackup ? { backupPath: backup } : {}),
+      });
+    }
+
+    if (installedTarget) {
+      let removeFailed = false;
+      try {
+        await rmFn(persistent, { force: true });
+      } catch {
+        removeFailed = true;
+      }
+      if (removeFailed || existsSyncFn(persistent)) {
+        backupPreserved = movedPreviousToBackup;
+        await upsertPendingJournalRecord(options.dataDir, {
+          schema: "beauticode.online-install-journal/v1",
+          requestId,
+          skinId,
+          file: persistent,
+          fileSha256: installedSha256,
+          fileIdentity: installedIdentity,
+          backupPath: movedPreviousToBackup ? backup : null,
+          createdAt: new Date().toISOString(),
+          state: "cleanup-failed",
+        });
+        throw new OnlineSkinInstallError(
+          "外部皮肤未提交，但清理写入文件失败；已保留恢复记录，请稍后重试或检查文件占用。",
+          {
+            phase: "cleanup-failed",
+            commitState: "unknown-pending",
+            applied: false,
+            rolledBack: false,
+            pendingVerify: true,
+            recoveryPending: true,
+            requestId,
+            file: persistent,
+            ...(movedPreviousToBackup ? { backupPath: backup } : {}),
+          },
+        );
+      }
+    }
+
+    if (movedPreviousToBackup) {
+      try {
+        await renameFn(backup, persistent);
+      } catch {
+        backupPreserved = true;
+        await upsertPendingJournalRecord(options.dataDir, {
+          schema: "beauticode.online-install-journal/v1",
+          requestId,
+          skinId,
+          file: persistent,
+          fileSha256: installedSha256,
+          backupPath: backup,
+          createdAt: new Date().toISOString(),
+          state: "restore-failed",
+        });
+        throw new OnlineSkinInstallError(
+          "外部皮肤应用失败且无法自动还原原壁纸文件，已保留备份文件。",
+          {
+            phase: "restore-failed",
+            commitState: "unknown-pending",
+            applied: false,
+            rolledBack: false,
+            pendingVerify: true,
+            recoveryPending: true,
+            requestId,
+            file: persistent,
+            backupPath: backup,
+          },
+        );
+      }
+    }
+
+    throw new OnlineSkinInstallError(baseMsg, {
+      phase: reportPhase,
+      commitState: "confirmed-rolled-back",
+      applied: false,
+      rolledBack: true,
+      pendingVerify: false,
+      recoveryPending: false,
+      requestId,
+    });
+  };
+
+  try {
+    checkAlive();
+    await mkdirFn(persistentDir, { recursive: true });
+    await withJournal(async () => {
+      if (activeTargetOwners.has(persistentKey)) {
+        throw new SkinCatalogError("该皮肤正在安装，请稍后重试。");
+      }
+      activeTargetOwners.set(persistentKey, requestId);
+    });
+    claimedOwnership = true;
+    if (existsSyncFn(persistent)) {
+      await renameFn(persistent, backup);
+      movedPreviousToBackup = true;
+    }
+
+    phase = "replace";
+    checkAlive();
+    await renameFn(download.filePath, persistent);
+    installedTarget = true;
+    installedIdentity = await installedFileIdentity(persistent);
+    installedSha256 = await sha256FileIfPresent(persistent);
+
+    phase = "apply";
+    checkAlive();
+    const applyTimeoutMs =
+      options.applyTimeoutMs !== undefined ? options.applyTimeoutMs : DEFAULT_APPLY_TIMEOUT_MS;
+    const applyController = new AbortController();
+    const onOuterAbort = () => applyController.abort(options.signal?.reason ?? new SkinCatalogError("操作已取消。"));
+    if (options.signal) {
+      if (options.signal.aborted) onOuterAbort();
+      else options.signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    try {
+      applyDispatched = true;
+      applyWork = options.apply({
+        file: persistent,
+        name: skin.name,
+        skin,
+        requestId,
+        signal: applyController.signal,
+        provenance: {
+          source: skin.source,
+          sourceSkinId: skin.sourceSkinId,
+          sourceVersion: skin.sourceVersion,
+        },
+      });
+      await runApplyWithTimeout(
+        applyWork,
+        applyTimeoutMs,
+        "应用外部皮肤到宿主超时。",
+        (timeoutErr) => {
+          applyController.abort(timeoutErr);
+        },
+      );
+    } finally {
+      options.signal?.removeEventListener("abort", onOuterAbort);
+    }
+    applyCommitted = true;
+
+    phase = "post-apply";
+    checkAlive();
+    await options.onApplied?.({ file: persistent, skin });
+    committed = true;
+    return {
+      ok: true,
+      skin,
+      file: persistent,
+      requestId,
+      message: options.hostLabel
+        ? `已下载并应用「${skin.name}」到 ${options.hostLabel}。`
+        : `已下载并应用「${skin.name}」。`,
+    };
+  } catch (error) {
+    const baseMsg = error instanceof Error ? error.message : "外部皮肤安装失败。";
+
+    // Case A: apply() resolved cleanly and selected `persistent`, then post-apply failed.
+    if (applyCommitted) {
+      let rendererRolledBack = false;
+      if (typeof options.rollbackApply === "function") {
+        try {
+          await options.rollbackApply({
+            file: persistent,
+            hadPrevious: movedPreviousToBackup,
+            skin,
+          });
+          rendererRolledBack = true;
+        } catch {
+          rendererRolledBack = false;
+        }
+      }
+      if (!rendererRolledBack) {
+        if (movedPreviousToBackup) {
+          backupPreserved = true;
+          await upsertPendingJournalRecord(options.dataDir, {
+            schema: "beauticode.online-install-journal/v1",
+            requestId,
+            skinId,
+            file: persistent,
+            fileSha256: installedSha256,
+            backupPath: backup,
+            createdAt: new Date().toISOString(),
+            state: "committed-backup-preserved",
+          });
+        }
+        throw new OnlineSkinInstallError(
+          "新皮肤已应用到宿主，但后续确认或连接中断；已保留新文件以避免背景失效。",
+          {
+            phase: "post-apply",
+            commitState: "committed",
+            applied: true,
+            rolledBack: false,
+            pendingVerify: false,
+            recoveryPending: movedPreviousToBackup,
+            requestId,
+            file: persistent,
+            ...(movedPreviousToBackup ? { backupPath: backup } : {}),
+          },
+        );
+      }
+      return await cleanupAndRestoreConfirmed(baseMsg, "post-apply");
+    }
+
+    // Case B: apply() was already dispatched and timed out, disconnected, or threw.
+    // Timeout/disconnect/exception alone NEVER proves the renderer did not select
+    // `persistent` (or will not commit it late). Only delete/restore if non-commit
+    // is explicitly confirmed!
+    if (applyDispatched) {
+      let verifiedState: "committed" | "not-committed" | "unknown" = "unknown";
+      if (isExplicitNotCommittedError(error)) {
+        verifiedState = "not-committed";
+      } else if (typeof options.verifyApplied === "function") {
+        try {
+          const checked = await options.verifyApplied({ file: persistent, requestId, skin });
+          if (checked === "committed" || checked === "not-committed") {
+            verifiedState = checked;
+          }
+        } catch {
+          verifiedState = "unknown";
+        }
+      }
+
+      if (verifiedState === "committed") {
+        if (movedPreviousToBackup) {
+          backupPreserved = true;
+          await upsertPendingJournalRecord(options.dataDir, {
+            schema: "beauticode.online-install-journal/v1",
+            requestId,
+            skinId,
+            file: persistent,
+            fileSha256: installedSha256,
+            backupPath: backup,
+            createdAt: new Date().toISOString(),
+            state: "committed-backup-preserved",
+          });
+        }
+        throw new OnlineSkinInstallError(
+          "新皮肤已应用到宿主，但确认回执中断；已保留新文件，请刷新确认当前背景。",
+          {
+            phase: "post-apply",
+            commitState: "committed",
+            applied: true,
+            rolledBack: false,
+            pendingVerify: false,
+            recoveryPending: movedPreviousToBackup,
+            requestId,
+            file: persistent,
+            ...(movedPreviousToBackup ? { backupPath: backup } : {}),
+          },
+        );
+      }
+
+      if (verifiedState === "not-committed") {
+        return await cleanupAndRestoreConfirmed(baseMsg, "apply");
+      }
+
+      // Unknown outcome: conservatively keep `persistent` and `backup` (if any),
+      // write reconciliation journal, and report pendingVerify without claiming rollback!
+      if (ownsTarget()) {
+        backupPreserved = movedPreviousToBackup;
+        await upsertPendingJournalRecord(options.dataDir, {
+          schema: "beauticode.online-install-journal/v1",
+          requestId,
+          skinId,
+          file: persistent,
+          fileSha256: installedSha256,
+          backupPath: movedPreviousToBackup ? backup : null,
+          createdAt: new Date().toISOString(),
+          state: "unknown-pending",
+        });
+      }
+      const timedOut = error instanceof ApplyWaitTimeoutError;
+      if (timedOut && applyWork && movedPreviousToBackup) {
+        // A late acknowledgement can authorize a future backup cleanup, but
+        // must never perform file operations or recreate a superseded record.
+        void applyWork.then(() => withJournal(async () => {
+          const records = await readPendingJournal(options.dataDir);
+          const own = records.find((item) => item.requestId === requestId &&
+            item.backupPath === backup && item.state === "unknown-pending");
+          if (!own) return;
+          own.state = "committed-backup-preserved";
+          await writePendingJournal(options.dataDir, records);
+        })).catch(() => {});
+      }
+      const unknownMsg = timedOut
+        ? "皮肤应用请求已派发，但等待宿主确认超时；已保留文件以防背景失效，请刷新或重连后核实当前背景。"
+        : "皮肤应用请求已派发，但未收到宿主最终确认；已保留文件以防背景失效，请刷新或重连后核实当前背景。";
+      throw new OnlineSkinInstallError(unknownMsg, {
+        phase: "apply-unknown",
+        commitState: "unknown-pending",
+        applied: false,
+        rolledBack: false,
+        pendingVerify: true,
+        recoveryPending: true,
+        requestId,
+        file: persistent,
+        ...(movedPreviousToBackup ? { backupPath: backup } : {}),
+      });
+    }
+
+    // Case C: Failed before apply() was dispatched (backup or replace phase).
+    return await cleanupAndRestoreConfirmed(baseMsg, phase);
+  } finally {
+    await rmFn(download.tempDir, { recursive: true, force: true }).catch(() => {});
+    if (committed && movedPreviousToBackup && !backupPreserved && ownsTarget()) {
+      await rmFn(backup, { force: true }).catch(() => {});
+    }
+    if (ownsTarget()) {
+      activeTargetOwners.delete(persistentKey);
+    }
+  }
 }

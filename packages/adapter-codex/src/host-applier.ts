@@ -1,6 +1,11 @@
 import {
+  buildControlCenterModalScript,
   buildStarInvitationExpression,
+  CONTROL_CENTER_BINDING,
+  finalizeControlCenterBindingResult,
   openStarProjectInDefaultBrowser,
+  parseControlCenterBindingPayload,
+  sanitizeControlCenterError,
   STAR_BROWSER_BINDING,
   type HostApplyPayload,
   type HostApplier,
@@ -49,6 +54,11 @@ export interface CodexHostApplierOptions {
   connectDeadlineMs?: number;
   /** Sidebar console actions. Omit to skip injecting the 背景 entry. */
   onConsoleRequest?: (request: Record<string, unknown>) => Promise<unknown>;
+  /** Unified in-app Control Center RPC handler. */
+  onControlCenterRequest?: (
+    request: Record<string, unknown>,
+    ctx: { attachPreviewFile: (filePath: string) => Promise<boolean> },
+  ) => Promise<unknown>;
 }
 
 export interface ConnectedTarget {
@@ -83,6 +93,13 @@ export class CodexHostApplier implements HostApplier {
   private onConsoleRequest:
     | ((request: Record<string, unknown>) => Promise<unknown>)
     | null;
+  private onControlCenterRequest:
+    | ((
+        request: Record<string, unknown>,
+        ctx: { attachPreviewFile: (filePath: string) => Promise<boolean> },
+      ) => Promise<unknown>)
+    | null;
+  private controlCenterSource: string | null = null;
   /** Serialize inject+attach so watch ticks cannot thrash a cold video start. */
   private applyChain: Promise<void> = Promise.resolve();
   private applyInFlight = false;
@@ -107,6 +124,7 @@ export class CodexHostApplier implements HostApplier {
     this.pollMs = opts.pollMs ?? 200;
     this.connectDeadlineMs = opts.connectDeadlineMs ?? 15_000;
     this.onConsoleRequest = opts.onConsoleRequest ?? null;
+    this.onControlCenterRequest = opts.onControlCenterRequest ?? null;
   }
 
   get lastApplied(): HostApplyPayload | null {
@@ -382,6 +400,17 @@ export class CodexHostApplier implements HostApplier {
       // Binding can already exist after a CDP reconnect to the same renderer.
       // Still attach listeners and re-evaluate the UI, or every control dies.
     }
+    if (this.onControlCenterRequest) {
+      try {
+        await session.send("Runtime.addBinding", { name: CONTROL_CENTER_BINDING });
+      } catch {
+        /* binding may already exist */
+      }
+      this.controlCenterSource ??= buildControlCenterModalScript({
+        host: "codex",
+        transport: "binding",
+      });
+    }
     if (!this.consoleListeners.has(session)) {
       session.on("Runtime.bindingCalled", (params) => {
         void this.dispatchConsole(session, params);
@@ -391,8 +420,12 @@ export class CodexHostApplier implements HostApplier {
       });
       this.consoleListeners.add(session);
     }
-    if (!this.consoleSource) return;
-    await session.evaluate(this.consoleSource).catch(() => null);
+    if (this.consoleSource) {
+      await session.evaluate(this.consoleSource).catch(() => null);
+    }
+    if (this.controlCenterSource) {
+      await session.evaluate(this.controlCenterSource).catch(() => null);
+    }
   }
 
   private async healAfterNavigation(session: CdpSession): Promise<void> {
@@ -414,6 +447,54 @@ export class CodexHostApplier implements HostApplier {
     if (body?.name === STAR_BROWSER_BINDING) {
       if (body.payload === "" && typeof body.executionContextId === "number") {
         await this.openOfferedStarProject(session, body.executionContextId).catch(() => {});
+      }
+      return;
+    }
+    if (body?.name === CONTROL_CENTER_BINDING && typeof body.payload === "string") {
+      if (!this.onControlCenterRequest) return;
+      const parsed = parseControlCenterBindingPayload(body.payload);
+      if (!parsed) return;
+      if (typeof body.executionContextId !== "number" || !Number.isInteger(body.executionContextId)) return;
+      const isTop = await session
+        .send("Runtime.evaluate", {
+          expression: "window === window.top",
+          contextId: body.executionContextId,
+          returnByValue: true,
+        })
+        .then((r) => (r as { result?: { value?: unknown } })?.result?.value === true)
+        .catch(() => false);
+      if (!isTop) return;
+      const { id: ccId, request: ccReq } = parsed;
+      let ccOk = false;
+      let ccPayload: Record<string, unknown> = { ok: false, error: "控制中心操作失败。" };
+      try {
+        const rawReply = await this.onControlCenterRequest(ccReq, {
+          attachPreviewFile: (filePath) => attachFileToSelector(session, "#beauticode-cc-preview-input", filePath),
+        });
+        const finalized = finalizeControlCenterBindingResult(rawReply);
+        ccOk = finalized.ok;
+        ccPayload = finalized.payload;
+      } catch (error) {
+        ccOk = false;
+        ccPayload = {
+          ok: false,
+          error: sanitizeControlCenterError(error),
+        };
+      }
+      await session
+        .evaluate(
+          `window.__beauticodeControlCenterReply?.(${JSON.stringify(ccId)},${ccOk ? "true" : "false"},${JSON.stringify(ccPayload)})`,
+        )
+        .catch(() => null);
+      const ccOutcome = ccPayload as { starInvitation?: boolean } | null;
+      if (ccOk && ccOutcome?.starInvitation === true) {
+        try {
+          await session.send("Runtime.addBinding", { name: STAR_BROWSER_BINDING });
+          this.starBrowserOffers.add(session);
+          await session.evaluate(buildStarInvitationExpression("binding"));
+        } catch {
+          this.starBrowserOffers.delete(session);
+        }
       }
       return;
     }
@@ -955,6 +1036,66 @@ export class CodexHostApplier implements HostApplier {
 
 const VIDEO_INPUT_SELECTOR = "#beauticode-video-input";
 const IMAGE_INPUT_SELECTOR = "#beauticode-image-input";
+
+async function attachFileToSelector(
+  session: CdpSession,
+  selector: string,
+  localPath: string,
+): Promise<boolean> {
+  if (session.closed) return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await session.send("DOM.enable");
+      let nodeId = 0;
+      const evalRes = (await session
+        .send("Runtime.evaluate", {
+          expression: `document.querySelector(${JSON.stringify(selector)})`,
+          returnByValue: false,
+        })
+        .catch(() => null)) as { result?: { objectId?: string } } | null;
+      const objectId = evalRes?.result?.objectId;
+      if (objectId) {
+        try {
+          const reqNode = (await session
+            .send("DOM.requestNode", { objectId })
+            .catch(() => null)) as { nodeId?: number } | null;
+          nodeId = reqNode?.nodeId || 0;
+        } finally {
+          await session.send("Runtime.releaseObject", { objectId }).catch(() => {});
+        }
+      }
+      if (!nodeId) {
+        const doc = (await session.send("DOM.getDocument", {
+          depth: 0,
+          pierce: false,
+        })) as { root?: { nodeId?: number } };
+        const rootId = doc?.root?.nodeId;
+        if (typeof rootId === "number") {
+          const node = (await session.send("DOM.querySelector", {
+            nodeId: rootId,
+            selector,
+          })) as { nodeId?: number };
+          nodeId = node?.nodeId || 0;
+        }
+      }
+      if (!nodeId) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        return false;
+      }
+      await session.send("DOM.setFileInputFiles", {
+        nodeId,
+        files: [localPath],
+      });
+      return true;
+    } catch {
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  }
+  return false;
+}
 
 function isCdpClosedError(message: string): boolean {
   const m = message.toLowerCase();

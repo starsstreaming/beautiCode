@@ -400,42 +400,58 @@ async function validateMedia(file) {
   return { path: stable.path, identity: stable.identity };
 }
 
-async function setFileInput(connection, file, meta, project = null, expectedRequestId = null) {
-  if (!project && args.host === 'doubaowork' && typeof file === 'string' &&
-      path.basename(file).toLowerCase() === 'project.json') {
-    project = await core.resolveWallpaperProject(file);
-  }
-  const checked = await validateMedia(project?.mediaPath ?? file);
-  const resolved = checked.path;
-  assertStableMedia(resolved, checked.identity);
-  const requestId = meta.requestId || `runner-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const prepared = {
-    ...meta, path: resolved, themePath: project?.projectPath ?? resolved, themeType: project?.type,
-    suggestedName: project?.title, requestId,
-  };
-  await connection.send('DOM.enable');
-  const document = await connection.send('DOM.getDocument', { depth: 1 });
-  const selector = `#beauticode-${args.host}-background-panel [data-id="fileInput"]`;
-  const query = await connection.send('DOM.querySelector', {
-    nodeId: document.root.nodeId, selector,
-  });
-  const nodeId = query.nodeId || query.result?.nodeId;
-  if (!nodeId) throw new Error('找不到背景文件输入框。');
-  const accepted = await evaluate(connection, `window.__bcDesktopPrepareFile(${JSON.stringify(prepared)},${JSON.stringify(expectedRequestId)})`);
-  if (!accepted) return;
-  assertStableMedia(resolved, checked.identity);
-  await connection.send('DOM.setFileInputFiles', { files: [resolved], nodeId });
-  assertStableMedia(resolved, checked.identity);
-  await evaluate(connection, `document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new Event('change',{bubbles:true}))`);
-  if (meta.mode !== 'import') {
-    const deadline = Date.now() + 35_000;
-    while (Date.now() < deadline) {
-      const result = await evaluate(connection, `(() => { const results=window.__bcDesktopApplyResult; const result=results&&results[${JSON.stringify(requestId)}]; if(result)delete results[${JSON.stringify(requestId)}]; return result; })()`);
-      if (result?.status === 'ok') return result;
-      if (result?.status === 'error') throw new Error(result.error || '背景媒体加载失败。');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+async function setFileInput(connection, file, meta, project = null, expectedRequestId = null, signal = null) {
+  let dispatched = false;
+  try {
+    if (!project && args.host === 'doubaowork' && typeof file === 'string' &&
+        path.basename(file).toLowerCase() === 'project.json') {
+      project = await core.resolveWallpaperProject(file);
     }
-    throw new Error('等待背景媒体加载或主题保存超时。');
+    const checked = await validateMedia(project?.mediaPath ?? file);
+    const resolved = checked.path;
+    assertStableMedia(resolved, checked.identity);
+    const requestId = meta.requestId || `runner-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const prepared = {
+      ...meta, path: resolved, themePath: project?.projectPath ?? resolved, themeType: project?.type,
+      suggestedName: project?.title, requestId,
+    };
+    await connection.send('DOM.enable');
+    const document = await connection.send('DOM.getDocument', { depth: 1 });
+    const selector = `#beauticode-${args.host}-background-panel [data-id="fileInput"]`;
+    const query = await connection.send('DOM.querySelector', {
+      nodeId: document.root.nodeId, selector,
+    });
+    const nodeId = query.nodeId || query.result?.nodeId;
+    if (!nodeId) throw new Error('找不到背景文件输入框。');
+    const accepted = await evaluate(connection, `window.__bcDesktopPrepareFile(${JSON.stringify(prepared)},${JSON.stringify(expectedRequestId)})`);
+    if (!accepted) return;
+    assertStableMedia(resolved, checked.identity);
+    if (signal?.aborted) throw new Error('操作已取消。');
+    // DOM.setFileInputFiles can already trigger a trusted change event, so mark dispatched first.
+    dispatched = true;
+    await connection.send('DOM.setFileInputFiles', { files: [resolved], nodeId });
+    assertStableMedia(resolved, checked.identity);
+    if (signal?.aborted) throw new Error('操作已取消。');
+    await evaluate(connection, `document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new Event('change',{bubbles:true}))`);
+    if (meta.mode !== 'import') {
+      const pollTimeoutMs = Number.isFinite(meta.pollTimeoutMs) && meta.pollTimeoutMs > 0 ? meta.pollTimeoutMs : 35_000;
+      const deadline = Date.now() + pollTimeoutMs;
+      while (Date.now() < deadline) {
+        if (signal?.aborted) throw new Error('等待背景媒体加载或主题保存已中止。');
+        const result = await evaluate(connection, `(() => { const results=window.__bcDesktopApplyResult; const result=results&&results[${JSON.stringify(requestId)}]; if(result)delete results[${JSON.stringify(requestId)}]; return result; })()`);
+        if (result?.status === 'ok') return result;
+        if (result?.status === 'error') {
+          throw core.markNotCommittedError(new Error(result.error || '背景媒体加载失败。'));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error('等待背景媒体加载或主题保存超时。');
+    }
+  } catch (error) {
+    if (!dispatched) {
+      throw core.markNotCommittedError(error);
+    }
+    throw error;
   }
 }
 
@@ -459,6 +475,73 @@ const enqueueGalleryApply = core.createSerialTaskQueue();
 let galleryPort = null;
 let galleryServer = null;
 let activeConnection = null;
+
+function installOnlineSkinDesktop(skinId, { connection = activeConnection, signal } = {}) {
+  const isCurrent = () => Boolean(
+    connection &&
+    connection === activeConnection &&
+    (!connection.ws || connection.ws.readyState === WebSocket.OPEN),
+  );
+  return enqueueGalleryApply(async () => {
+    if (!isCurrent()) {
+      return { ok: false, error: `${spec.displayName} 守护尚未连接。` };
+    }
+    let canConfirmFromDisk = false;
+    const diskPath = path.join(dataRoot, 'state.json');
+    const readWallpaper = () => {
+      try {
+        const info = fs.lstatSync(diskPath);
+        if (!info.isFile() || info.size > 256 * 1024) return undefined;
+        const state = JSON.parse(fs.readFileSync(diskPath, 'utf8'));
+        if (!state || typeof state !== 'object' || Array.isArray(state)) return undefined;
+        return state.wallpaper == null ? null : typeof state.wallpaper === 'string'
+          ? path.resolve(state.wallpaper).toLowerCase() : undefined;
+      } catch (err) {
+        return err.code === 'ENOENT' ? null : undefined;
+      }
+    };
+    const res = await core.installApprovedSkinToStateHost({
+      skinId,
+      dataDir: dataRoot,
+      hostLabel: spec.displayName,
+      cachedSkin: skinRegistry.get(skinId) || null,
+      signal,
+      stallTimeoutMs: 60_000,
+      applyTimeoutMs: 30_000,
+      isCurrent,
+      apply: async ({ file, name, provenance, requestId, signal: applySignal }) => {
+        const previous = readWallpaper();
+        canConfirmFromDisk = previous !== undefined && previous !== path.resolve(file).toLowerCase();
+        await setFileInput(connection, file, {
+          mode: 'gallery',
+          name,
+          save: true,
+          provenance,
+          requestId,
+          pollTimeoutMs: 35_000,
+        }, null, null, applySignal);
+      },
+      verifyApplied: async ({ file, requestId }) => {
+        if (isCurrent()) {
+          try {
+            const state = await evaluate(
+              connection,
+              `window.__bcDesktopCancelApply ? window.__bcDesktopCancelApply(${JSON.stringify(requestId)}) : null`,
+            );
+            if (state?.status === 'committed') return 'committed';
+            if (state?.status === 'cancelled-not-committed' || state?.status === 'failed-not-committed') {
+              return 'not-committed';
+            }
+          } catch {}
+        }
+        if (canConfirmFromDisk && readWallpaper() === path.resolve(file).toLowerCase()) return 'committed';
+        return 'unknown';
+      },
+    });
+    skinRegistry.set(res.skin.id, res.skin);
+    return { ok: true, message: res.message };
+  });
+}
 
 async function buildCatalog() {
   skinRegistry.clear();
@@ -570,12 +653,164 @@ function startGallery() {
   });
 }
 
+async function attachPreviewFileDesktop(connection, filePath) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await connection.send('DOM.enable');
+      let nodeId = 0;
+      const evalRes = await connection.send('Runtime.evaluate', {
+        expression: "document.getElementById('beauticode-cc-preview-input')",
+        returnByValue: false,
+      }).catch(() => null);
+      const objectId = evalRes?.result?.objectId;
+      if (objectId) {
+        try {
+          const reqNode = await connection.send('DOM.requestNode', { objectId }).catch(() => null);
+          nodeId = reqNode?.nodeId || 0;
+        } finally {
+          await connection.send('Runtime.releaseObject', { objectId }).catch(() => {});
+        }
+      }
+      if (!nodeId) {
+        const doc = await connection.send('DOM.getDocument', { depth: 1 });
+        const q = await connection.send('DOM.querySelector', {
+          nodeId: doc.root.nodeId,
+          selector: '#beauticode-cc-preview-input',
+        });
+        nodeId = q.nodeId || q.result?.nodeId || 0;
+      }
+      if (!nodeId) {
+        if (attempt === 0) { await new Promise((r) => setTimeout(r, 60)); continue; }
+        return false;
+      }
+      await connection.send('DOM.setFileInputFiles', { files: [filePath], nodeId });
+      return true;
+    } catch {
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 60));
+    }
+  }
+  return false;
+}
+
+async function enableControlCenter(connection) {
+  const binding = core.CONTROL_CENTER_BINDING;
+  await connection.send('Runtime.addBinding', { name: binding }).catch(() => {});
+  const backend = core.createControlCenterBackend({
+    host: args.host,
+    listCurrentHostThemes: async () => {
+      const raw = await evaluate(connection, 'window.__bcDesktopPersistGet?.()').catch(() => null);
+      if (typeof raw !== 'string') return null;
+      const state = JSON.parse(raw);
+      const themes = Array.isArray(state?.themes) ? state.themes : [];
+      return themes.map((t) => ({
+        id: String(t.id),
+        name: String(t.name),
+        type: t.type === 'video' ? 'video' : t.type === 'scene' ? 'scene' : 'image',
+        path: typeof t.path === 'string' ? t.path : undefined,
+        current: !state.cleared && state.activeThemeId === t.id && state.wallpaper === t.path,
+        builtin: t.type === 'scene',
+        local: t.type !== 'scene',
+        favorite: t.favorite === true,
+        tags: Array.isArray(t.tags) ? t.tags : [],
+        savedAt: typeof t.savedAt === 'string' ? t.savedAt : '',
+        lastUsedAt: typeof t.lastUsedAt === 'string' ? t.lastUsedAt : '',
+      }));
+    },
+    applyCurrentHostTheme: async (input) => {
+      let targetPath = input.filePath;
+      let themeName = input.name;
+      let themeId = input.themeId || null;
+      let save = Boolean(input.filePath);
+      if (themeId && !targetPath) {
+        const raw = await evaluate(connection, 'window.__bcDesktopPersistGet?.()');
+        const state = raw ? JSON.parse(raw) : null;
+        const found = Array.isArray(state?.themes) ? state.themes.find((t) => t.id === themeId) : null;
+        if (!found?.path) return { ok: false, error: '未找到该主题的本地文件。' };
+        targetPath = found.path;
+        themeName = found.name;
+        save = false;
+      }
+      if (!targetPath) return { ok: false, error: '缺少壁纸文件路径。' };
+      await enqueueGalleryApply(() => setFileInput(connection, targetPath, {
+        mode: save ? 'gallery' : 'theme',
+        name: themeName || '主题',
+        themeId: save ? null : themeId,
+        save,
+      }));
+      return { ok: true, message: `已应用「${themeName || '背景'}」到 ${spec.displayName}。` };
+    },
+    clearBackground: async () => {
+      return await evaluate(connection, 'window.__bcDesktopControlClear ? window.__bcDesktopControlClear() : { ok: false, error: "入口未就绪。" }');
+    },
+    pickMedia: async () => {
+      const picked = await pickFileNative().catch(() => '');
+      if (!picked) return { cancelled: true };
+      return { cancelled: false, path: picked, name: path.basename(picked) };
+    },
+    importLocalMedia: async ({ filePath, themeName }) => {
+      await enqueueGalleryApply(() => setFileInput(connection, filePath, {
+        mode: 'gallery',
+        name: themeName,
+        themeId: null,
+        save: true,
+      }));
+      return { ok: true, message: `已将「${themeName}」设为背景。` };
+    },
+    editCurrentHostTheme: async (themeId, patch) => {
+      return await evaluate(connection, `window.__bcDesktopControlEditTheme ? window.__bcDesktopControlEditTheme(${JSON.stringify(themeId)}, ${JSON.stringify(patch)}) : { ok: false, error: "入口未就绪。" }`);
+    },
+    deleteCurrentHostTheme: async (themeId) => {
+      return await evaluate(connection, `window.__bcDesktopControlDeleteTheme ? window.__bcDesktopControlDeleteTheme(${JSON.stringify(themeId)}) : { ok: false, error: "入口未就绪。" }`);
+    },
+    relinkCurrentHostTheme: async (themeId, filePath) => {
+      const checked = await validateMedia(filePath);
+      return await evaluate(connection, `window.__bcDesktopControlRelinkTheme ? window.__bcDesktopControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`);
+    },
+    attachPreviewFile: (filePath) => attachPreviewFileDesktop(connection, filePath),
+    onlineCatalog: async (query, signal) => {
+      const skins = await core.listApprovedSkins({ query, signal });
+      for (const skin of skins) skinRegistry.set(skin.id, skin);
+      return { ok: true, skins, url: core.SKIN_CENTER_ORIGIN };
+    },
+    onlineInstall: async (skinId, signal) => {
+      return await installOnlineSkinDesktop(skinId, { connection, signal });
+    },
+  });
+  connection.onEvent((message) => {
+    if (message.method !== 'Runtime.bindingCalled' || message.params?.name !== binding) return;
+    void (async () => {
+      const parsed = core.parseControlCenterBindingPayload(message.params?.payload);
+      if (!parsed) return;
+      const ctxId = message.params?.executionContextId;
+      if (!Number.isInteger(ctxId)) return;
+      const isTop = await connection.send('Runtime.evaluate', {
+        expression: 'window === window.top',
+        contextId: ctxId,
+        returnByValue: true,
+      }).then((r) => r?.result?.value === true).catch(() => false);
+      if (!isTop) return;
+      const { id, request: req } = parsed;
+      let ok = false, reply;
+      try {
+        const finalized = core.finalizeControlCenterBindingResult(await backend.handle(req));
+        ok = finalized.ok;
+        reply = finalized.payload;
+      } catch (error) {
+        ok = false;
+        reply = { ok: false, error: core.sanitizeControlCenterError(error) };
+      }
+      await evaluate(connection, `window.__beauticodeControlCenterReply?.(${JSON.stringify(id)},${ok ? 'true' : 'false'},${JSON.stringify(reply)})`).catch(() => {});
+    })();
+  });
+}
+
 async function applyRuntime(connection, galleryUrl) {
   const result = await evaluate(connection, buildInjection(galleryUrl));
   if (result === 'no-anchor' || result === 'anchor-text-mismatch') {
     reportRuntimeDiagnosis(result === 'no-anchor' ? 'host-ui-updated' : 'anchor-text-mismatch');
     throw new Error(`DOM 兼容检查失败：${result}`);
   }
+  await evaluate(connection, core.buildControlCenterModalScript({ host: args.host, transport: 'binding' })).catch(() => {});
   if (result === 'ok') {
     let state = null;
     try {
@@ -586,6 +821,12 @@ async function applyRuntime(connection, galleryUrl) {
       reportRuntimeDiagnosis('ready');
       return result;
     }
+    await core.reconcilePendingOnlineInstalls({
+      dataDir: dataRoot,
+      activeWallpaper: state?.wallpaper ?? null,
+      knownThemePaths: Array.isArray(state?.themes) ? state.themes.map((t) => t?.path).filter(Boolean) : [],
+      stateReadable: true,
+    }).catch(() => {});
     if (state) await evaluate(connection, `window.__bcDesktopRestoreState(${JSON.stringify(state)})`);
     reportRuntimeDiagnosis('ready');
   }
@@ -623,6 +864,7 @@ async function runSession(endpoint, handoff) {
     const offerStarInvitation = args.once ? undefined : await enableStarInvitation(connection).catch(() => {
       log.debug('GitHub Star 浏览器绑定不可用。');
     });
+    if (!args.once) await enableControlCenter(connection).catch(() => {});
     await applyRuntime(connection, galleryUrl);
     log.info(`已注入 ${shared.safeTargetLabel(endpoint.target.url)} :${endpoint.port}`);
 
@@ -630,6 +872,7 @@ async function runSession(endpoint, handoff) {
     let lastPick = 0;
     let lastApply = '';
     let lastSkin = 0;
+    let lastControlCenter = 0;
     let lastLibrary = '';
     let lastDirty = 0;
     let failedSaveDirty = null;
@@ -641,7 +884,9 @@ async function runSession(endpoint, handoff) {
       const label = a ? String(a.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase() : '';
       return {
         pick: window.__bcDesktopPickRequest || 0, apply: window.__bcDesktopApplyRequest || null,
-        skin: window.__bcDesktopSkinCenterRequest || 0, library: window.__bcDesktopLibraryRequest || null,
+        skin: window.__bcDesktopSkinCenterRequest || 0,
+        controlCenter: window.__bcDesktopControlCenterRequest || 0,
+        library: window.__bcDesktopLibraryRequest || null,
         switches: window.__bcDesktopTakeBackgroundSwitches?.(),
         dirty: window.__bcDesktopPersistDirty || 0,
         hasPersistence: typeof window.__bcDesktopPersistGet === 'function',
@@ -707,7 +952,7 @@ async function runSession(endpoint, handoff) {
         const snapshot = await evaluate(connection, snapshotExpression);
         await flushBackgroundSwitches(snapshot.switches);
         if (!snapshot.hasPersistence) {
-          lastDirty = lastPick = lastSkin = 0;
+          lastDirty = lastPick = lastSkin = lastControlCenter = 0;
           failedSaveDirty = null;
           lastApply = lastLibrary = '';
           library = undefined;
@@ -783,6 +1028,10 @@ async function runSession(endpoint, handoff) {
           lastSkin = snapshot.skin;
           await evaluate(connection, 'window.__bcDesktopSkinCenterRequest=0');
           if (galleryUrl) openExternal(galleryUrl);
+        }
+        if (snapshot.controlCenter && snapshot.controlCenter !== lastControlCenter) {
+          lastControlCenter = snapshot.controlCenter;
+          await evaluate(connection, 'window.__bcDesktopControlCenterRequest=0; window.BeauticodeControlCenter?.open?.({ tab: "library" });');
         }
         await considerPageSwitch();
       } finally { busy = false; }
