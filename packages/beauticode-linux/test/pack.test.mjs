@@ -60,4 +60,6 @@ test("beauticode-linux --help names its own command", { skip: process.platform !
   assert.match(result.stdout, /用法：beauticode-linux /);
   assert.doesNotMatch(result.stdout, /beauticode-desktop/);
   assert.match(result.stdout, /Linux：/);
+  assert.doesNotMatch(result.stdout, /开始菜单/);
+  assert.match(result.stdout, /applications/);
 });

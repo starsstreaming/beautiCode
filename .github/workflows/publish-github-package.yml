@@ -16,6 +16,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -26,26 +29,13 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          mkdir -p publish-source
-          npm pack "beauticode-dsh@${VERSION}"             --registry=https://registry.npmjs.org             --pack-destination publish-source
-          tar -xzf publish-source/*.tgz             -C publish-source             --strip-components=1
+          mkdir -p "$RUNNER_TEMP/beauti-mirror/upstream"
+          npm pack "beauticode-dsh@${VERSION}" --ignore-scripts --registry=https://registry.npmjs.org --pack-destination "$RUNNER_TEMP/beauti-mirror/upstream"
 
-      - name: Scope the package for GitHub Packages
-        run: |
-          node <<'NODE'
-          const fs = require("node:fs");
-          const file = "publish-source/package.json";
-          const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
-          pkg.name = "@starsstreaming/beauticode-dsh";
-          pkg.publishConfig = {
-            ...(pkg.publishConfig || {}),
-            access: "public",
-            registry: "https://npm.pkg.github.com",
-          };
-          fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
-          NODE
+      - name: Prepare and verify the scoped archive offline
+        run: node scripts/prepare-dsh-mirror.mjs "$RUNNER_TEMP"/beauti-mirror/upstream/*.tgz "$RUNNER_TEMP/beauti-mirror/scoped.tgz"
 
-      - name: Publish to GitHub Packages
-        run: npm publish ./publish-source --access public
+      - name: Publish the verified archive to GitHub Packages
+        run: npm publish "$RUNNER_TEMP/beauti-mirror/scoped.tgz" --ignore-scripts --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { stageWorkspaceRuntime } from "./stage-workspace-runtime.mjs";
 import { spawnSync } from "node:child_process";
 import { writeArtifactManifest } from "./artifact-manifest.mjs";
 import fs from "node:fs";
@@ -40,12 +41,6 @@ async function copyTree(fromDir, toDir, filter = () => true) {
     if (entry.isDirectory()) await copyTree(source, dest, filter);
     else if (entry.isFile()) await fsp.copyFile(source, dest);
   }
-}
-
-async function copyJsTree(fromDir, toDir) {
-  await copyTree(fromDir, toDir, (name, entry) =>
-    entry.isDirectory() || (name.endsWith(".js") || name.endsWith(".css")) && !name.endsWith(".d.ts"),
-  );
 }
 
 async function copyText(from, to, rewrite = (value) => value) {
@@ -119,10 +114,10 @@ async function copyDesktopRuntime(destRoot) {
     path.join(repoRoot, "scripts", "portable-runtime.mjs"),
     path.join(desktop, "scripts", "portable-runtime.mjs"),
   );
-  await copyJsTree(path.join(repoRoot, "packages", "core", "dist"), path.join(desktop, "packages", "core", "dist"));
+  await stageWorkspaceRuntime(path.join(repoRoot, "packages", "core", "dist"), path.join(desktop, "packages", "core", "dist"));
   const adapters = ["adapter-desktop-cdp", "adapter-cursor", "adapter-doubao", "adapter-doubaowork"];
   for (const name of adapters) {
-    await copyJsTree(path.join(repoRoot, "packages", name, "dist"), path.join(desktop, "packages", name, "dist"));
+    await stageWorkspaceRuntime(path.join(repoRoot, "packages", name, "dist"), path.join(desktop, "packages", name, "dist"));
   }
   await rewriteRuntimeWorkspaceImports(desktop, adapters);
 }
@@ -148,8 +143,8 @@ async function copyWorkbuddyRuntime(destRoot) {
     path.join(repoRoot, "scripts", "portable-runtime.mjs"),
     path.join(workbuddy, "scripts", "portable-runtime.mjs"),
   );
-  await copyJsTree(path.join(repoRoot, "packages", "core", "dist"), path.join(workbuddy, "packages", "core", "dist"));
-  await copyJsTree(path.join(repoRoot, "packages", "adapter-workbuddy", "dist"), path.join(workbuddy, "packages", "adapter-workbuddy", "dist"));
+  await stageWorkspaceRuntime(path.join(repoRoot, "packages", "core", "dist"), path.join(workbuddy, "packages", "core", "dist"));
+  await stageWorkspaceRuntime(path.join(repoRoot, "packages", "adapter-workbuddy", "dist"), path.join(workbuddy, "packages", "adapter-workbuddy", "dist"));
   await rewriteRuntimeWorkspaceImports(workbuddy, ["adapter-workbuddy"]);
   await copyTree(
     path.join(repoRoot, "assets", "themes", "internal-beyond"),

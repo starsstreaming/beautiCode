@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { stageWorkspaceRuntime } from "./stage-workspace-runtime.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -40,22 +41,6 @@ function runBuild() {
   if (adapter.status !== 0) throw new Error("Failed to build @beauticode/adapter-codex.");
 }
 
-async function copyTree(fromDir, toDir) {
-  await fsp.mkdir(toDir, { recursive: true });
-  for (const entry of await fsp.readdir(fromDir, { withFileTypes: true })) {
-    if (entry.name.endsWith(".map") || entry.name.endsWith(".d.ts")) continue;
-    const source = path.join(fromDir, entry.name);
-    const dest = path.join(toDir, entry.name);
-    if (entry.isDirectory()) {
-      await copyTree(source, dest);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    if (!entry.name.endsWith(".js") && !entry.name.endsWith(".css")) continue;
-    await fsp.copyFile(source, dest);
-  }
-}
-
 function rewriteCoreImports(text) {
   return text
     .replaceAll('from "@beauticode/core"', 'from "../core/index.js"')
@@ -76,8 +61,8 @@ export async function stageCodexPlugin(destRoot = defaultStageDir(), opts = {}) 
     await fsp.copyFile(path.join(repoRoot, "scripts", name), path.join(destRoot, name));
   }
   const vendorAdapter = path.join(destRoot, "vendor", "adapter-codex");
-  await copyTree(path.join(repoRoot, "packages", "core", "dist"), path.join(destRoot, "vendor", "core"));
-  await copyTree(path.join(repoRoot, "packages", "adapter-codex", "dist"), vendorAdapter);
+  await stageWorkspaceRuntime(path.join(repoRoot, "packages", "core", "dist"), path.join(destRoot, "vendor", "core"));
+  await stageWorkspaceRuntime(path.join(repoRoot, "packages", "adapter-codex", "dist"), vendorAdapter, { codexRenderer: true });
   for (const name of await fsp.readdir(vendorAdapter)) {
     if (!name.endsWith(".js")) continue;
     const filePath = path.join(vendorAdapter, name);
