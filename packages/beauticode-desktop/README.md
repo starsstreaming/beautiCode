@@ -189,9 +189,9 @@ Guardian lifecycle scope varies by host. `dsh` uses a Cordis plugin and has no g
 
 Codex and DSH support configuration backups, portable archives, cross-host `copy --media`, and snapshot `recover`. Export saves settings only by default. Pass `--media` explicitly to include media files. Always review the preview for imports, relinks, and root mappings before adding `--confirm`.
 
-For Codex and DSH, persistent `snapshots/library-*` backups are created only by saved-library mutations (`mutateLibrary` operations such as `edit`, `delete`, confirmed `relink`, confirmed `import`, confirmed `copy`, and confirmed `recover`), and `themes recover` restores deleted saved themes from them. Codex and DSH `apply` uses only a temporary `snapshots/snap-*` active backup that is removed on success and provides no undo.
+Library writes no longer create automatic backups. Existing `snapshots/library-*` directories and `state-backup-*.json` files are left untouched. For Codex and DSH, `themes recover` can restore missing themes from an older snapshot. Export with `--media` before deleting managed files. Switching the current background still uses a temporary rollback copy that is removed on success.
 
-Native `state.json` clients (`workbuddy`, `cursor`, `doubao`, `doubaowork`) reject edits whenever a guardian PID record (`wb-runner.pid` or `runner.pid`) is present and separately write `state-backup-*.json` before writes. Confirm via `<host> status` (and the system process list if migrating from an older build) that no guardian is running before editing. Reopen the client after saving edits so changes take effect. Persistent `snapshots/library-*` and `state-backup-*.json` files use disk space and remain on disk until you remove them.
+WorkBuddy, Cursor, Doubao and DoubaoWork reject edits while their guardian PID record is present. Check `<host> status` and, for older builds, the system process list before editing. Keep a private copy of the state file and any referenced media you need. Reopen the client after saving changes.
 
 See the [upgrade guide](https://github.com/starsstreaming/beautiCode/blob/main/docs/theme-manager.md) and [recovery instructions](https://github.com/starsstreaming/beautiCode/blob/main/ROLLBACK.md).
 

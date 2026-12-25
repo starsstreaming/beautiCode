@@ -168,7 +168,7 @@ test("a verified archive repairs missing and damaged managed media only after ex
   assert.equal(await fs.readFile(clip, "utf8"), "broken");
   await importThemes(source, { ...options, ids: [video], confirm: true });
   assert.deepEqual(await fs.readFile((await source.loadSavedTheme(video)).input.videoPath), await fs.readFile(videoPath));
-  assert.equal((await fs.readdir(source.paths.snapshotsDir)).filter(id => id.startsWith("library-")).length, 2);
+  assert.deepEqual(await fs.readdir(source.paths.snapshotsDir), []);
 });
 
 test("an empty destination file never relaxes verification of the selected backup", async t => {
@@ -319,7 +319,7 @@ test("over-budget preview on an uninitialized library does not create it", async
   await assert.rejects(fs.stat(target.paths.root), { code: "ENOENT" });
 });
 
-test("repeated CLI keep confirmations import once and leave one recovery snapshot", async t => {
+test("repeated CLI keep confirmations import once without automatic snapshots", async t => {
   const { source, target, directory, save } = await fixture(t);
   await save("Concurrent");
   await exportThemes(source, { directory });
@@ -329,7 +329,7 @@ test("repeated CLI keep confirmations import once and leave one recovery snapsho
   const results = [await run(), await run()];
   assert.deepEqual(results.map(r => r.imported), [1, 0]);
   assert.equal(results.every(r => r.preview === false), true);
-  assert.equal((await fs.readdir(target.paths.snapshotsDir)).filter(id => id.startsWith("library-")).length, 1);
+  assert.deepEqual(await fs.readdir(target.paths.snapshotsDir), []);
 });
 
 test("import preview fails closed while a library transaction journal is pending", async t => {

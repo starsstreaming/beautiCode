@@ -370,13 +370,13 @@ async function deleteThemes(ids) {
   const ok = await confirmAction(
     '确认删除主题',
     `即将删除 ${ids.length} 个主题记录。`,
-    '将保留可恢复的备份和原始媒体。当前背景仍会显示，删除后无法从列表再次选择。',
+    '此操作不会自动备份。外部原文件会保留，库内托管的媒体会随主题删除。请先保存需要保留的内容。',
     '删除',
   );
   if (!ok) return;
   await changeLibrary('delete', ids, undefined, {
     status: '正在删除主题…',
-    success: '主题已删除，已自动生成可恢复备份。',
+    success: '主题已删除。',
   });
 }
 
@@ -412,7 +412,7 @@ async function handleBatchSubmit(event) {
       return;
     }
     if (!await confirmAction('批量重命名', `为 ${ids.length} 个主题按选择顺序编号。`,
-      '将保留一份操作前的备份。', '继续')) return;
+      '原名称将被覆盖，无法自动撤销。', '继续')) return;
     const names = ids.map((_, i) => prefix + ' ' + String(i + 1).padStart(2, '0'));
     if (!await changeLibrary('edit', ids, { names }, { success: '批量重命名已完成', committedFields: ['name'] })) return;
   } else if (state.batchMode === 'tag') {
@@ -420,7 +420,7 @@ async function handleBatchSubmit(event) {
     const ok = await confirmAction(
       '批量编辑标签',
       `将为 ${ids.length} 个主题设置标签${tags.length ? `：${tags.join('、')}` : '（清空标签）'}。`,
-      '此操作会覆盖所选主题原有标签，并自动生成可恢复备份。',
+      '原有标签将被覆盖，无法自动撤销。',
       '继续',
     );
     if (!ok) return;

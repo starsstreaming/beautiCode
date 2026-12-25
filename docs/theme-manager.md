@@ -82,7 +82,7 @@ beauticode-desktop themes copy --host codex --to dsh --id THEME_ID --media
 - `copy` 会为 ID 冲突项分配新 ID，`replace` 只替换相同 ID。不同 ID 允许同名。
 - 系统依据媒体哈希、类型和效果检测重复项。
 - Codex 和 DSH 目标库默认限制 20 个保存主题和 2 GiB 托管媒体，超出限制时操作会失败。
-- 完整库的暂存目录和长期快照都会占用磁盘空间。操作前请检查剩余空间，系统不会自动清理快照。
+- 管理器修改主题时不再保留整库备份。支持硬链接的文件系统会临时复用已有媒体，其他文件系统可能需要额外的暂存空间。修改或删除前，请自行导出要保留的主题。需要一并保存媒体时加上 `--media`。
 
 ## 失效素材
 
@@ -112,11 +112,11 @@ beauticode-desktop themes recover --host codex
 beauticode-desktop themes recover --host codex --snapshot SNAPSHOT_NAME --id THEME_ID
 ```
 
-对于 Codex 和 DSH，持久快照 `snapshots/library-*` 仅在保存库变更（`mutateLibrary` 操作，包括 `edit`、`delete`、已确认的 `relink`、已确认的 `import`、已确认的 `copy` 与已确认的 `recover`）前创建。先运行 `themes recover` 预览快照内容，确认后再追加 `--confirm`。本机 `snapshots/library-*` 中的已删除项会按原 ID 恢复，已有项一律保留。该命令只适用于本机受信任的快照。
+Codex 和 DSH 不再自动生成整库快照。删除主题时，库内托管的媒体会随之删除，外部引用的原文件保留。若有旧版留下的 `snapshots/library-*`，可先用 `themes recover` 列出快照，再按上面的命令预览。核对后追加 `--confirm`，只恢复缺失的主题，保留已有项。请只使用本机可信的旧快照。
 
 Codex 和 DSH 的 `apply` 不会创建持久的 `snapshots/library-*` 快照。它只在切换当前背景前建立临时活动备份 `snapshots/snap-*`，成功后即刻删除，不提供 `apply` 撤销或回退承诺。
 
-其他原生 `state.json` 宿主（`workbuddy`、`cursor`、`doubao`、`doubaowork`）的备份机制相互独立，不支持 `recover`，写入前会自动生成 `state-backup-*.json`，需要按以下步骤手动恢复。
+WorkBuddy、Cursor、豆包和豆包工作不再自动生成 `state-backup-*.json`，也不支持 `recover`。需要保留配置时，请先自行备份 `state.json` 和原媒体。已有的旧备份会保留，可按以下步骤手动找回条目。
 
 1. 先将当前的 `state.json` 另存一份备份。
 2. 打开对应的 `state-backup-*.json`，核对需要找回的条目。

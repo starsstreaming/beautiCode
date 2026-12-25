@@ -437,7 +437,7 @@ export async function importThemes(store, { directory, ids, mode = "keep", confi
     return await store.withExclusiveMutation(async () => {
       await store.init();
       const plan = await planImport(store, store.paths.savedDir, themes, mode);
-      // A confirmed no-op must not clone the library or retain a redundant snapshot.
+      // A confirmed no-op must not stage the library.
       if (plan.planned) {
         const active = await store.readActiveManifest();
         await mutateLibrary(store, async savedDir => {
@@ -451,7 +451,7 @@ export async function importThemes(store, { directory, ids, mode = "keep", confi
             const fence = activeGenerationFence(active, item.targetId, existingMeta);
             await writeTheme(savedDir, item.targetId, themes[i], replace, fence);
           }
-        });
+        }, { reuseMedia: true });
       }
       return { ...plan, preview: false, imported: plan.planned };
     });

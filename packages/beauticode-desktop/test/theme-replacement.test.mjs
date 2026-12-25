@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { BackgroundStore, mutateLibrary } from "../src/theme-core.mjs";
+import { legacySnapshot } from "./fixtures/legacy-snapshot.mjs";
 import { exportThemes, importThemes } from "../src/theme-archive.mjs";
 import { changeLibrary, inspectLibrary, relink } from "../src/theme-library.mjs";
 import { recoverDeleted } from "../src/theme-recovery.mjs";
@@ -401,21 +402,20 @@ test("recoverDeleted fences stale older snapshots of an active ID while preservi
   await target.commitImport({ type: "video", imagePath, videoPath: video1Path });
   const { id } = await target.saveCurrentTheme("Video One", { videoPositionSec: 10 });
   // Snapshot 1 holds Video One.
+  const snapVideo1 = await legacySnapshot(target);
   await mutateLibrary(target, async staged => {
     await fs.rm(path.join(staged, id), { recursive: true });
   });
-  const snapVideo1 = (await fs.readdir(target.paths.snapshotsDir)).find(name => name.startsWith("library-"));
 
-  // Import & activate Video Two under the same ID, then delete it (creates Snapshot 2 with Video Two).
+  // Preserve Video Two under the same ID in a second legacy snapshot.
   const archive2 = await exportVideoWithId(id, "Video Two", video2Path, 50);
   await importThemes(target, { directory: archive2, confirm: true });
   const applied2 = await target.useSavedTheme(id);
   const gen2 = applied2.manifest.generation;
-  const beforeSnap2 = new Set(await fs.readdir(target.paths.snapshotsDir));
+  const snapVideo2 = await legacySnapshot(target);
   await mutateLibrary(target, async staged => {
     await fs.rm(path.join(staged, id), { recursive: true });
   });
-  const snapVideo2 = (await fs.readdir(target.paths.snapshotsDir)).find(name => name.startsWith("library-") && !beforeSnap2.has(name));
 
   // Recovering OLD Video One while Video Two is active must fence it.
   await recoverDeleted(target, { snapshot: snapVideo1, ids: [id], confirm: true });

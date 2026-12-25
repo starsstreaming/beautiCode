@@ -9,6 +9,7 @@ import { mutateLibrary } from "../src/theme-core.mjs";
 import { exportConfig, importConfig } from "../src/theme-config.mjs";
 import { serveManager } from "../src/theme-server.mjs";
 import { recoverDeleted } from "../src/theme-recovery.mjs";
+import { legacySnapshot } from "./fixtures/legacy-snapshot.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082", "hex");
 for (const host of ["workbuddy","cursor","doubao","doubaowork"]) {
@@ -27,8 +28,6 @@ for (const host of ["workbuddy","cursor","doubao","doubaowork"]) {
     const updated = await changeLibrary(store, host, request);
     assert.equal(updated.themes[0].name, "New");
     await assert.rejects(changeLibrary(store, host, request), /刷新/);
-    const backup = (await fs.readdir(temp)).find(name => name.startsWith("state-backup-"));
-    assert.deepEqual(JSON.parse(await fs.readFile(path.join(temp, backup))), original);
     const selected = await changeLibrary(store, host, { ids: ["one"], revision: updated.revision, action: "apply" });
     assert.equal(selected.themes[0].current, true);
     const state = JSON.parse(await fs.readFile(store.stateFile));
@@ -41,6 +40,7 @@ for (const host of ["workbuddy","cursor","doubao","doubaowork"]) {
     assert.equal((await inspectLibrary(store, host)).view.themes[0].relinkable, true);
     await relink(store, host, { ids: ["one"], file, confirm: true });
     assert.equal(JSON.parse(await fs.readFile(store.stateFile)).wallpaper, file);
+    assert.deepEqual((await fs.readdir(temp)).filter(name => name.startsWith("state-backup-") || name.endsWith(".tmp")), []);
   });
 
   test(host + " batch rename requires exactly one name per selected theme", async t => {
@@ -81,6 +81,29 @@ async function fixture(t) {
   return { temp, store, ids, from, to, inspect, change };
 }
 
+test("favorite changes reuse managed media and preserve existing legacy snapshots", async t => {
+  const { store, from, change } = await fixture(t);
+  await store.commitImport({ type: "image", imagePath: path.join(from, "晨光.png"), source: "managed" });
+  const { id } = await store.saveCurrentTheme("Managed");
+  const legacy = await legacySnapshot(store);
+  const media = (await store.loadSavedTheme(id)).input.imagePath;
+  const before = await fs.stat(media, { bigint: true });
+  const probe = path.join(store.paths.stagingDir, "probe");
+  const links = await fs.link(media, probe).then(() => true, () => false);
+  if (links) await fs.unlink(probe);
+  for (const favorite of [true, false, true]) {
+    await change({ ids: [id], action: "edit", patch: { favorite } });
+    const after = await fs.stat(media, { bigint: true });
+    if (links) assert.equal(after.ino, before.ino);
+    assert.equal(after.nlink, before.nlink);
+    assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), [legacy]);
+    assert.deepEqual(await fs.readdir(store.paths.stagingDir), []);
+  }
+  const original = path.join(store.paths.snapshotsDir, legacy, id, "theme.json");
+  assert.equal(JSON.parse(await fs.readFile(original)).favorite ?? false, false);
+  assert.deepEqual(await fs.readFile(media), png);
+});
+
 test("a saved library edit is not rejected if refreshing its previews fails", async t => {
   const { store, ids, inspect } = await fixture(t);
   const request = { revision: (await inspect()).view.revision, ids: [ids[0]], action: "edit", patch: { name: "Saved" } };
@@ -102,7 +125,7 @@ test("equivalent edits preserve the revision and never stage another full backup
   assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), before);
   await assert.rejects(changeLibrary(store, "codex", { ...edit, patch: {} }));
   await changeLibrary(store, "codex", { ...edit, ids, patch: { names: ["晨光", "变更"] } });
-  assert.equal((await fs.readdir(store.paths.snapshotsDir)).length, before.length + 1);
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), before);
   await assert.rejects(changeLibrary(store, "codex", edit), /刷新/);
 
   const native = openLibrary("workbuddy", temp);
@@ -154,7 +177,7 @@ test("rollback keeps the newest save of an already applied theme across a restar
   assert.deepEqual(view.themes.filter(theme => theme.current).map(theme => theme.id), [copy.id]);
 });
 
-test("relink maps exact relative paths with media validation and an independent original", async t => {
+test("relink and deletion keep external media and can still recover from a legacy snapshot", async t => {
   const { store, ids, from, to, inspect, change } = await fixture(t);
   await fs.rename(from, to);
   const before = await inspect();
@@ -168,17 +191,16 @@ test("relink maps exact relative paths with media validation and an independent 
   assert.deepEqual((await inspect()).view, before.view);
   await fs.writeFile(second, png);
   await move(true);
-  const [backup] = await fs.readdir(store.paths.snapshotsDir);
-  const manifest = JSON.parse(await fs.readFile(path.join(store.paths.snapshotsDir, backup, ids[1], "background.json")));
-  assert.equal(manifest.background.source.path, path.join(from, "夜雨.png"));
+  assert.deepEqual(await fs.readdir(store.paths.snapshotsDir), []);
   assert.equal((await store.loadSavedTheme(ids[1])).input.imagePath, second);
   assert.equal((await inspect()).view.themes.some(theme => theme.current), false);
   await change({ action: "apply", ids: [ids[1]] });
+  const snapshot = await legacySnapshot(store);
   await change({ action: "delete" });
   assert.deepEqual(await fs.readFile(second), png);
   assert.equal((await store.listSavedThemes()).length, 0);
   const snapshots = await recoverDeleted(store, {});
-  const snapshot = snapshots.find(item => item.snapshot !== backup).snapshot;
+  assert.deepEqual(snapshots.map(item => item.snapshot), [snapshot]);
   const plan = await recoverDeleted(store, { snapshot, ids });
   assert.ok(plan.items.every(item => item.action === "restore"));
   await recoverDeleted(store, { snapshot, ids, confirm: true });
@@ -405,7 +427,7 @@ test("audit: re-confirming identical settings does not retain another whole-libr
   const before = await snap();
   await importConfig(store, dir, [ids[0]], true);
   const first = await snap();
-  assert.equal(first.length, before.length + 1);
+  assert.deepEqual(first, before);
   assert.equal((await inspect()).view.themes.find(r => r.id === ids[0]).favorite, false);
   await importConfig(store, dir, [ids[0]], true);
   assert.deepEqual(await snap(), first);

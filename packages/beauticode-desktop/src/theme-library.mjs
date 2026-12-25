@@ -293,7 +293,7 @@ export async function changeLibrary(store, host, request, remember = result => r
           if (action === "delete") await fs.rm(dir, { recursive: true });
           else await writeJson(path.join(dir, "theme.json"), next[index]);
         }
-      });
+      }, { reuseMedia: true });
     }
     const result = await refreshAfterCommit(() => inspectLibrary(store, host), remember);
     return cleanupPending ? { ...result, cleanupPending: true } : result;
@@ -350,7 +350,7 @@ export async function relink(store, host, { ids, file, from, to, confirm }) {
           await writeJson(path.join(dir, "theme.json"), nextMeta);
         }
       }
-    });
+    }, { reuseMedia: true });
     return { confirmed: !!confirm, changes };
   }
   if (!confirm) return run();

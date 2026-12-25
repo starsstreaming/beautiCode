@@ -267,8 +267,10 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
 
   // Successful batch delete after error
   await page.locator('#batch-delete').click();
+  assert.match(await page.locator('#confirm-note').innerText(), /不会自动备份.*托管的媒体会随主题删除/);
   await page.locator('#confirm-ok').click();
   await page.waitForFunction(() => document.querySelectorAll('.theme-card').length === 1);
+  assert.equal(await page.locator('#banner').innerText(), '主题已删除。');
   assert.equal(server.getLibrary().themes[0].id, 'theme-c');
 
   // Apply and client-reopen notice

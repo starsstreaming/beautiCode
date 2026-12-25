@@ -345,7 +345,7 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
           await fs.writeFile(path.join(dest, SAVED_META_NAME), bytes, { mode: 0o600 });
         }
       }
-    });
+    }, { reuseMedia: true });
     return { preview: false, items };
   });
 }

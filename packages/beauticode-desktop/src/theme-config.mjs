@@ -147,7 +147,7 @@ export async function importConfig(store, directory, ids, confirm) {
     await store.init();
     const { changed, result } = await plan(store.paths.savedDir);
     if (!changed) return result;
-    return mutateLibrary(store, async staged => (await plan(staged, true)).result);
+    return mutateLibrary(store, async staged => (await plan(staged, true)).result, { reuseMedia: true });
   });
   const pendingPath = store.paths.root ? path.join(store.paths.root, ".library-pending") : null;
   if (pendingPath && await lstatOrNull(pendingPath)) throw new Error("主题库需要恢复，请重新运行管理命令。");

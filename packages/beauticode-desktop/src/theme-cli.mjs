@@ -14,9 +14,9 @@ const help = [
   "  export --directory 新目录 [--id ID] [--media]    默认仅配置",
   "  import --directory 目录 [--id ID] [--mode keep|copy|replace] [--confirm]",
   "  copy --to codex|dsh --id ID --media [--confirm]   复制到另一宿主",
-  "  recover [--snapshot 快照名] [--id ID] [--confirm]   列出备份或找回删除项",
+  "  recover [--snapshot 快照名] [--id ID] [--confirm]   查看或恢复旧版快照",
   "  --id 可重复，导入和修复默认仅预览。仅配置恢复需 --mode replace。",
-  "  管理前请退出相应宿主。目录备份包含本机主题信息，请妥善保管。",
+  "  管理前请退出相应宿主。修改和删除不再自动备份，请先保存需要保留的内容。",
   "beauticode-desktop doctor --ui [--host 宿主] [--root 独立宿主目录]  本机只读诊断页（始终诊断全部六宿主；--host 仅选择主题库，默认 codex）",
 ].join("\n");
 

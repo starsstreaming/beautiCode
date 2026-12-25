@@ -54,7 +54,7 @@ export async function inspectState(store, host, checkMedia) {
     rows.push({ id, file, meta: item, builtin: scene,
       manifest: { background: { type, source: { kind: "local", path: file } } } });
   }
-  return { state, bytes, rows, view: { host, revision, themes } };
+  return { state, rows, view: { host, revision, themes } };
 }
 
 // Both stores refresh after their atomic commit. A failed refresh must not
@@ -85,9 +85,6 @@ export async function changeState(store, host, checkMedia, change, remember) {
     const body = JSON.stringify(initial.state);
     if (body === before) return remember ? remember(initial) : result;
     if (Buffer.byteLength(body) > 262144) throw new Error("配置超过宿主容量。");
-    const backup = path.join(paths.root, "state-backup-" + randomUUID() + ".json");
-    await fs.writeFile(backup, initial.bytes, { flag: "wx", mode: 0o600, flush: true });
-    if (hash(await fs.readFile(backup)) !== initial.view.revision) throw new Error("备份校验失败。");
     await fs.writeFile(tmp, body, { flag: "wx", mode: 0o600, flush: true });
     await idle();
     const currentInfo = await existing(stateFile);

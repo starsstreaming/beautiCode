@@ -6,6 +6,7 @@ import path from "node:path";
 import test, { mock } from "node:test";
 import { BackgroundStore, mutateLibrary } from "../src/theme-core.mjs";
 import { recoverDeleted } from "../src/theme-recovery.mjs";
+import { legacySnapshot } from "./fixtures/legacy-snapshot.mjs";
 
 const pngA = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
@@ -39,11 +40,9 @@ async function fixture(t) {
 }
 
 async function snapshotAfter(store, change) {
-  const before = new Set(await fs.readdir(store.paths.snapshotsDir));
+  const snapshot = await legacySnapshot(store);
   await mutateLibrary(store, change);
-  const created = (await fs.readdir(store.paths.snapshotsDir)).filter(name => !before.has(name));
-  assert.equal(created.length, 1);
-  return created[0];
+  return snapshot;
 }
 
 test("all-keep confirmation creates no new snapshot and preserves newer existing items", async t => {
@@ -77,7 +76,7 @@ test("all-keep confirmation creates no new snapshot and preserves newer existing
     items: [{ id: idA, action: "keep" }, { id: idB, action: "restore" }],
   });
   const afterRestore = (await fs.readdir(store.paths.snapshotsDir)).sort();
-  assert.equal(afterRestore.length, beforeSnapshots.length + 1);
+  assert.deepEqual(afterRestore, beforeSnapshots);
   assert.equal((await readJson(path.join(store.paths.savedDir, idA, "theme.json"))).name, "Newer A");
   assert.deepEqual(await fs.readFile(path.join(store.paths.savedDir, idA, "poster.png")), pngB);
   assert.equal((await readJson(path.join(store.paths.savedDir, idB, "theme.json"))).name, "Original B");
