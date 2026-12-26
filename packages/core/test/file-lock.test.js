@@ -152,6 +152,8 @@ for (const name of ["store.lock", ".manager.lock"]) {
     try {
       assert.equal(owners.length, 1);
       assert.equal(JSON.parse(await fs.readFile(file, "utf8")).nonce, owners[0].owner.nonce);
+      await assert.rejects(acquireFileLock(file, {purpose: "beautiCode store mutation"}),
+        {message: "Another beautiCode store mutation is running (pid " + process.pid + ")."});
       await fs.unlink(file);
       await assert.rejects(acquireFileLock(file), /running/);
       await fs.writeFile(file, "external replacement");
