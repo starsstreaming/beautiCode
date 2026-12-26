@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.12';
+export const BACKGROUND_BAR_VERSION = 'v10.13';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -900,7 +900,8 @@ window.__bcRestoreState = function (stRaw) {
     var hasMediaEl = (function () { var s2 = document.getElementById('beauticode-bg-stage'); return !!(s2 && s2.querySelector('img.bc-media,video.bc-media')); })();
     if (st.wallpaper && (st.wallpaper !== PERSIST.wallpaper || !hasMediaEl)) applyPath(st.wallpaper, PERSIST.activeThemeId);
     else if (!st.wallpaper && st.cleared) { clearMedia(); persistMark(null); }
-  } catch (e) {}
+    return true;
+  } catch (e) { window.__bcStateReadOnly(); return false; }
 };
 
 // ── 弹窗开关（对齐用户名菜单：点击开合、点外部/Esc 关闭、从触发器上方弹出） ──
