@@ -24,13 +24,14 @@ const TINY_PNG = Buffer.from(
 
 function findHeadlessBrowser() {
   const candidates = [
+    process.env.BEAUTICODE_TEST_BROWSER,
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "/usr/bin/chromium",
     "/usr/bin/google-chrome",
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
 async function runInHeadlessBrowser(t, fnSource) {
@@ -55,8 +56,6 @@ async function runInHeadlessBrowser(t, fnSource) {
       "--disable-gpu",
       ...(process.platform === "linux"
         ? [
-            "--no-sandbox",
-            "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-extensions",
             "--disable-background-networking",

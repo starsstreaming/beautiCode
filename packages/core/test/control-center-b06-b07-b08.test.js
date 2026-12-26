@@ -23,13 +23,14 @@ const TINY_PNG = Buffer.from(
 
 function findHeadlessBrowser() {
   const candidates = [
+    process.env.BEAUTICODE_TEST_BROWSER,
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "/usr/bin/chromium",
     "/usr/bin/google-chrome",
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
 async function runInHeadlessBrowser(t, fnSource) {
@@ -54,8 +55,6 @@ async function runInHeadlessBrowser(t, fnSource) {
       "--disable-gpu",
       ...(process.platform === "linux"
         ? [
-            "--no-sandbox",
-            "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-extensions",
             "--disable-background-networking",
@@ -463,4 +462,15 @@ test("B08: resolveControlCenterPreviewFile scales linearly across 12, 100, and 2
   assert.ok(per200 <= 5, `expected <=5 lstats/preview at N=200, got ${per200.toFixed(2)} (total ${c200})`);
   // At N=200, old O(N^2) would be >40,000 lstats; linear O(N) is < 1,000!
   assert.ok(c200 < 1000, `expected linear total lstats <1000 at N=200, got ${c200}`);
+});
+
+test("Edit form preserves a draft on a temporary failure and round-trips valid library tags", async (t) => {
+  const { exerciseControlCenterEditFlow } = await import("./fixtures/control-center-edit-flow.js");
+  const script = buildControlCenterModalScript({ host: "workbuddy", transport: "fetch" });
+  const out = await runInHeadlessBrowser(t, `(${exerciseControlCenterEditFlow.toString()})(() => { ${script} })`);
+  if (!out) return;
+  assert.equal(out.retained, true);
+  const expected = ["Night Sky", "项目 A", "Warm, Red", 'A "quoted" tag'];
+  assert.deepEqual(out.renameTags, expected);
+  assert.deepEqual(out.afterAdd, [...expected, "New"]);
 });

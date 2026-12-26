@@ -1,7 +1,7 @@
 import { CONTROL_CENTER_MODAL_CSS } from "./control-center-styles.js";
 
 export const CONTROL_CENTER_BINDING = "__beauticodeControlCenter" as const;
-export const CONTROL_CENTER_UI_REV = 9;
+export const CONTROL_CENTER_UI_REV = 10;
 
 export type ControlCenterHostId =
   | "codex"
@@ -826,10 +826,13 @@ function openSubmodal(html, onBind) {
 }
 
 function openEditModal(theme) {
+  // Match the desktop Manager's quoted tag grammar, including doubled quotes.
+  const originalTags = (theme.tags || []).map((tag) =>
+    /[，,"\\s]/u.test(tag) ? '"' + tag.replaceAll('"', '""') + '"' : tag).join(", ");
   openSubmodal(
     '<h3>编辑主题信息</h3>' +
     '<label class="bcc-field"><span>主题名称</span><input type="text" data-sub-name maxlength="80" value="' + esc(theme.name) + '" /></label>' +
-    '<label class="bcc-field"><span>标签（用空格或逗号分隔）</span><input type="text" data-sub-tags value="' + esc((theme.tags || []).join(", ")) + '" placeholder="例如：二次元, 夜景, 护眼" /></label>' +
+    '<label class="bcc-field"><span>标签（空格或逗号分隔，多词标签用双引号）</span><input type="text" data-sub-tags value="' + esc(originalTags) + '" placeholder="例如：二次元, 夜景, 护眼" /></label>' +
     '<div class="bcc-subactions"><button type="button" class="bcc-btn" data-sub-cancel>取消</button><button type="button" class="bcc-btn bcc-btn-primary" data-sub-save>保存修改</button></div>',
     (card, closeSub) => {
       const nameInput = card.querySelector("[data-sub-name]");
@@ -838,10 +841,17 @@ function openEditModal(theme) {
       card.querySelector("[data-sub-save]").onclick = async () => {
         const name = nameInput.value.trim();
         if (!name) { setToast("主题名不能为空。", "error"); nameInput.focus(); return; }
-        const tags = tagsInput.value.split(/[,，\\s]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12);
-        closeSub();
+        const patch = { host: theme.host, themeId: theme.id, name };
+        if (tagsInput.value !== originalTags) {
+          const tokens = tagsInput.value.match(/"(?:[^"]|"")*"|[^,，\\s]+/gu) || [];
+          const tags = [...new Set(tokens.map((t) => t.length >= 2 && t.startsWith('"') && t.endsWith('"')
+            ? t.slice(1,-1).replaceAll('""','"') : t).map((t) => t.trim()).filter(Boolean))];
+          if (tags.length > 12) { setToast("最多 12 个标签。", "error"); tagsInput.focus(); return; }
+          patch.tags = tags;
+        }
         await runBusy("正在保存主题信息…", async () => {
-          await callRpc("edit", { host: theme.host, themeId: theme.id, name, tags });
+          await callRpc("edit", patch);
+          closeSub();
           setToast("已更新「" + name + "」。", "ok");
           await loadLibrary();
         });

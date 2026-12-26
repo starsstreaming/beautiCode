@@ -954,6 +954,15 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
     return adapter.store?.paths?.root || adapter.dataRoot || undefined;
   }
 
+  function profileDependencies(desktop: DesktopModules, targetHost?: ControlCenterHostId) {
+    if (targetHost !== adapter.host || (!adapter.store && !adapter.dataRoot)) return {};
+    return {
+      openStore: (h: string) => h === adapter.host && adapter.store
+        ? adapter.store
+        : desktop.openLibrary(h, h === adapter.host ? adapter.dataRoot : undefined),
+    };
+  }
+
   function getDesktopModules() {
     if (!desktopModulesPromise) {
       const loader = typeof adapter.loadDesktopModules === "function"
@@ -1015,6 +1024,11 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         : {};
 
     try {
+      // Omission means this host. A stale/invalid explicit target must never mutate it.
+      if (["apply", "edit", "delete", "relink", "snapshots", "recover", "repair"].includes(action)
+          && Object.hasOwn(payload, "host") && !isHostId(payload.host)) {
+        return { ok: false, error: "未知宿主，未执行操作。" };
+      }
       if (action === "library") {
         const scope = payload.scope === "all" ? "all" : "current";
         const rows = await listRows(scope);
@@ -1208,6 +1222,9 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           host: targetHost,
           id: themeId,
           kind,
+        }, {
+          ...profileDependencies(desktop, targetHost),
+          ...(targetHost === adapter.host && adapter.pickMedia ? { pickMedia: adapter.pickMedia } : {}),
         });
       }
 
@@ -1242,20 +1259,13 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         if (!snapshot) return { ok: false, error: "缺少恢复快照名称。" };
         const desktop = await getDesktopModules();
         if (!desktop) return { ok: false, error: "未检测到 beauticode-desktop 恢复模块。" };
-        const deps: Record<string, unknown> = {};
-        if (targetHost === adapter.host && (adapter.store || adapter.dataRoot)) {
-          deps.openStore = (h: string) =>
-            h === adapter.host && adapter.store
-              ? adapter.store
-              : desktop.openLibrary(h, h === adapter.host ? adapter.dataRoot : undefined);
-        }
         return await desktop.executeRepairAction(
           {
             action: "recover",
             host: targetHost,
             snapshot,
           },
-          deps,
+          profileDependencies(desktop, targetHost),
         );
       }
 
@@ -1359,7 +1369,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         return await desktop.executeRepairAction({
           action: normalizedAct,
           ...(targetHost ? { host: targetHost } : {}),
-        });
+        }, profileDependencies(desktop, targetHost));
       }
 
       if (action === "online-catalog") {

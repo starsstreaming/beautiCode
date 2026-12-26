@@ -46,8 +46,10 @@ export function resolveDesktopCliBin(srcDir = here, platform = process.platform)
 /**
  * Record the current beauticode-desktop / beauticode-linux package location so
  * installed host guardians running outside the npm package tree can still load
- * doctor, recovery, and repair helpers. Best-effort and atomic; never follows
- * symlinks or throws into host installation.
+ * doctor, recovery, and repair helpers. Best-effort and atomic. The OS-provided
+ * data parent and the package installation are trusted; refuse links at the
+ * application root, control-center directory or pointer itself. This is not
+ * an isolation boundary against another process able to write as the user.
  */
 export function writeControlCenterPackagePointer(options = {}) {
   try {
@@ -66,11 +68,16 @@ export function writeControlCenterPackagePointer(options = {}) {
     const dir = path.join(root, "control-center");
     const pointerFile = path.join(dir, "package.json");
 
-    fs.mkdirSync(dir, { recursive: true });
-    const rootStat = fs.lstatSync(root);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return null;
-    const dirStat = fs.lstatSync(dir);
-    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return null;
+    fs.mkdirSync(path.dirname(root), { recursive: true });
+    for (const directory of [root, dir]) {
+      try {
+        fs.mkdirSync(directory, { mode: 0o700 });
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+      }
+      const st = fs.lstatSync(directory);
+      if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    }
     try {
       const existing = fs.lstatSync(pointerFile);
       if (existing.isSymbolicLink() || !existing.isFile()) return null;

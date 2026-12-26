@@ -602,41 +602,14 @@ function startGallery() {
         (!connection.ws || connection.ws.readyState === WebSocket.OPEN);
       let body = Buffer.alloc(0);
       request.on('data', (part) => { if (body.length < 4096) body = Buffer.concat([body, part]); });
-      request.on('end', () => core.guardHttpHandler(() => enqueueGalleryApply(async () => {
+      request.on('end', () => core.guardHttpHandler(async () => {
         try {
-          const item = skinRegistry.get(String(JSON.parse(body.toString('utf8')).id || ''));
-          if (!item || !current()) throw new Error(`${spec.displayName} 守护尚未连接。`);
-          const download = await core.downloadApprovedAsset(item, item.type, { directory: path.join(dataRoot, 'tmp', 'gallery'), signal: core.responseAbortSignal(response) });
-          if (!current() || response.destroyed) {
-            fs.rmSync(download.tempDir, { recursive: true, force: true });
-            throw new Error('窗口连接已失效，请重试。');
-          }
-          const persistentDir = path.join(dataRoot, 'themes');
-          fs.mkdirSync(persistentDir, { recursive: true });
-          const persistent = path.join(persistentDir, `${item.sourceSkinId}${path.extname(download.filePath)}`);
-          const backup = `${persistent}.previous-${process.pid}-${Date.now()}`;
-          let hadPrevious = false;
-          let committed = false;
-          try {
-            if (fs.existsSync(persistent)) { fs.renameSync(persistent, backup); hadPrevious = true; }
-            fs.renameSync(download.filePath, persistent);
-            await setFileInput(connection, persistent, {
-              mode: 'gallery', name: item.name, save: true,
-              provenance: { source: item.source, sourceSkinId: item.sourceSkinId, sourceVersion: item.sourceVersion },
-            });
-            if (!current()) throw new Error('窗口连接已失效，请重试。');
-            committed = true;
-          } catch (error) {
-            try { fs.rmSync(persistent, { force: true }); } catch {}
-            if (hadPrevious) { try { fs.renameSync(backup, persistent); } catch {} }
-            throw error;
-          } finally {
-            fs.rmSync(download.tempDir, { recursive: true, force: true });
-            if (committed || !hadPrevious) fs.rmSync(backup, { force: true });
-          }
-          response.end(JSON.stringify({ ok: true }));
-        } catch (error) { response.writeHead(500).end(JSON.stringify({ ok: false, error: error.message })); }
-      }))(request, response));
+          const id = String(JSON.parse(body.toString('utf8')).id || '');
+          if (!skinRegistry.has(id) || !current()) throw new Error(`${spec.displayName} 守护尚未连接。`);
+          const result = await installOnlineSkinDesktop(id, { connection, signal: core.responseAbortSignal(response) });
+          response.writeHead(result.ok ? 200 : 409).end(JSON.stringify(result));
+        } catch (error) { response.writeHead(500).end(JSON.stringify({ ok: false, error: core.sanitizeControlCenterError(error) })); }
+      })(request, response));
       return;
     }
     response.writeHead(404).end();

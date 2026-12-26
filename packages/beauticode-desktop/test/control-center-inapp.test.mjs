@@ -192,6 +192,7 @@ test("Review-1 rework: executeRepairAction classifies install-host and install-a
           { host: "codex", code: "OK" },
           { host: "workbuddy", code: "NO_BACKGROUND" },
           { host: "dsh", code: "CLEARED" },
+          { host: "cursor", code: "OK" },
           { host: "doubao", code: "NOT_INSTALLED" },
           { host: "doubaowork", code: "UNSUPPORTED" },
         ],
@@ -212,6 +213,10 @@ test("Review-1 rework: executeRepairAction classifies install-host and install-a
         hosts: [
           { host: "codex", code: "NOT_INSTALLED" },
           { host: "cursor", code: "UNSUPPORTED" },
+          { host: "dsh", code: "NOT_INSTALLED" },
+          { host: "workbuddy", code: "NOT_INSTALLED" },
+          { host: "doubao", code: "NOT_INSTALLED" },
+          { host: "doubaowork", code: "UNSUPPORTED" },
         ],
       }),
     },
@@ -219,7 +224,7 @@ test("Review-1 rework: executeRepairAction classifies install-host and install-a
   assert.equal(allSkipped.ok, true);
   assert.equal(allSkipped.status, "all-skipped");
   assert.equal(allSkipped.guardianReady, false);
-  assert.deepEqual(allSkipped.skippedHosts, ["codex", "cursor"]);
+  assert.deepEqual(allSkipped.skippedHosts, ["codex", "cursor", "dsh", "workbuddy", "doubao", "doubaowork"]);
 
   // Pending-verify & unknown future code stay pending without claiming ready.
   const allPending = await controlActions.executeRepairAction(
@@ -387,4 +392,24 @@ test("B02 aligned with a5e63154: in-app snapshots returns real snapshots array, 
   await emptyStore.init();
   assert.deepEqual(await listRecoverySnapshots(emptyStore), []);
   assert.deepEqual(await listRecoverySnapshots({ stateFile: path.join(root, "state.json") }), []);
+});
+
+test("audit: install-all cannot claim ready or all-skipped on incomplete, duplicate or foreign host evidence", async (t) => {
+  const full = ["codex", "dsh", "workbuddy", "cursor", "doubao", "doubaowork"].map(host => ({ host, code: "OK" }));
+  for (const [label, rows] of [
+    ["missing", full.slice(0, 5)],
+    ["duplicate", [...full, full[0]]],
+    ["foreign", [...full, { host: "unknown-host", code: "OK" }]],
+    ["partial skipped", [{ host: "cursor", code: "NOT_INSTALLED" }]],
+  ]) {
+    await t.test(label, async () => {
+      const result = await controlActions.executeRepairAction({ action: "install-all" }, {
+        runAllInstallAsync: async () => ({ code: 0 }),
+        diagnose: async () => ({ hosts: rows }),
+      });
+      assert.equal(result.guardianReady, false, label);
+      assert.equal(result.status, "installed-pending-verify", label);
+      assert.equal(result.pendingVerify, true, label);
+    });
+  }
 });

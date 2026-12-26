@@ -1098,3 +1098,139 @@ test("B04: DSH gallery.installSkin and Codex online-install succeed with offline
   assert.equal(codexImported.length, 1);
   assert.equal(codexImported[0].input.provenance.sourceSkinId, "skin-12345678");
 });
+
+test("audit185: confirmed noncommit must not roll back a newer independently replaced file", async (t) => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-independent-replacement-"));
+  t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+  const skinId = "skin-12345678";
+  const file = path.join(dataDir, "themes", skinId + ".png");
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, VALID_PNG_V2);
+  const fresh = Buffer.from("new independently selected wallpaper");
+  let rejected;
+  try {
+    await installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+      apply: async () => {
+        await fsp.writeFile(file + ".new", fresh);
+        await fsp.rename(file + ".new", file);
+        throw markNotCommittedError(new Error("selection cancelled"));
+      } });
+  } catch (e) { rejected = e; }
+  assert.deepEqual(await fsp.readFile(file), fresh);
+  assert.equal(rejected.rolledBack, false);
+  assert.deepEqual(await fsp.readFile(rejected.backupPath), VALID_PNG_V2);
+  assert.equal((await reconcilePendingOnlineInstalls({ dataDir, activeWallpaper: file })).preserved, 1);
+  assert.deepEqual(await fsp.readFile(file), fresh);
+});
+
+test("audit185: committed install with busy backup gets a durable cleanup retry", async (t) => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-committed-busy-"));
+  t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+  const skinId = "skin-12345678";
+  const file = path.join(dataDir, "themes", skinId + ".png");
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, VALID_PNG_V2);
+  const res = await installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+    fsOps: { rm: (p, opts) => String(p).includes(".previous-") ?
+      Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" })) : fsp.rm(p, opts) },
+    apply: async () => {} });
+  assert.equal(res.ok, true);
+  assert.equal((await reconcilePendingOnlineInstalls({ dataDir, activeWallpaper: file })).keptActive, 1);
+  assert.deepEqual(await fsp.readdir(path.dirname(file)), [skinId + ".png"]);
+  assert.deepEqual(await fsp.readFile(file), VALID_PNG);
+});
+
+test("audit185: damaged prior recovery journal is not silently discarded or overwritten", async (t) => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-journal-integrity-"));
+  t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+  const skinId = "skin-12345678";
+  const dir = path.join(dataDir, "themes");
+  await fsp.mkdir(dir, { recursive: true });
+  const journal = path.join(dir, ".online-install-journal.json");
+  await fsp.writeFile(journal, "{interrupted");
+  const recoveryError = await reconcilePendingOnlineInstalls({ dataDir }).then(() => null, e => e);
+  const installError = await installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+    apply: async () => { throw new Error("confirmation missing"); } }).then(() => null, e => e);
+  assert.equal(await fsp.readFile(journal, "utf8"), "{interrupted");
+  assert.match(recoveryError?.message ?? "", /恢复记录/);
+  assert.match(installError?.message ?? "", /恢复记录/);
+});
+
+test("audit185: video digest and reconnect do not require a whole-media readFile", async (t) => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-stream-digest-"));
+  t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+  const skinId = "skin-87654321";
+  const file = path.join(dataDir, "themes", skinId + ".mp4");
+  const read = fsp.readFile.bind(fsp);
+  let wholeMediaReads = 0;
+  t.mock.method(fsp, "readFile", (p, ...args) => {
+    if (p === file) { wholeMediaReads++; throw new Error("whole-file video read unavailable"); }
+    return read(p, ...args);
+  });
+  await assert.rejects(installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+    apply: async () => { throw new Error("receipt missing"); } }), (e) => e.pendingVerify);
+  const report = await reconcilePendingOnlineInstalls({ dataDir, activeWallpaper: file });
+  assert.equal(wholeMediaReads, 0);
+  assert.equal(report.keptActive, 1);
+});
+
+test("audit185: journal-write error reports manual recovery and releases the install owner", async (t) => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-manual-recovery-"));
+  t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+  const skinId = "skin-12345678";
+  const dir = path.join(dataDir, "themes");
+  await fsp.mkdir(dir, { recursive: true });
+  const file = path.join(dir, skinId + ".png");
+  const journal = path.join(dir, ".online-install-journal.json");
+  await fsp.writeFile(file, VALID_PNG_V2);
+  const rename = fsp.rename.bind(fsp);
+  t.mock.method(fsp, "rename", (src, dst) => {
+    if (dst === journal) throw Object.assign(new Error("journal busy"), { code: "EBUSY" });
+    return rename(src, dst);
+  });
+  let err;
+  try {
+    await installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+      apply: async () => { throw new Error("receipt missing"); } });
+  } catch (e) { err = e; }
+  assert.equal(err.recoveryPending, false);
+  assert.match(err.message, /无法保存.*手动核对/);
+  assert.deepEqual(await fsp.readFile(err.backupPath), VALID_PNG_V2);
+  assert.equal(fs.existsSync(journal), false);
+  assert.equal((await installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+    apply: async () => {} })).ok, true);
+});
+
+test("a duplicate pending request or unknown journal version never replaces recovery evidence", async t => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-journal-retry-"));
+  t.after(() => fsp.rm(dataDir, {recursive: true, force: true}));
+  const options = {dataDir, skinId: "skin-12345678", requestId: "retry", fetchImpl: makeMockFetch().fetchImpl,
+    apply: async () => { throw new Error("lost receipt"); }};
+  await assert.rejects(installApprovedSkinToStateHost(options), err => err.recoveryPending === true);
+  const journal = path.join(dataDir, "themes", ".online-install-journal.json");
+  const previous = await fsp.readFile(journal, "utf8");
+  let calls = 0;
+  await assert.rejects(installApprovedSkinToStateHost({...options, apply: async () => { calls++; }}), /恢复记录/);
+  assert.equal(calls, 0);
+  assert.equal(await fsp.readFile(journal, "utf8"), previous);
+  const newer = JSON.stringify({ ...JSON.parse(previous), schema: "future-format" });
+  await fsp.writeFile(journal, newer);
+  await assert.rejects(reconcilePendingOnlineInstalls({dataDir}), /恢复记录/);
+  assert.equal(await fsp.readFile(journal, "utf8"), newer);
+});
+
+test("a later equal-byte installation cannot authorize deleting the previous owner's backup", async t => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-late-owner-"));
+  t.after(() => fsp.rm(dataDir, {recursive: true, force: true}));
+  const skinId = "skin-12345678";
+  const file = path.join(dataDir, "themes", skinId + ".png");
+  await fsp.mkdir(path.dirname(file));
+  await fsp.writeFile(file, VALID_PNG_V2);
+  const result = await installApprovedSkinToStateHost({dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+    apply: async () => {}, onApplied: async () => { throw new Error("disconnected"); }}).catch(error => error);
+  assert.equal(result.recoveryPending, true);
+  await fsp.copyFile(file, file + ".new");
+  await fsp.rename(file + ".new", file);
+  assert.equal((await reconcilePendingOnlineInstalls({dataDir, activeWallpaper: file})).preserved, 1);
+  assert.deepEqual(await fsp.readFile(result.backupPath), VALID_PNG_V2);
+});

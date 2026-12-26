@@ -14,6 +14,7 @@ import {
 } from "./media-validation.js";
 import { normalizeBackgroundEffects } from "./types.js";
 import { createSerialTaskQueue } from "./serial-task.js";
+import { acquireFileLock } from "./file-lock.js";
 import type { BackgroundEffects } from "./types.js";
 
 /** The production skin center is intentionally not configurable at runtime. */
@@ -572,6 +573,27 @@ const activeTargetOwners = new Map<string, string>();
 // the queue across a download, renderer callback, or cancellation.
 const withJournal = createSerialTaskQueue();
 
+// Serialize calls in one process, and reject an independently started runner
+// before it can move files or overwrite another runner's recovery journal.
+const diskQueues = new Map<string, { count: number; run: ReturnType<typeof createSerialTaskQueue> }>();
+function withInstallDiskLease<T>(dataDir: string, fn: () => Promise<T>): Promise<T> {
+  const key = normalizeOwnershipKey(dataDir);
+  const slot = diskQueues.get(key) ?? { count: 0, run: createSerialTaskQueue() };
+  diskQueues.set(key, slot);
+  slot.count++;
+  return slot.run(async () => {
+    // Don't steal a stale-looking lease: ensure a crashed runner's incomplete
+    // transaction receives manual review before another writer mutates files.
+    const lease = await acquireFileLock(path.join(dataDir, ".online-install.lock"), {
+      purpose: "online install", staleMs: Number.POSITIVE_INFINITY,
+    });
+    try { return await fn(); }
+    finally { await lease.release(); }
+  }).finally(() => {
+    if (--slot.count === 0) diskQueues.delete(key);
+  });
+}
+
 function normalizeOwnershipKey(filePath: string): string {
   const resolved = path.resolve(String(filePath || ""));
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -583,8 +605,9 @@ function journalPathFor(dataDir: string): string {
 
 async function sha256FileIfPresent(filePath: string): Promise<string | undefined> {
   try {
-    const bytes = await fsp.readFile(filePath);
-    return crypto.createHash("sha256").update(bytes).digest("hex");
+    const hash = crypto.createHash("sha256");
+    for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+    return hash.digest("hex");
   } catch {
     return undefined;
   }
@@ -605,19 +628,29 @@ async function readPendingJournal(dataDir: string): Promise<PendingOnlineInstall
   try {
     const raw = await fsp.readFile(journalPathFor(dataDir), "utf8");
     const parsed = JSON.parse(raw);
-    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.records) ? parsed.records : [];
-    return list.filter(
+    if (!Array.isArray(parsed) && parsed?.schema !== "beauticode.online-install-journal/v1") {
+      throw new Error("unknown journal version");
+    }
+    const list: unknown[] = Array.isArray(parsed) ? parsed : parsed?.records;
+    if (!Array.isArray(list)) throw new Error("unknown journal shape");
+    if (!list.every(
       (item: unknown): item is PendingOnlineInstallRecord =>
         Boolean(
           item &&
           typeof item === "object" &&
           (item as PendingOnlineInstallRecord).schema === "beauticode.online-install-journal/v1" &&
           typeof (item as PendingOnlineInstallRecord).requestId === "string" &&
-          typeof (item as PendingOnlineInstallRecord).file === "string",
+          typeof (item as PendingOnlineInstallRecord).file === "string" &&
+          typeof (item as PendingOnlineInstallRecord).skinId === "string" &&
+          ["unknown-pending", "committed-backup-preserved", "cleanup-failed", "restore-failed"].includes(
+            (item as PendingOnlineInstallRecord).state),
         ),
-    );
-  } catch {
-    return [];
+    )) throw new Error("unknown journal record");
+    if (new Set(list.map(item => item.requestId)).size !== list.length) throw new Error("duplicate journal entries");
+    return list;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw new SkinCatalogError("无法读取在线安装恢复记录；已保留原记录，请先检查或修复。");
   }
 }
 
@@ -627,20 +660,21 @@ async function writePendingJournal(
 ): Promise<void> {
   const file = journalPathFor(dataDir);
   if (records.length === 0) {
-    await fsp.rm(file, { force: true }).catch(() => {});
+    await fsp.rm(file, { force: true });
     return;
   }
-  await fsp.mkdir(path.dirname(file), { recursive: true }).catch(() => {});
+  await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     await fsp.writeFile(
       tmp,
       JSON.stringify({ schema: "beauticode.online-install-journal/v1", records }, null, 2) + "\n",
-      "utf8",
+      { encoding: "utf8", flag: "wx", flush: true },
     );
     await fsp.rename(tmp, file);
-  } catch {
+  } catch (error) {
     await fsp.rm(tmp, { force: true }).catch(() => {});
+    throw error;
   }
 }
 
@@ -653,6 +687,15 @@ async function upsertPendingJournalRecord(
     const filtered = existing.filter((item) => item.requestId !== record.requestId);
     filtered.push(record);
     await writePendingJournal(dataDir, filtered);
+  }).catch(() => {
+    const applied = record.state === "committed-backup-preserved";
+    throw new OnlineSkinInstallError("无法保存在线安装恢复记录；请保留现有文件与备份并手动核对，不能保证自动恢复。", {
+      phase: applied ? "post-apply" : "apply-unknown",
+      commitState: applied ? "committed" : "unknown-pending",
+      applied, rolledBack: false, pendingVerify: !applied, recoveryPending: false,
+      requestId: record.requestId, file: record.file,
+      ...(record.backupPath ? { backupPath: record.backupPath } : {}),
+    });
   });
 }
 
@@ -677,7 +720,7 @@ function isJournalTarget(themesDir: string, record: PendingOnlineInstallRecord):
 export async function reconcilePendingOnlineInstalls(
   options: ReconcilePendingOnlineInstallsOptions,
 ): Promise<ReconcilePendingOnlineInstallsResult> {
-  return withJournal(() => reconcileJournal(options));
+  return withInstallDiskLease(options.dataDir, () => withJournal(() => reconcileJournal(options)));
 }
 
 async function reconcileJournal(
@@ -727,7 +770,7 @@ async function reconcileJournal(
     // A path may already have been selected before the attempted update.
     // Conversely, even a readable snapshot can precede a late renderer commit.
     const rollback = record.state === "restore-failed" || record.state === "cleanup-failed";
-    if (rollback && filePresent && (record.state === "restore-failed" ||
+    if (filePresent && (record.state === "restore-failed" ||
         (record.fileIdentity && await installedFileIdentity(record.file) !== record.fileIdentity))) {
       remaining.push(record);
       continue;
@@ -837,6 +880,10 @@ export async function installApprovedSkinToStateHost(
   message: string;
 }> {
   assertSafeSkinId(options.skinId);
+  return withInstallDiskLease(options.dataDir, () => installWithLease(options));
+}
+
+async function installWithLease(options: InstallApprovedSkinToStateHostOptions) {
   const skinId = options.skinId;
   const requestId =
     options.requestId || `online-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -935,7 +982,11 @@ export async function installApprovedSkinToStateHost(
         requestId,
       });
     }
-    if (!ownsTarget()) {
+    // Renderer non-commit does not establish filesystem ownership. Other
+    // runners and native clients do not share this process's owner map.
+    const replacedOnDisk = existsSyncFn(persistent) && (!installedTarget ||
+      !installedIdentity || await installedFileIdentity(persistent) !== installedIdentity);
+    if (!ownsTarget() || replacedOnDisk) {
       // A newer operation has taken ownership of `persistent`; never delete or
       // overwrite the newer operation's target file.
       if (movedPreviousToBackup) {
@@ -946,6 +997,7 @@ export async function installApprovedSkinToStateHost(
           skinId,
           file: persistent,
           fileSha256: installedSha256,
+          fileIdentity: installedIdentity,
           backupPath: backup,
           createdAt: new Date().toISOString(),
           state: "unknown-pending",
@@ -1012,6 +1064,7 @@ export async function installApprovedSkinToStateHost(
           skinId,
           file: persistent,
           fileSha256: installedSha256,
+          fileIdentity: installedIdentity,
           backupPath: backup,
           createdAt: new Date().toISOString(),
           state: "restore-failed",
@@ -1050,6 +1103,11 @@ export async function installApprovedSkinToStateHost(
     await withJournal(async () => {
       if (activeTargetOwners.has(persistentKey)) {
         throw new SkinCatalogError("该皮肤正在安装，请稍后重试。");
+      }
+      // Fail before moving a user file if previous recovery data is unreadable.
+      const pending = await readPendingJournal(options.dataDir);
+      if (pending.some(item => item.requestId === requestId)) {
+        throw new SkinCatalogError("该请求已有待核对的恢复记录，请先完成核对。");
       }
       activeTargetOwners.set(persistentKey, requestId);
     });
@@ -1108,7 +1166,7 @@ export async function installApprovedSkinToStateHost(
     await options.onApplied?.({ file: persistent, skin });
     committed = true;
     return {
-      ok: true,
+      ok: true as const,
       skin,
       file: persistent,
       requestId,
@@ -1143,6 +1201,7 @@ export async function installApprovedSkinToStateHost(
             skinId,
             file: persistent,
             fileSha256: installedSha256,
+            fileIdentity: installedIdentity,
             backupPath: backup,
             createdAt: new Date().toISOString(),
             state: "committed-backup-preserved",
@@ -1194,6 +1253,7 @@ export async function installApprovedSkinToStateHost(
             skinId,
             file: persistent,
             fileSha256: installedSha256,
+            fileIdentity: installedIdentity,
             backupPath: backup,
             createdAt: new Date().toISOString(),
             state: "committed-backup-preserved",
@@ -1229,6 +1289,7 @@ export async function installApprovedSkinToStateHost(
           skinId,
           file: persistent,
           fileSha256: installedSha256,
+          fileIdentity: installedIdentity,
           backupPath: movedPreviousToBackup ? backup : null,
           createdAt: new Date().toISOString(),
           state: "unknown-pending",
@@ -1238,14 +1299,14 @@ export async function installApprovedSkinToStateHost(
       if (timedOut && applyWork && movedPreviousToBackup) {
         // A late acknowledgement can authorize a future backup cleanup, but
         // must never perform file operations or recreate a superseded record.
-        void applyWork.then(() => withJournal(async () => {
+        void applyWork.then(() => withInstallDiskLease(options.dataDir, () => withJournal(async () => {
           const records = await readPendingJournal(options.dataDir);
           const own = records.find((item) => item.requestId === requestId &&
             item.backupPath === backup && item.state === "unknown-pending");
           if (!own) return;
           own.state = "committed-backup-preserved";
           await writePendingJournal(options.dataDir, records);
-        })).catch(() => {});
+        }))).catch(() => {});
       }
       const unknownMsg = timedOut
         ? "皮肤应用请求已派发，但等待宿主确认超时；已保留文件以防背景失效，请刷新或重连后核实当前背景。"
@@ -1267,11 +1328,20 @@ export async function installApprovedSkinToStateHost(
     return await cleanupAndRestoreConfirmed(baseMsg, phase);
   } finally {
     await rmFn(download.tempDir, { recursive: true, force: true }).catch(() => {});
-    if (committed && movedPreviousToBackup && !backupPreserved && ownsTarget()) {
-      await rmFn(backup, { force: true }).catch(() => {});
-    }
-    if (ownsTarget()) {
-      activeTargetOwners.delete(persistentKey);
+    try {
+      if (committed && movedPreviousToBackup && !backupPreserved && ownsTarget()) {
+        try {
+          await rmFn(backup, { force: true });
+        } catch {
+          await upsertPendingJournalRecord(options.dataDir, {
+            schema: "beauticode.online-install-journal/v1", requestId, skinId, file: persistent,
+            fileSha256: installedSha256, fileIdentity: installedIdentity, backupPath: backup,
+            createdAt: new Date().toISOString(), state: "committed-backup-preserved",
+          });
+        }
+      }
+    } finally {
+      if (ownsTarget()) activeTargetOwners.delete(persistentKey);
     }
   }
 }

@@ -711,64 +711,21 @@ function startGalleryServer(applyFn) {
         if (n > 4096) { req.destroy(); return; }
         chunks.push(c);
       });
-      req.on('end', () => core.guardHttpHandler(() => enqueueGalleryApply(async () => {
+      req.on('end', () => core.guardHttpHandler(async () => {
         let body = {};
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { body = {}; }
         if (requestToken(req, u, body) !== GALLERY_TOKEN) { deny(res, 403, 'bad token'); return; }
         const id = String(body.id || '');
         if (!core.isSafeSkinId(id)) { deny(res, 400, 'bad id'); return; }
-        const skin = skinRegistry.get(id) || await core.getApprovedSkin(id).catch((error) => { deny(res, 502, error.message); return null; });
-        if (!skin) return;
         if (!current()) { deny(res, 503, '守护未连接 WorkBuddy'); return; }
-        let download;
         try {
-          download = await core.downloadApprovedAsset(skin, skin.type, { directory: path.join(DATA_DIR, 'tmp', 'gallery'), signal: core.responseAbortSignal(res) });
-        } catch (error) {
-          deny(res, 502, error instanceof Error ? error.message : '皮肤资源下载失败');
-          return;
-        }
-        if (!current() || res.destroyed) {
-          fs.rmSync(download.tempDir, { recursive: true, force: true });
-          deny(res, 409, '窗口连接已失效，请重试。');
-          return;
-        }
-        const persistentDir = path.join(DATA_DIR, 'themes');
-        fs.mkdirSync(persistentDir, { recursive: true });
-        const persistent = path.join(persistentDir, `${skin.sourceSkinId}${path.extname(download.filePath)}`);
-        const backup = `${persistent}.previous-${process.pid}-${Date.now()}`;
-        let hadPrevious = false;
-        let committed = false;
-        try {
-          if (fs.existsSync(persistent)) { fs.renameSync(persistent, backup); hadPrevious = true; }
-          fs.renameSync(download.filePath, persistent);
-          await apply({
-            file: persistent,
-            name: skin.name,
-            provenance: { source: skin.source, sourceSkinId: skin.sourceSkinId, sourceVersion: skin.sourceVersion },
+          const result = await installOnlineSkinWorkBuddy(id, {
+            connection, applyFn: apply, signal: core.responseAbortSignal(res),
           });
-          if (!current()) throw new Error('窗口连接已失效，请重试。');
-          // The catalog value is held only in memory until the next state write.
-          // Never log a theme name or a stable unkeyed hash.
-          const renderer = await evaluate(connection, `(() => {
-            const raw = window.__bcPersistGet && window.__bcPersistGet();
-            if (!raw) return null;
-            const state = JSON.parse(raw);
-            return state.themes?.find(t => t.id === state.activeThemeId)?.name ?? null;
-          })()`).catch(() => null);
-          if (!current()) throw new Error('窗口连接已失效，请重试。');
-          pendingNameDiagnostic = { catalog: skin.name, renderer, file: persistent, at: Date.now() };
-          committed = true;
-          log.info('skin-center-applied');
-          res.end(JSON.stringify({ ok: true, name: skin.name }));
-        } catch (error) {
-          try { fs.rmSync(persistent, { force: true }); } catch {}
-          if (hadPrevious) { try { fs.renameSync(backup, persistent); } catch {} }
-          deny(res, 500, error.message);
-        } finally {
-          fs.rmSync(download.tempDir, { recursive: true, force: true });
-          if (committed || !hadPrevious) fs.rmSync(backup, { force: true });
-        }
-      }))(req, res));
+          if (!result.ok) { deny(res, 409, result.error); return; }
+          res.end(JSON.stringify({ ...result, name: skinRegistry.get(id)?.name }));
+        } catch (error) { deny(res, 500, core.sanitizeControlCenterError(error)); }
+      })(req, res));
       return;
     }
     deny(res, 404, 'not found');

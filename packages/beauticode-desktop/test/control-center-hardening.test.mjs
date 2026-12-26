@@ -23,13 +23,14 @@ const desktopSrcDir = fileURLToPath(new URL("../src", import.meta.url));
 
 function findHeadlessBrowser() {
   const candidates = [
+    process.env.BEAUTICODE_TEST_BROWSER,
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "/usr/bin/chromium",
     "/usr/bin/google-chrome",
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
 test("Review-1: backup & backup-config unify and detached spawn failures never report success", async (t) => {
@@ -188,13 +189,13 @@ test("Review-5: WorkBuddy desktopState aligns Windows APPDATA, macOS Application
   assert.equal(linuxDefaultWb.stateFile, "/home/demo/.config/beauticode/state.json");
 });
 
-test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 8 -> rev 9 hot-update in headless browser", async (t) => {
+test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> rev 10 hot-update in headless browser", async (t) => {
   const browser = findHeadlessBrowser();
   if (!browser) {
     t.skip("No headless Edge/Chromium binary found");
     return;
   }
-  assert.equal(CONTROL_CENTER_UI_REV, 9);
+  assert.equal(CONTROL_CENTER_UI_REV, 10);
   const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-rev36-edge-"));
   const port = await new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -211,8 +212,6 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 8 -> r
       "--disable-gpu",
       ...(process.platform === "linux"
         ? [
-            "--no-sandbox",
-            "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-extensions",
             "--disable-background-networking",
@@ -273,7 +272,7 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 8 -> r
   const evalRes = await send("Runtime.evaluate", {
     expression: `(async () => {
       let oldDisposed = false;
-      window.__beauticodeControlCenterRev = 8;
+      window.__beauticodeControlCenterRev = 9;
       window.BeauticodeControlCenter = { open: () => false };
       window.__beauticodeControlCenterDispose = () => { oldDisposed = true; };
 
@@ -315,8 +314,8 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 8 -> r
   assert.equal(evalRes.exceptionDetails, undefined);
   const v = evalRes.result?.value;
   assert.equal(v.res, "ok");
-  assert.equal(v.oldDisposed, true, "rev 9 must cleanly dispose old rev 8 modal on hot-update");
-  assert.equal(v.newRev, 9);
+  assert.equal(v.oldDisposed, true, "rev 10 must cleanly dispose old rev 9 modal on hot-update");
+  assert.equal(v.newRev, 10);
   assert.equal(v.cxCanFav, true);
   assert.equal(v.cxCanEdit, true);
   assert.equal(v.dshCanFav, true);
@@ -371,4 +370,21 @@ test("Packaged runtime resolution: Linux resolves beauticode-linux.mjs, Windows 
   // 4. Current workspace/package ancestor takes precedence over any stale external pointer.
   const resolved = resolveDesktopPackageSrcDir();
   assert.equal(path.resolve(resolved || ""), path.resolve(desktopSrcDir));
+});
+
+test("pointer rejects redirected application roots before creating any descendant", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-pointer-link-"));
+  t.after(() => fsp.rm(root, {recursive:true, force:true}));
+  const other = path.join(root, "other");
+  await fsp.mkdir(other);
+  const options = { platform: "linux", home: root, env: { XDG_DATA_HOME: root }, srcDir: desktopSrcDir };
+  const app = path.join(root, "beautiCode");
+  await fsp.symlink(other, app, process.platform === "win32" ? "junction" : "dir");
+  assert.equal(writeControlCenterPackagePointer(options), null);
+  assert.deepEqual(await fsp.readdir(other), []);
+  await fsp.unlink(app);
+  await fsp.mkdir(app);
+  await fsp.symlink(other, path.join(app, "control-center"), process.platform === "win32" ? "junction" : "dir");
+  assert.equal(writeControlCenterPackagePointer(options), null);
+  assert.deepEqual(await fsp.readdir(other), []);
 });

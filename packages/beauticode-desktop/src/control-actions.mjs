@@ -334,8 +334,12 @@ function classifyHostInstallOutcome(host, diagnosis) {
 function classifyAllInstallOutcome(diagnosis) {
   const rows = Array.isArray(diagnosis?.hosts) ? diagnosis.hosts : [];
   const validRows = rows.filter(
-    (row) => row && typeof row.host === "string" && typeof row.code === "string",
+    (row) => row && HOSTS.includes(row.host) && typeof row.code === "string",
   );
+  const reportedHosts = new Set(validRows.map((row) => row.host));
+  // Doctor all-host evidence must account for each supported host exactly once.
+  const incompleteEvidence = validRows.length !== rows.length ||
+    validRows.length !== reportedHosts.size || reportedHosts.size !== HOSTS.length;
   const skippedRows = validRows.filter((row) => INSTALL_SKIPPED_CODES.has(row.code));
   const activeRows = validRows.filter((row) => !INSTALL_SKIPPED_CODES.has(row.code));
   const failedRows = activeRows.filter((row) => INSTALL_FAILURE_CODES.has(row.code));
@@ -378,14 +382,16 @@ function classifyAllInstallOutcome(diagnosis) {
       message: msg,
     };
   }
-  if (validRows.length !== rows.length) {
+  if (incompleteEvidence) {
     return {
       ...skippedExtra,
       ok: true,
       guardianReady: false,
       pendingVerify: true,
       status: "installed-pending-verify",
-      message: "已完成安装，但部分宿主诊断结果格式异常，请稍后手动复检。",
+      ...(pendingRows.length > 0 ? { pendingHosts: pendingRows.map((r) => r.host) } : {}),
+      ...(unknownRows.length > 0 ? { unknownHosts: unknownRows.map((r) => r.host) } : {}),
+      message: "已完成安装，但宿主诊断结果不完整或格式异常，请稍后手动复检。",
     };
   }
   if (activeRows.length === 0) {

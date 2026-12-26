@@ -1,6 +1,7 @@
 (() => {
   "use strict";
-  const CONSOLE_REV = 17;
+  // A host that gains the integrated controls must remount the existing rail.
+  const CONSOLE_REV = window.BeauticodeControlCenter ? "18-center" : 18;
   const existingConsoleHost = document.getElementById("beauticode-console");
   const existingConsoleStyle = document.querySelector('style[data-beauticode-console="true"]');
   if (
