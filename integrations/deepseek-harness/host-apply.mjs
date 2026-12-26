@@ -8,6 +8,8 @@ import {
 import { canvasImagePath } from "./presets.mjs";
 
 const sessions = new Map();
+// Disposal outlives removal from sessions: the old injector still owns its lock.
+const closing = new Map();
 const DSH_VERIFY_DEADLINE_MS = 10_000;
 
 export const ENGINE_MISSING_MESSAGE =
@@ -142,6 +144,7 @@ export async function ensureInProcessSession(options) {
   const getAdapter = deps?.loadAdapter ?? loadAdapter;
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
+    while (closing.has(key)) await closing.get(key);
     const baseUrl = resolveBaseUrlOption(options);
     const current = sessions.get(key);
     let previousToStop = null;
@@ -241,16 +244,20 @@ export async function ensureInProcessSession(options) {
 
 export async function stopInProcessSession(dataRoot) {
   if (dataRoot == null) {
-    const all = [...sessions.keys()];
+    const all = [...new Set([...sessions.keys(), ...closing.keys()])];
     await Promise.all(all.map((key) => stopInProcessSession(key)));
     return;
   }
   const key = sessionKey(dataRoot);
+  if (closing.has(key)) return closing.get(key);
   const current = sessions.get(key);
-  sessions.delete(key);
   if (!current) return;
+  sessions.delete(key);
   current.disposed = true;
-  await waitAndStopEntry(current);
+  const pending = waitAndStopEntry(current);
+  closing.set(key, pending);
+  try { await pending; }
+  finally { if (closing.get(key) === pending) closing.delete(key); }
 }
 
 export async function resolveApplyBackend(options) {

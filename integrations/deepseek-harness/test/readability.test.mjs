@@ -748,13 +748,14 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
   assert.match(clientCss, /#root > div:not\(\[data-global-panel\]\):not\(\[data-bc-material-root\]\):not\(\[data-bc-material-layer\]\):not\(\[data-shell-overlay\]\):not\(\[role\]\)/);
 
   const browser = [
+    process.env.BEAUTICODE_TEST_BROWSER,
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "/usr/bin/chromium",
     "/usr/bin/google-chrome",
-  ].find((file) => fs.existsSync(file));
-  if (!browser) return;
+  ].find((file) => file && fs.existsSync(file));
+  if (!browser) return t.skip("No headless Edge/Chromium binary available for the A10 live layout assertion");
 
   const port = await new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -770,8 +771,6 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
     "--disable-gpu",
     ...(process.platform === "linux"
       ? [
-          "--no-sandbox",
-          "--disable-setuid-sandbox",
           "--disable-dev-shm-usage",
           "--disable-extensions",
           "--disable-background-networking",

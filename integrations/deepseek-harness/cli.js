@@ -495,7 +495,11 @@ async function checkProfileWiring(opts) {
       }
     }
     if (!fs.existsSync(manifest)) continue;
-    const { dependencies } = JSON.parse(await fsp.readFile(manifest, "utf8"));
+    const pkg = JSON.parse(await fsp.readFile(manifest, "utf8"));
+    if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
+      throw new Error("无效的 DSH package.json，必须是 JSON 对象：" + manifest);
+    }
+    const { dependencies } = pkg;
     if (dependencies === undefined) continue;
     if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) {
       throw new Error("无效的 DSH dependencies 配置。");
