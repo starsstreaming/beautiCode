@@ -575,6 +575,14 @@ test("B04 rework: ownership state machine preserves pre-existing files across ev
     const backupName = files.find((f) => f.includes(".previous-"));
     assert.ok(backupName, "previous bytes backup must be preserved");
     assert.deepEqual(await fsp.readFile(path.join(themesDir, backupName)), prevMarker);
+    // The renderer callback resolves before the asynchronous journal update.
+    // Join the same disk queue before teardown, then verify its final state.
+    await new Promise(resolve => setImmediate(resolve));
+    const report = await reconcilePendingOnlineInstalls({ dataDir, activeWallpaper: lateSelected });
+    assert.equal(report.keptActive, 1);
+    assert.deepEqual(await fsp.readFile(prevFile), VALID_PNG);
+    assert.deepEqual(await fsp.readdir(themesDir), [path.basename(prevFile)]);
+    assert.equal(fs.existsSync(path.join(dataDir, ".online-install.lock")), false);
   }
 });
 
