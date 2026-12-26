@@ -211,8 +211,7 @@ export const PRESENTATION_EXPRESSION = `(() => {
     return /^(?:color|hsl|hsla|lab|lch|oklab|oklch)\\(/.test(value) ? 1 : null;
   };
   const leftPanel = [...document.querySelectorAll('aside.app-shell-left-panel')].find((el) => {
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight && getComputedStyle(el).visibility !== 'hidden';
+    return isVis(el) && !el.closest('[aria-hidden="true"], [inert]');
   });
   const node = document.getElementById('beauticode-console');
   let entryProbe = { exists: false };
@@ -308,13 +307,16 @@ export const PRESENTATION_EXPRESSION = `(() => {
     : null;
   const videos = stage ? [...stage.querySelectorAll('video')] : [];
   const img = stage ? stage.querySelector('img') : null;
-  const mediaNode = snap && snap.media === 'video'
-    ? (videos[videos.length - 1] || img)
+  // A poster or deliberately retained previous frame is not evidence that the
+  // requested video decoded. The renderer reports its own-generation readiness.
+  const wantsVideo = snap && (snap.media === 'video' || snap.media === 'video-pending');
+  const mediaNode = wantsVideo
+    ? videos[videos.length - 1]
     : snap && snap.media === 'image'
-      ? (img || videos[videos.length - 1])
+      ? img
       : (videos[videos.length - 1] || img);
   const selected = Boolean((snap && snap.active && snap.media !== 'clear') || mediaNode);
-  const media = Boolean(mediaNode && (
+  const media = Boolean(mediaNode && (!wantsVideo || (snap.videoReady !== false && snap.videoFailed !== true)) && (
     mediaNode.tagName === 'IMG'
       ? mediaNode.complete && mediaNode.naturalWidth > 0
       : mediaNode.tagName === 'VIDEO'

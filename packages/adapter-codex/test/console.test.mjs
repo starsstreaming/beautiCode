@@ -524,3 +524,29 @@ test("Codex 26.1218+ sidebar mounts 背景 below builtin:skills / 更多 and ope
   delayedRuntime.tick();
   assert.equal(delayedDoc.getElementById("beauticode-console")?.previousElementSibling?.id, "delayed-more");
 });
+
+test("active rail wins over mounted offscreen or aria-hidden sidebar", async () => {
+  for (const inactive of ["offscreen", "aria-hidden"]) {
+    const doc = createConsoleDocument();
+    const groups = [];
+    for (let i = 0; i < 2; i++) {
+      const wrapper = doc.createElement("div");
+      if (i === 0 && inactive === "aria-hidden") wrapper.setAttribute("aria-hidden", "true");
+      const panel = doc.createElement("aside");
+      panel.className = "app-shell-left-panel";
+      const left = i === 0 && inactive === "offscreen" ? -400 : 0;
+      panel._rect = { width: 240, height: 800, left, right: left + 240, top: 0, bottom: 800 };
+      const row = doc.createElement("button");
+      row.textContent = "Skills";
+      row.setAttribute("data-sidebar-destination", "builtin:skills");
+      row._rect = { width: 200, height: 26, left, right: left + 200, top: 124, bottom: 150 };
+      panel.append(row);
+      wrapper.append(panel);
+      doc.body.append(wrapper);
+      groups.push(panel);
+    }
+    const runtime = await loadConsole(doc, { innerWidth: 1280 });
+    runtime.tick();
+    assert.equal(doc.getElementById("beauticode-console")?.parentElement === groups[1], true, inactive);
+  }
+});

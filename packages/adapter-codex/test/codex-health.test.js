@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import test from "node:test";
 import {
   PRESENTATION_EXPRESSION,
@@ -129,6 +130,7 @@ test("Codex health propagates presentation evidence alongside visible entry", as
 });
 
 function findHeadlessBrowser() {
+  if (process.env.BEAUTICODE_TEST_BROWSER) return process.env.BEAUTICODE_TEST_BROWSER;
   const candidates = process.platform === "win32"
     ? [
         "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -314,4 +316,32 @@ test("A05: real layout engine verifies scrolled sidebar offsets, overflow modes,
   );
   assert.equal(legacyExplore.entry, "visible");
   assert.equal(legacyExplore.anchor, true);
+  // Inject the real console source in a real layout engine (not a native client).
+  const consoleSource = await fs.readFile(new URL("../src/renderer/console.js", import.meta.url), "utf8");
+  for (const inactive of ['style="position:absolute;left:-1000px"', 'aria-hidden="true" style="opacity:0"']) {
+    await cdp("Page.setDocumentContent", { frameId, html: `<body><div ${inactive}><aside class="app-shell-left-panel" style="width:200px"><button data-sidebar-destination="builtin:sites">Sites</button></aside></div><aside id="active" class="app-shell-left-panel" style="width:200px"><button data-sidebar-destination="builtin:skills">Skills</button></aside></body>` });
+    const mount = await cdp("Runtime.evaluate", { expression: `window.__beauticodeConsoleDispose?.(); delete window.__beauticodeConsoleLoaded; ${consoleSource}; document.getElementById('beauticode-console')?.closest('aside')?.id`, returnByValue: true });
+    assert.equal(mount.result?.value, "active", inactive);
+  }
+
+});
+
+test("video diagnosis never certifies previous-generation media or image poster as current video", () => {
+  const rect = () => ({ width: 500, height: 300, left: 0, top: 0, right: 500, bottom: 300 });
+  const img = { tagName: "IMG", complete: true, naturalWidth: 500, getBoundingClientRect: rect };
+  const video = { tagName: "VIDEO", readyState: 4, videoWidth: 500, getBoundingClientRect: rect };
+  for (const [snapshot, videos, expected] of [
+    [{ active: true, media: "video", videoReady: false }, [], false], // only poster exists
+    [{ active: true, media: "video", videoReady: false }, [video], false], // previous frame held during switch
+    [{ active: true, media: "video-pending", videoReady: false }, [video], false],
+    [{ active: true, media: "video", videoReady: true }, [video], true],
+  ]) {
+    const stage = { querySelectorAll: () => videos, querySelector: () => img };
+    const document = { querySelectorAll: () => [], getElementById: id => id === "beauticode-bg-stage" ? stage : null };
+    const result = vm.runInNewContext(PRESENTATION_EXPRESSION, {
+      document, innerWidth: 1280, innerHeight: 800, window: { __BEAUTICODE_BG__: { snapshot: () => snapshot } },
+      getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
+    });
+    assert.equal(result.media, expected);
+  }
 });
