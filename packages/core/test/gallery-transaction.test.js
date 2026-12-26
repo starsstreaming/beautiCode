@@ -19,7 +19,7 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
   const firstStarted = new Promise(resolve => { started = resolve; });
   const firstGate = new Promise((_resolve, reject) => { rejectFirst = reject; });
   const skin = { id: 'skin-abcdefgh', sourceSkinId: 'skin-abcdefgh', type: 'video', name: 'fixture', source: 'hnnulwh', status:'approved', sourceVersion: '1' };
-  const source = fs.readFileSync(new URL(family === 'desktop' ? '../../../scripts/desktop-cdp-runner.mjs' : '../../../scripts/wb-cdp-runner.mjs', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL(family === 'desktop' ? '../../../scripts/desktop-cdp-runner.mjs' : '../../../scripts/wb-cdp-runner.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const name = family === 'desktop' ? 'startGallery' : 'startGalleryServer';
   const start = source.indexOf(`function ${name}(`);
   const end = source.indexOf(family === 'desktop' ? '\nasync function applyRuntime' : '\n// ── 完整应用序列', start);

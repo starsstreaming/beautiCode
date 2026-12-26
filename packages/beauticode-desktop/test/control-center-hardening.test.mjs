@@ -212,6 +212,9 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> r
       "--disable-gpu",
       ...(process.platform === "linux"
         ? [
+            // Only isolated Linux CI fixtures need the runner-specific Chrome flags.
+            ...(process.env.GITHUB_ACTIONS === "true"
+              ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
             "--disable-dev-shm-usage",
             "--disable-extensions",
             "--disable-background-networking",
