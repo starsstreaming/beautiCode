@@ -419,7 +419,8 @@ test("Codex installer starts the immediate watcher outside the host process tree
   assert.match(source, /Win32_Process/);
   assert.match(source, /\$ErrorActionPreference\s*=\s*'Stop'/);
   assert.match(source, /\$null\s+-eq\s+\$result/);
-  assert.match(source, /本次未能立即启动后台监视器/);
+  assert.match(source, /await installWindowsRuntime\(/);
+  assert.doesNotMatch(source, /本次未能立即启动后台监视器/);
   assert.match(source, /startIndependentWindows\(starter\)/);
 });
 

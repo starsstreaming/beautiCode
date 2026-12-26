@@ -17,6 +17,7 @@ import {
   stopInstalledCodexGuardiansVerified,
 } from "./lifecycle.mjs";
 import { createCodexAutostartAdapter, createCodexRunKeyAdapter, createCodexTaskAdapter, uninstallCodexWiring } from "./task-wiring.mjs";
+import { installWindowsRuntime } from "./windows-upgrade.mjs";
 import { probeLocalCodexHealth } from "./health.mjs";
 
 function findPackageRoot(startDir) {
@@ -76,7 +77,7 @@ async function loadPortableRuntime() {
 
 function codexRuntimeFilter(relative, entry) {
   const normalized = relative.replaceAll("\\", "/");
-  const prefixes = ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json", "vendor/"];
+  const prefixes = ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "guardian-command.mjs", "guardian-process.mjs", "guardian-lock.mjs", "guardian-handoff.mjs", "windows-upgrade.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json", "vendor/"];
   return entry.isDirectory()
     ? prefixes.some((prefix) => prefix.startsWith(normalized) || normalized.startsWith(prefix))
     : prefixes.some((prefix) => prefix.endsWith("/") ? normalized.startsWith(prefix) : normalized === prefix);
@@ -251,7 +252,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     return;
   }
   await fsp.mkdir(home, { recursive: true });
-  for (const name of ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json"]) {
+  for (const name of ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "guardian-command.mjs", "guardian-process.mjs", "guardian-lock.mjs", "guardian-handoff.mjs", "windows-upgrade.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json"]) {
     const source = ["quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs"].includes(name) && !fs.existsSync(path.join(here, name))
       ? path.resolve(here, "../../scripts", name)
       : path.join(here, name);
@@ -279,38 +280,11 @@ export async function runCli(argv = process.argv.slice(2)) {
   const guardianLock = path.join(home, "..", "hosts", "codex", "guardian.lock");
   let activated = false;
   if (process.platform === "win32") {
-    const runKey = createCodexRunKeyAdapter(starter);
-    await runKey.read();
-    try {
-      const handoff = await handoffCodexGuardian({
-        helperHome: home,
-        stableHostRoot: home,
-        namespaceLock,
-        guardianLock,
-        timeoutMs: 4_000,
-        activateRuntime: async () => {
-          await portable.activateStableRuntime(runtime);
-          await portable.writeTextAtomic(starter, portable.renderCodexStarter({ launcher: runtime.launcher }));
-          await runKey.restore(`powershell.exe -NoProfile -WindowStyle Hidden -File "${starter}"`);
-          activated = true;
-        },
-        startGuardian: () => startIndependentWindows(starter),
-      });
-      if (!handoff.started) {
-        if (!activated) await portable.discardStableRuntime(runtime).catch(() => {});
-        console.warn(
-          `旧 Codex 守护状态未确认退出或租约仍被持有（${handoff.reason}），本次跳过启动新实例以避免重复接管。`,
-        );
-      }
-    } catch (error) {
-      if (!activated) {
-        await portable.discardStableRuntime(runtime).catch(() => {});
-        throw error;
-      }
-      console.warn(
-        `本次未能立即启动后台监视器：${error instanceof Error ? error.message : String(error)}。下次登录时会自动启动。`,
-      );
-    }
+    await installWindowsRuntime({
+      runtime, starter, portable, runKey: createCodexRunKeyAdapter(starter),
+      helperHome: home, stableHostRoot: home, namespaceLock, guardianLock,
+      timeoutMs: 4_000, startGuardian: () => startIndependentWindows(starter),
+    });
   } else if (process.platform === "linux") {
     // XDG autostart replaces the scheduled task / Run key; activation and
     // autostart updates stay inside upgrade.lock so rejected concurrent
@@ -335,7 +309,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     });
     if (!handoff.started) {
       if (!activated) await portable.discardStableRuntime(runtime).catch(() => {});
-      console.warn(
+      throw new Error(
         `旧 Codex 守护状态未确认退出或租约仍被持有（${handoff.reason}），本次跳过启动新实例以避免重复接管。`,
       );
     }
