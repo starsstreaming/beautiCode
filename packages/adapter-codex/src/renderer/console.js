@@ -1,7 +1,15 @@
 (() => {
   "use strict";
-  const CONSOLE_REV = 15;
-  if (window.__beauticodeConsoleRev === CONSOLE_REV && window.__beauticodeConsoleLoaded) {
+  // A host that gains the integrated controls must remount the existing rail.
+  const CONSOLE_REV = window.BeauticodeControlCenter ? "18-center" : 18;
+  const existingConsoleHost = document.getElementById("beauticode-console");
+  const existingConsoleStyle = document.querySelector('style[data-beauticode-console="true"]');
+  if (
+    window.__beauticodeConsoleRev === CONSOLE_REV &&
+    window.__beauticodeConsoleLoaded &&
+    existingConsoleHost && existingConsoleHost.isConnected &&
+    existingConsoleStyle && existingConsoleStyle.isConnected
+  ) {
     try {
       window.__beauticodeConsolePlace?.();
     } catch {
@@ -310,20 +318,55 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     setText(dimLabel, isLightTone() ? "亮度" : "阴影");
   }
 
-  function findSitesRow() {
-    const destinations = document.querySelectorAll(
-      'aside.app-shell-left-panel [data-sidebar-destination="builtin:sites"]',
-    );
-    return [...destinations].find((node) => {
-      const { width, height } = node.getBoundingClientRect();
-      return width > 0 && height > 0 && getComputedStyle(node).visibility !== "hidden";
-    });
+  function isVisibleAnchor(node) {
+    if (!node) return false;
+    const { width, height } = node.getBoundingClientRect();
+    if (width <= 0 || height <= 0 || getComputedStyle(node).visibility === "hidden") return false;
+    for (let el = node; el; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (el.hidden || el.inert || el.getAttribute("aria-hidden") === "true" ||
+          style.display === "none" || style.opacity === "0" || style.contentVisibility === "hidden") return false;
+    }
+    return true;
   }
 
-  function findExploreRow() {
+  function activeSidebar() {
+    return [...document.querySelectorAll("aside")].find((el) => {
+      if (!String(el.className || "").split(/\s+/).includes("app-shell-left-panel") || !isVisibleAnchor(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.left + r.width > 0 && r.top + r.height > 0 &&
+        r.left < (window.innerWidth || Infinity) && r.top < (window.innerHeight || Infinity);
+    }) ?? null;
+  }
+
+  function findSitesRow(panel) {
+    return panel && [...panel.querySelectorAll('[data-sidebar-destination="builtin:sites"]')].find(isVisibleAnchor) || null;
+  }
+
+  function findSidebarDestinationRow(panel) {
+    if (!panel) return null;
+    const destinations = [...panel.querySelectorAll("[data-sidebar-destination]")].filter(
+      (node) => !host.contains(node) && !pop.contains(node) && isVisibleAnchor(node),
+    );
+    if (!destinations.length) return null;
+    const preferred =
+      destinations.find((node) => node.getAttribute("data-sidebar-destination") === "builtin:skills") ??
+      destinations[destinations.length - 1];
+    let next = preferred.nextElementSibling;
+    while (next && (host.contains(next) || pop.contains(next))) {
+      next = next.nextElementSibling;
+    }
+    if (next && isVisibleAnchor(next)) {
+      const nextText = String(next.textContent || "").replace(/\s+/g, " ").trim();
+      if (nextText === "更多" || nextText === "More") return next;
+    }
+    return preferred;
+  }
+
+  function findExploreRow(panel) {
     const nodes = [...document.querySelectorAll('button, a, [role="button"]')];
     const candidates = nodes.filter((node) => {
-      if (host.contains(node) || pop.contains(node)) return false;
+      if ((panel && !panel.contains(node)) || !isVisibleAnchor(node) || host.contains(node) || pop.contains(node)) return false;
       const text = String(node.textContent || "")
         .replace(/\s+/g, " ")
         .trim();
@@ -341,11 +384,20 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   function placePop() {
     const rect = trigger.getBoundingClientRect();
     if (!rect.width) return;
+    const spaceAbove = Math.max(0, Math.round(rect.top - 16));
+    const spaceBelow = Math.max(0, Math.round(window.innerHeight - rect.bottom - 16));
     pop.style.left = `${Math.round(rect.left)}px`;
-    pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
-    // Short windows (e.g. 1280x820 with the rail mid-height) would push the
-    // header off-screen; cap to the space above the trigger and scroll instead.
-    pop.style.maxHeight = `${Math.max(120, Math.round(rect.top - 16))}px`;
+    if (spaceBelow > spaceAbove && spaceAbove < 380) {
+      pop.style.bottom = "auto";
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.style.maxHeight = `${Math.max(120, spaceBelow)}px`;
+    } else {
+      // Short windows (e.g. 1280x820 with the rail mid-height) would push the
+      // header off-screen; cap to the space above the trigger and scroll instead.
+      pop.style.top = "auto";
+      pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
+      pop.style.maxHeight = `${Math.max(120, spaceAbove)}px`;
+    }
     pop.style.overflowY = "auto";
   }
 
@@ -372,23 +424,26 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     // A superseded instance must not keep moving the host it mounted.
     if (disposed) return;
     const now = Date.now();
-    const sites = findSitesRow();
-    const anchor = sites ?? findExploreRow();
+    const panel = activeSidebar();
+    const sites = findSitesRow(panel);
+    const sidebarDest = sites ? null : findSidebarDestinationRow(panel);
+    const anchor = sites ?? findExploreRow(panel) ?? sidebarDest;
     if (!anchor) {
       if (host.parentElement) host.remove();
       return;
     }
+    const directRow = Boolean(sites || (anchor === sidebarDest));
     let row = anchor;
     const wrapper = anchor.parentElement;
     if (
-      !sites &&
+      !directRow &&
       wrapper &&
       wrapper.children.length === 1 &&
       !isContents(wrapper)
     ) {
       row = wrapper;
     }
-    const list = sites ? row.parentElement : layoutParent(row);
+    const list = directRow ? row.parentElement : layoutParent(row);
     if (!list) {
       if (host.parentElement) host.remove();
       return;

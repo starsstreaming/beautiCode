@@ -68,18 +68,20 @@ export function classifyDoctor(e) {
   if (e.cdp !== "connected") return "UNVERIFIED";
   if (["host-ui-updated", "anchor-text-mismatch"].includes(e.state) || e.anchor === false) return "UI_CHANGED";
   if (["entry-missing", "partial-injection"].includes(e.state) || ["not-mounted", "offscreen"].includes(e.entry) ||
-      [e.entry, e.style, e.stage].includes(false)) return "INJECTION_FAILED";
+      e.entry === false) return "INJECTION_FAILED";
   if (e.selected === false || e.state === "no-background") {
     if (e.theme === "present") return "RESTORE_FAILED";
     if (e.runtime === "different") return "RUNTIME_DIFFERENT";
     if (e.runtime !== "matched" || e.theme === "unknown") return "UNVERIFIED";
     return e.theme === "cleared" ? "CLEARED" : "NO_BACKGROUND";
   }
+  if (e.style === false || e.stage === false) return "INJECTION_FAILED";
   if (e.state === "media-not-ready" || (e.media === false && e.unverifiable === false)) return "MEDIA_FAILED";
   if (e.state === "injected-but-occluded" || e.occluded === true || (e.media && e.mediaVisible === false)) return "OCCLUDED";
   if (e.runtime === "different") return "RUNTIME_DIFFERENT";
   if (e.runtime === "matched" && e.cdp === "connected" && e.state === "presentation-unverified" &&
-      [e.anchor, e.entry, e.style, e.stage, e.selected, e.media, e.mediaVisible].every(v => v === true) &&
+      (e.entry === true || e.entry === "visible") &&
+      [e.anchor, e.style, e.stage, e.selected, e.media, e.mediaVisible].every(v => v === true) &&
       e.occluded === false && e.unverifiable === false && ["present", "default"].includes(e.theme)) return "OK";
   return "UNVERIFIED";
 }

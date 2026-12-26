@@ -21,6 +21,35 @@ test("Codex aggregate health uses the same host/client/guardian/CDP shape", asyn
   assert.equal(result.state, "ready");
 });
 
+test("Codex aggregate health classifies presentation evidence and cleared stage/style removal", async () => {
+  const base = {
+    installation: "ready", guardian: "running", host: "running",
+    cdp: "connected", entry: "visible", primaryPages: 1, action: "none",
+    anchor: true, style: true, stage: true, selected: true,
+    media: true, mediaVisible: true, occluded: false, opaqueSelectors: [], unverifiable: false,
+  };
+  for (const [patch, expected] of [
+    [{}, "presentation-unverified"],
+    [{ anchor: false }, "host-ui-updated"],
+    [{ entry: "not-mounted" }, "entry-missing"],
+    [{ style: false }, "partial-injection"],
+    [{ stage: false }, "partial-injection"],
+    [{ occluded: true, opaqueSelectors: ["main"] }, "injected-but-occluded"],
+    [{ selected: false, media: false, mediaVisible: false }, "no-background"],
+    // Codex clearStage() removes both #beauticode-bg-stage and #beauticode-bg-style.
+    [{ selected: false, style: false, stage: false, media: false, mediaVisible: false }, "no-background"],
+    [{ selected: false, style: true, stage: false, media: false, mediaVisible: false }, "no-background"],
+  ]) {
+    const health = createHealthRunner({
+      hosts: ["codex"], defaultOptions: (value) => value,
+      getHostStatus: () => ({ installed: true }),
+      runCodexHealth: async () => ({ ...base, ...patch }),
+    });
+    const result = await health.runHostHealth("codex");
+    assert.equal(result.state, expected, JSON.stringify(patch));
+  }
+});
+
 test("a closed desktop client reports waiting-for-launch while its guardian is running", async () => {
   const health = createHealthRunner({
     hosts: ["cursor"], defaultOptions: (value) => value,

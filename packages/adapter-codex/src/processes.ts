@@ -19,24 +19,8 @@ export interface CodexProcess {
   createdAtMs: number | null;
 }
 
-export function looksLikeCodexMain(
-  commandLine: string,
-  name: string,
-  exePath = "",
-): boolean {
-  const hay = `${name} ${exePath} ${commandLine}`;
-  if (!/\b(ChatGPT|Codex)\.exe\b/i.test(hay) && !/\b(ChatGPT|Codex)\b/i.test(hay)) {
-    return false;
-  }
-  if (/\s--type=/.test(commandLine)) return false;
-  if (/\bapp-server\b/i.test(commandLine)) return false;
-  if (/\\resources\\/i.test(exePath) || /\\resources\\/i.test(commandLine)) {
-    return false;
-  }
-  // Linux/macOS bundle the Codex CLI app-server under resources/ as well.
-  if (/\/resources\//i.test(exePath)) return false;
-  return true;
-}
+import { looksLikeCodexMain } from "./cli-detection.js";
+export { looksLikeCodexMain };
 
 export function codexInstallCandidates(
   env: NodeJS.ProcessEnv = process.env,
@@ -210,7 +194,12 @@ export function scanLinuxCodexProcesses(): CodexProcess[] {
   const rows = listLinuxProcesses((row) => row.executablePath !== "" &&
     desktopImages.has(canonicalLinuxExecutable(row.executablePath)));
   return selectLinuxMainProcesses(rows, (row) =>
-    looksLikeCodexMain(row.commandLine, path.posix.basename(row.executablePath), row.executablePath),
+    looksLikeCodexMain(
+      row.commandLine,
+      path.posix.basename(row.executablePath),
+      row.executablePath,
+      row.argv,
+    ),
   ).map((row) => ({
     pid: row.pid,
     name: path.posix.basename(row.executablePath),
