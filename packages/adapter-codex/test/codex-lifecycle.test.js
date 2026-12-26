@@ -1022,3 +1022,35 @@ test("A01 audit fixes: Linux btime epoch conversion, literal single quotes, unre
   );
   assert.match(cliSource, /const stopped = await stopManagedGuardians\(home\);\s*if \(stopped\.status !== "stopped"\)/);
 });
+
+test("injector lock recovery preserves the live helper's Linux argv without display-string round trips", async(t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-argv-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const helperHome = path.join(dir, 'Design "A" Team');
+  const file = path.join(dir, "hosts", "codex", "injector.lock");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const raw = lock(530);
+  await fs.writeFile(file, raw);
+  const argv = ["/usr/bin/node", path.join(helperHome, "watch-host.mjs")];
+  const commandLine = argv.map((item) => /\s/.test(item) ? '"' + item + '"' : item).join(" ");
+  assert.equal(await recoverStaleCodexLock(file, helperHome, {
+    pidAlive: () => true, platform: "linux",
+    inspectProcess: async () => ({ found: true, executablePath: argv[0], commandLine, argv }),
+  }), false);
+  assert.equal(await fs.readFile(file, "utf8"), raw);
+});
+
+test("denied or unverified guardian stops are not reported as successful", async () => {
+  const home = "C:\\Installed\\codex-plugin";
+  const row = { ProcessId: 3030, Name: "node.exe", CommandLine: 'node "' + home + '\\codex-watchdog.mjs"', CreatedAtMs: 9000 };
+  for (const outcome of ["failed", "identity-mismatch", "not-found", "unverified"]) {
+    const opts = { platform: "win32", timeoutMs: 0, listProcesses: () => [row], killProcess: () => ({status: outcome}) };
+    assert.deepEqual((await stopInstalledCodexGuardiansVerified(home, home, opts)).stoppedPids, [], outcome);
+    assert.equal(stopInstalledCodexGuardians(home, home, opts), 0, outcome);
+  }
+});
+test("CIM return code 2 denotes access denied; only code 0 confirms a stop", () => {
+  const script = buildWindowsVerifiedTerminateScript({pid: 2, createdAtMs: 9000, commandLine: "fixture"});
+  assert.match(script, /\$r\.ReturnValue -eq 0\)\{'terminated'\}/);
+  assert.doesNotMatch(script, /ReturnValue -eq 2/);
+});

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
@@ -715,11 +715,7 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
   return { status: "owned", reason: "guardian-alive", owner, raw };
 }
 
-/**
- * Reclaim only the Codex host namespace lock.  The rename is conditional on
- * the bytes staying unchanged, so a concurrently starting helper is never
- * deleted.  A quarantined file is removed only after the comparison succeeds.
- */
+/** A stale observation can only be removed under the shared core lease guard. */
 export async function recoverStaleCodexLock(lockPath, helperHome, probes = {}) {
   if (!isCodexNamespaceLock(lockPath)) return false;
   let raw;
@@ -735,7 +731,7 @@ export async function recoverStaleCodexLock(lockPath, helperHome, probes = {}) {
   if (!owner) {
     const info = await fs.stat(lockPath).catch(() => null);
     if (!info || now() - info.mtimeMs < freshPartialMs) return false;
-    return quarantineUnchanged(lockPath, raw);
+    return removeObservedLock(lockPath, raw);
   }
   const aliveFn = probes.pidAlive ?? pidAlive;
   let alive;
@@ -744,29 +740,32 @@ export async function recoverStaleCodexLock(lockPath, helperHome, probes = {}) {
   } catch {
     return false;
   }
-  if (!alive) return quarantineUnchanged(lockPath, raw);
+  if (!alive) return removeObservedLock(lockPath, raw);
 
   let commandLine = "";
   let executablePath = "";
   let createdAtMs = null;
+  let argv = probes.argv;
   try {
     if (typeof probes.inspectProcess === "function") {
       const inspected = await probes.inspectProcess(owner.pid);
       if (inspected === null || inspected?.found === false) {
-        return quarantineUnchanged(lockPath, raw);
+        return removeObservedLock(lockPath, raw);
       }
       commandLine = String(inspected?.commandLine ?? inspected?.CommandLine ?? "");
       executablePath = String(inspected?.executablePath ?? inspected?.ExecutablePath ?? "");
+      if (Array.isArray(inspected?.argv ?? inspected?.Argv)) argv = inspected.argv ?? inspected.Argv;
       const created = Number(inspected?.createdAtMs ?? inspected?.CreatedAtMs);
       createdAtMs = Number.isFinite(created) && created > 0 ? created : null;
     } else if (typeof probes.commandLine === "function") {
       commandLine = String(await probes.commandLine(owner.pid) ?? "");
     } else {
       const inspected = defaultInspectProcess(owner.pid);
-      if (!inspected.found) return quarantineUnchanged(lockPath, raw);
+      if (!inspected.found) return removeObservedLock(lockPath, raw);
       commandLine = inspected.commandLine;
       executablePath = inspected.executablePath;
       createdAtMs = inspected.createdAtMs;
+      argv = inspected.argv ?? argv;
     }
   } catch {
     return false;
@@ -777,38 +776,31 @@ export async function recoverStaleCodexLock(lockPath, helperHome, probes = {}) {
     pidAlive: () => true,
     commandLine,
     executablePath,
-    argv: probes.argv,
+    argv,
     createdAtMs,
     platform: probes.platform,
     env: probes.env,
   });
   if (state.status !== "stale") return false;
 
-  return quarantineUnchanged(lockPath, raw);
+  return removeObservedLock(lockPath, raw);
 }
 
 /** A reused PID is safe to reclaim only when its actual command is unrelated. */
 export async function recoverStaleCodexGuardianLock(lockPath, helperHomes, probes = {}) {
   const inspected = await inspectCodexGuardianLock(lockPath, helperHomes, probes);
   if (inspected.status !== "stale") return false;
-  return quarantineUnchanged(lockPath, inspected.raw);
+  return removeObservedLock(lockPath, inspected.raw);
 }
 
-async function quarantineUnchanged(lockPath, raw) {
-  const quarantine = `${lockPath}.stale-${process.pid}-${crypto.randomUUID()}`;
-  try {
-    await fs.rename(lockPath, quarantine);
-    const moved = await fs.readFile(quarantine, "utf8").catch(() => "");
-    if (moved !== raw) {
-      await fs.rename(quarantine, lockPath).catch(() => {});
-      return false;
-    }
-    await fs.rm(quarantine, { force: true });
-    return true;
-  } catch {
-    await fs.rm(quarantine, { force: true }).catch(() => {});
-    return false;
-  }
+async function lockCore() {
+  const vendor = new URL("./vendor/core/file-lock.js", import.meta.url);
+  return import(existsSync(vendor) ? vendor.href : new URL("../../packages/core/dist/file-lock.js", import.meta.url).href);
+}
+
+async function removeObservedLock(lockPath, raw) {
+  const { removeStaleLockIfUnchanged } = await lockCore();
+  return removeStaleLockIfUnchanged(lockPath, raw);
 }
 
 export function shouldRestartCodexHelper({ stopping = false } = {}) {
@@ -977,7 +969,7 @@ export function buildWindowsVerifiedTerminateScript(row) {
     `if($c -le 0 -or [Math]::Abs($c - ${createdAtMs}) -gt ${CREATED_AT_MATCH_TOLERANCE_MS} -or [string]$p.CommandLine -ne $expectedCmd){'identity-mismatch'; exit 0}`,
     "$r=Invoke-CimMethod -InputObject $p -MethodName Terminate",
     "if($null -eq $r){'terminate-failed'; exit 0}",
-    "if([int]$r.ReturnValue -eq 0 -or [int]$r.ReturnValue -eq 2){'terminated'}else{'terminate-failed'}",
+    "if($null -ne $r.ReturnValue -and [int]$r.ReturnValue -eq 0){'terminated'}else{'terminate-failed'}",
   ].join("; ");
 }
 
@@ -1101,7 +1093,7 @@ export function stopInstalledCodexGuardians(helperHome, stableHostRoot, opts = {
     if (row.createdAtMs == null) continue;
     try {
       const outcome = killProcess(row.pid, row);
-      if (useCustomKill || outcome?.status === "terminated") {
+      if ((useCustomKill && outcome == null) || outcome?.status === "terminated") {
         stopped += 1;
       }
     } catch {
@@ -1188,9 +1180,9 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
         if (verified.status === "gone" || verified.status === "mismatch") {
           continue;
         }
-        stoppedPids.push(row.pid);
         try {
           const outcome = await killProcess(row.pid, row);
+          if (outcome == null || outcome.status === "terminated") stoppedPids.push(row.pid);
           if (outcome && outcome.status === "unverified") {
             return {
               status: "uncertain",
@@ -1226,132 +1218,14 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
   };
 }
 
-export async function acquireUpgradeLock(lockPath, { now = Date.now, pidAlive: aliveFn = pidAlive, staleMs = UPGRADE_LOCK_STALE_MS } = {}) {
-  const resolved = path.resolve(lockPath);
-  const reclaimPath = `${resolved}.reclaim`;
-  await fs.mkdir(path.dirname(resolved), { recursive: true });
-  const owner = {
-    pid: process.pid,
-    nonce: crypto.randomUUID(),
-    startedAt: new Date(now()).toISOString(),
-  };
-
-  const tryCreateExclusive = async () => {
-    let handle;
-    let created = false;
-    try {
-      handle = await fs.open(resolved, "wx", 0o600);
-      created = true;
-      await handle.writeFile(`${JSON.stringify(owner)}\n`, "utf8");
-      await handle.close();
-      return {
-        nonce: owner.nonce,
-        async release() {
-          try {
-            const raw = await fs.readFile(resolved, "utf8");
-            if (parseCodexLockOwner(raw)?.nonce === owner.nonce) {
-              await fs.rm(resolved, { force: true });
-            }
-          } catch {
-            /* already released */
-          }
-        },
-      };
-    } catch (error) {
-      await handle?.close().catch(() => {});
-      if (created) {
-        await fs.rm(resolved, { force: true }).catch(() => {});
-      }
-      if (error?.code !== "EEXIST") throw error;
-      return null;
-    }
-  };
-
-  const isConfirmedStale = (raw, stat) => {
-    if (now() - stat.mtimeMs < staleMs) return false;
-    const existing = parseCodexLockOwner(raw);
-    if (existing) {
-      let alive = true;
-      try { alive = aliveFn(existing.pid); } catch { return false; }
-      if (alive) return false;
-    }
-    return true;
-  };
-
-  const first = await tryCreateExclusive();
-  if (first) return first;
-
-  let raw = "";
-  let stat = null;
+export async function acquireUpgradeLock(lockPath, { staleMs = UPGRADE_LOCK_STALE_MS } = {}) {
+  const { acquireFileLock } = await lockCore();
   try {
-    [raw, stat] = await Promise.all([fs.readFile(resolved, "utf8"), fs.stat(resolved)]);
+    const lease = await acquireFileLock(lockPath, { purpose: "Codex upgrade", staleMs });
+    return { nonce: lease.owner.nonce, release: lease.release };
   } catch (error) {
-    if (error?.code === "ENOENT") return await tryCreateExclusive();
-    return null;
-  }
-  if (!isConfirmedStale(raw, stat)) return null;
-
-  // Serialize stale-lock reclamation through a dedicated .reclaim guard
-  // instead of moving upgrade.lock away before comparing its bytes, so a
-  // live lease created by another installer is never displaced or overwritten.
-  const reclaimOwner = {
-    pid: process.pid,
-    nonce: crypto.randomUUID(),
-    startedAt: new Date(now()).toISOString(),
-  };
-  let reclaimAcquired = false;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    let rHandle;
-    let rCreated = false;
-    try {
-      rHandle = await fs.open(reclaimPath, "wx", 0o600);
-      rCreated = true;
-      await rHandle.writeFile(`${JSON.stringify(reclaimOwner)}\n`, "utf8");
-      await rHandle.close();
-      reclaimAcquired = true;
-      break;
-    } catch (error) {
-      await rHandle?.close().catch(() => {});
-      if (rCreated) {
-        await fs.rm(reclaimPath, { force: true }).catch(() => {});
-      }
-      if (error?.code !== "EEXIST") return null;
-      try {
-        const [rRaw, rStat] = await Promise.all([fs.readFile(reclaimPath, "utf8"), fs.stat(reclaimPath)]);
-        if (!isConfirmedStale(rRaw, rStat)) return null;
-        await fs.rm(reclaimPath, { force: true });
-      } catch {
-        return null;
-      }
-    }
-  }
-  if (!reclaimAcquired) return null;
-
-  const reclaimStartedAt = now();
-  try {
-    let currentRaw = "";
-    let currentStat = null;
-    try {
-      [currentRaw, currentStat] = await Promise.all([fs.readFile(resolved, "utf8"), fs.stat(resolved)]);
-    } catch (error) {
-      if (error?.code === "ENOENT") return await tryCreateExclusive();
-      return null;
-    }
-    if (currentRaw !== raw || !isConfirmedStale(currentRaw, currentStat)) {
-      return null;
-    }
-    if (now() - reclaimStartedAt >= staleMs / 2) return null;
-    await fs.rm(resolved, { force: true });
-    return await tryCreateExclusive();
-  } finally {
-    try {
-      const check = await fs.readFile(reclaimPath, "utf8");
-      if (parseCodexLockOwner(check)?.nonce === reclaimOwner.nonce) {
-        await fs.rm(reclaimPath, { force: true });
-      }
-    } catch {
-      /* already released */
-    }
+    if (/^Another Codex upgrade /.test(error?.message)) return null;
+    throw error;
   }
 }
 
@@ -1438,10 +1312,7 @@ export async function handoffCodexGuardian(opts) {
 
   let upgradeLease = null;
   if (upgradeLock) {
-    upgradeLease = await acquireUpgradeLock(upgradeLock, {
-      now,
-      pidAlive: aliveFn ?? pidAlive,
-    });
+    upgradeLease = await acquireUpgradeLock(upgradeLock);
     if (!upgradeLease) {
       return {
         started: false,
@@ -1536,7 +1407,7 @@ export async function handoffCodexGuardian(opts) {
         };
       }
       if (leaseState.status === "stale") {
-        const reclaimed = await quarantineUnchanged(guardianLock, leaseState.raw);
+        const reclaimed = await removeObservedLock(guardianLock, leaseState.raw);
         if (!reclaimed) {
           const after = await inspectCodexGuardianLock(guardianLock, roots, lockProbes);
           if (after.status !== "absent") {
