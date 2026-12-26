@@ -48,6 +48,7 @@ export interface WorkBuddyEnsureLog {
 
 export type WorkBuddyLaunchErrorCode =
   | "executable-not-found"
+  | "installation-mismatch"
   | "multiple-main-processes"
   | "already-running-without-cdp"
   | "cdp-target-unavailable";
@@ -362,6 +363,7 @@ export async function ensureWorkBuddyCdp(
     );
   }
 
+  let selectedPort: number | undefined;
   let restarted = false;
   if (procs.length > 0) {
     const hasCdp = procs.some((p) => p.port != null);
@@ -392,6 +394,20 @@ export async function ensureWorkBuddyCdp(
         );
       }
       const proc = repairable[0]!;
+      selectedPort = await pickPort(preferred);
+      const latest = await listProcs();
+      if (latest.length !== 1 || latest[0]?.pid !== proc.pid ||
+          latest[0].createdAtMs !== proc.createdAtMs || latest[0].executablePath !== proc.executablePath ||
+          latest[0].port != null || latest[0].commandLine !== proc.commandLine) {
+        throw workBuddyLaunchError("already-running-without-cdp", "进程身份或调试状态已改变，取消本次重启。");
+      }
+      if (!matchesRunningInstallation(proc.executablePath, exe)) {
+        throw workBuddyLaunchError("installation-mismatch",
+          "无法确认 WorkBuddy 启动器与运行中的版本属于同一安装，已保留原进程。请从当前安装目录手动启动。");
+      }
+      if (classifyWorkBuddyStartupProcess(proc, now(), repairWindowMs) !== "repair-now") {
+        throw workBuddyLaunchError("already-running-without-cdp", "已超出安全重启窗口，保留当前 WorkBuddy。");
+      }
       log?.warn(
         `WorkBuddy 新主进程 ${proc.pid} 没有 CDP，正在执行一次修复性重启…`,
       );
@@ -429,7 +445,7 @@ export async function ensureWorkBuddyCdp(
       "找不到 WorkBuddy。请先安装，或用带 WORKBUDDY_REMOTE_DEBUGGING_PORT 的方式启动它。",
     );
   }
-  const port = await pickPort(preferred);
+  const port = selectedPort ?? await pickPort(preferred);
   log?.info(`带 ${WORKBUDDY_CDP_ENV_KEY}=${port} 启动 WorkBuddy`);
   await launchWithCdp(port, exe);
   const ready = await waitCdp([port], timeoutMs);
@@ -440,6 +456,22 @@ export async function ensureWorkBuddyCdp(
     );
   }
   return { ...ready, launched: true, restarted };
+}
+
+function matchesRunningInstallation(running: string, launcher: string): boolean {
+  if (!path.isAbsolute(running) || !path.isAbsolute(launcher)) return false;
+  try {
+    if (!fs.statSync(running).isFile() || !fs.statSync(launcher).isFile()) return false;
+    const main = fs.realpathSync.native(running);
+    const entry = fs.realpathSync.native(launcher);
+    if (!/\.exe$/i.test(main) && process.platform !== "win32") return main === entry;
+    if (path.basename(entry).toLowerCase() !== "workbuddy.exe") return false;
+    if (entry === main) return true;
+    const relative = path.relative(path.dirname(entry), main).split(path.sep);
+    return relative.pop()?.toLowerCase() === "workbuddy-app.exe" &&
+      (relative.length === 0 || (relative.length === 1 &&
+        /^(?:app-|v)?\d+(?:\.\d+)+(?:[-+][a-z0-9.-]+)?$/i.test(relative[0]!)));
+  } catch { return false; }
 }
 
 function parseExecutableFromCommand(commandLine: string): string | null {
