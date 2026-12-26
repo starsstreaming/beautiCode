@@ -123,15 +123,31 @@ async function reserve(file: string, purpose: string) {
   return () => new Promise<void>(resolve => server.close(() => resolve()));
 }
 
+// Called only while holding the kernel reservation. A pre-upgrade writer
+// still uses wx without the reservation and may have replaced our snapshot.
+// Check the displaced inode before disposal. Never restore over another file.
+async function retireObserved(file: string, observed: string): Promise<boolean> {
+  if (await fs.readFile(file, "utf8") !== observed) return false;
+  const moved = file + ".retired-" + crypto.randomUUID();
+  await fs.rename(file, moved);
+  const bytes = await fs.readFile(moved, "utf8").catch(() => null);
+  if (bytes !== observed) {
+    // link is exclusive. On collision or an unsupported volume, keep both
+    // records for recovery instead of overwriting either owner's record.
+    await fs.link(moved, file).then(() => fs.unlink(moved)).catch(() => {});
+    return false;
+  }
+  await fs.unlink(moved);
+  return true;
+}
+
 /** A host-specific PID/command check may have finished after a newer acquisition. */
 export async function removeStaleLockIfUnchanged(file: string, observed: string): Promise<boolean> {
   const resolved = path.resolve(file);
   const close = await reserve(resolved, "lock recovery").catch(() => null);
   if (!close) return false;
   try {
-    if ((await fs.readFile(resolved, "utf8")) !== observed) return false;
-    await fs.unlink(resolved);
-    return true;
+    return await retireObserved(resolved, observed);
   } catch {
     return false;
   } finally {
@@ -239,10 +255,9 @@ async function openLease(resolved: string, opts: AcquireFileLockOptions): Promis
       );
     }
 
-    // Other versions still use wx, so retain the old file until verified
-    // and retry creation exclusively, never overwrite a newly installed owner.
-    if (await fs.readFile(resolved, "utf8") !== raw) continue;
-    await fs.unlink(resolved);
+    if (!await retireObserved(resolved, raw)) {
+      throw new Error("Another " + (opts.purpose ?? "operation") + " is running.");
+    }
   }
   throw new Error(`Could not acquire ${opts.purpose ?? "file"} lock.`);
 }
