@@ -482,7 +482,21 @@ browserTest('Desktop CDP refuses to silently trim an oversized legacy library an
 
 for (const workBuddy of [true, false]) {
   browserTest((workBuddy ? 'WorkBuddy' : 'Desktop CDP') + ' refuses partial legacy rows before mutating live settings', async t => {
-    const page = workBuddy ? (await workBuddyFixture(t)).page : await fixture(t);
+    const wb = workBuddy ? await workBuddyFixture(t) : null;
+    const page = wb ? wb.page : await fixture(t);
+    const script = wb ? wb.injection : buildDesktopBackgroundInjection(CURSOR_CDP_SPEC);
+    // Model an already mounted pre-validation payload with a stale restore closure.
+    await page.evaluate(isWorkBuddy => {
+      if (isWorkBuddy) {
+        document.documentElement.setAttribute('data-bc-bg-ver', 'v10.11');
+        window.__bcRestoreState = () => true;
+      } else {
+        document.documentElement.setAttribute('data-bc-desktop-build', 'v1.24');
+        window.__bcDesktopRestoreState = () => true;
+      }
+    }, workBuddy);
+    assert.equal(await page.evaluate(script), 'ok');
+    assert.equal(await page.evaluate(script), 'already-installed');
     const result = await page.evaluate(wb => {
       const restore = wb ? window.__bcRestoreState : window.__bcDesktopRestoreState;
       const get = wb ? window.__bcPersistGet : window.__bcDesktopPersistGet;
