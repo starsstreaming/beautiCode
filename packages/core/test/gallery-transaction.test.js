@@ -31,7 +31,9 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
   const wrapper = source.slice(helperStart,helperEnd+2);
   function video(n) {const b=Buffer.alloc(1024,n);b.writeUInt32BE(24);b.write('ftyp',4);b.write('isom',8);return b;}
   let applies = 0;
-  async function apply() {
+  const selected = [];
+  async function apply(input, file) {
+    selected.push(family === 'desktop' ? file : input.file);
     applies++;
     if (downloads === 1) { started(); await firstGate; }
     if (reconnectAt === 'apply') reconnect();
@@ -97,34 +99,34 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
     assert.doesNotMatch(source, /选择后自动保存主题/);
     assert.match(source, /未确认保存/);
   }
-  assert.deepEqual(await fsp.readFile(file), video(2));
+  assert.equal(fs.existsSync(selected[0]), false, 'failed dispatch cleaned only its own target');
+  assert.notEqual(selected[1], file);
+  assert.equal(await fsp.readFile(file, 'utf8'), 'old-good');
+  assert.deepEqual(await fsp.readFile(selected[1]), video(2));
   assert.equal(lastPart, 'video', 'explicit apply still downloads the video');
 
   for (reconnectAt of ['download', 'apply']) {
     const result = await request();
     assert.equal(result.ok, false, 'a disconnected window cannot commit to its replacement');
-    if (reconnectAt==='download') {assert.deepEqual(await fsp.readFile(file),video(2));}
-    else {
-      // The host callback resolved before the connection changed. Keep the applied
-      // media and its exact prior backup, not a blind rollback to a stale window.
-      const journal=JSON.parse(await fsp.readFile(path.join(root,'themes','.online-install-journal.json'),'utf8'));
-      assert.equal(journal.records.length,1);
-      const record=journal.records[0];
-      assert.equal(record.state,'committed-backup-preserved');
-      assert.equal(record.file,file);
-      assert.equal(record.skinId,skin.id);
-      assert.deepEqual(await fsp.readFile(file),video(4));
-      assert.deepEqual(await fsp.readFile(record.backupPath),video(2));
-      const backups=(await fsp.readdir(path.dirname(file))).filter(p=>p.includes('.previous-'));
-      assert.equal(backups.length,1);assert.deepEqual(await fsp.readFile(path.join(path.dirname(file),backups[0])),video(2));
+    assert.equal(await fsp.readFile(file, 'utf8'), 'old-good');
+    assert.deepEqual(await fsp.readFile(selected[1]), video(2));
+    if (reconnectAt === 'apply') {
+      // Selection was acknowledged before disconnect. No previous file was
+      // moved, so both generations must remain readable without a backup.
+      assert.notEqual(selected[2], selected[1]);
+      assert.deepEqual(await fsp.readFile(selected[2]), video(4));
+      assert.equal(fs.existsSync(path.join(root, 'themes', '.online-install-journal.json')), false);
+      assert.equal((await fsp.readdir(path.dirname(file))).some(p => p.includes('.previous-')), false);
     }
   }
   assert.equal(applies, 3, 'a stale download never reached the replacement window');
   reconnectAt = null;
-  if (family === 'desktop') context.activeConnection.confirmGallerySave = async target => target === file;
+  if (family === 'desktop') context.activeConnection.confirmGallerySave = async target => target === selected[3];
   const final = await request();
   assert.equal(final.ok, true);
   if (family === 'desktop') assert.equal(final.saveStatus, 'saved');
-  assert.deepEqual(await fsp.readFile(file), video(5));
+  assert.equal(new Set(selected).size, 4);
+  assert.deepEqual(await fsp.readFile(selected[3]), video(5));
+  assert.equal(await fsp.readFile(file, 'utf8'), 'old-good');
   assert.ok(!(await fsp.readdir(root)).includes('.online-install.lock'));
 });
