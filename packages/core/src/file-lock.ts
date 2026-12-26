@@ -144,15 +144,30 @@ async function reserve(file: string, purpose: string) {
   return () => new Promise<void>(resolve => server.close(() => resolve()));
 }
 
+// Commit the verified identity to the destination name BEFORE rename. This
+// also covers a crash before the first read of the displaced record. Keep
+// the 36-character shape recognized by earlier retired-record scanners.
+async function retirementKey(file: string, raw: string): Promise<string> {
+  const s = await fs.lstat(file, { bigint: true });
+  if (!s.isFile() || !s.ino) throw new Error("Unverified lock identity.");
+  return crypto.createHash("sha256")
+    .update([s.dev, s.ino, s.birthtimeNs, s.mtimeNs, s.size, ""].join(":"))
+    .update(raw).digest("hex").slice(0, 36);
+}
+
 // Called only while holding the kernel reservation. A pre-upgrade writer
 // still uses wx without the reservation and may have replaced our snapshot.
 // Check the displaced inode before disposal. Never restore over another file.
-async function retireObserved(file: string, observed: string): Promise<boolean> {
+async function retireObserved(file: string, observed: string, expectedKey?: string): Promise<boolean> {
+  const key = await retirementKey(file, observed);
+  if (expectedKey && key !== expectedKey) return false;
   if (await fs.readFile(file, "utf8") !== observed) return false;
-  const moved = file + ".retired-" + crypto.randomUUID();
+  const moved = file + ".retired-" + key;
+  try { await fs.lstat(moved); return false; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   await fs.rename(file, moved);
   const bytes = await fs.readFile(moved, "utf8").catch(() => null);
-  if (bytes !== observed) {
+  if (bytes !== observed || await retirementKey(moved, observed) !== key) {
     // Both restoration paths are exclusive. If neither is available the
     // retired marker must still block subsequent acquisitions.
     try {
@@ -197,8 +212,14 @@ export async function acquireFileLock(
       const retired = path.join(path.dirname(resolved), name);
       const info = await fs.lstat(retired);
       if (!info.isFile() || info.size > 64 * 1024) throw new Error("Unverified retired lock.");
-      const pid = parseOwnerPid(await fs.readFile(retired, "utf8"));
-      if (!pid || isPidAlive(pid)) throw new Error("Another operation may be running (retired lock).");
+      const raw = await fs.readFile(retired, "utf8");
+      const pid = parseOwnerPid(raw);
+      if (pid && isPidAlive(pid)) throw new Error("Another operation may be running (retired lock).");
+      if (name.slice(prefix.length) === await retirementKey(retired, raw)) {
+        await fs.unlink(retired);
+      } else if (!pid) {
+        throw new Error("Another operation may be running (retired lock).");
+      }
     }
     const lease = await openLease(resolved, opts);
     let releasing: Promise<void> | undefined;
@@ -267,14 +288,12 @@ async function openLease(resolved: string, opts: AcquireFileLockOptions): Promis
     }
 
     let raw: string;
+    let key: string;
     let age = 0;
     try {
-      const [text, stat] = await Promise.all([
-        fs.readFile(resolved, "utf8"),
-        fs.stat(resolved),
-      ]);
-      raw = text;
-      age = Date.now() - stat.mtimeMs;
+      raw = await fs.readFile(resolved, "utf8");
+      key = await retirementKey(resolved, raw);
+      age = Date.now() - (await fs.stat(resolved)).mtimeMs;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
@@ -292,7 +311,7 @@ async function openLease(resolved: string, opts: AcquireFileLockOptions): Promis
       );
     }
 
-    if (!await retireObserved(resolved, raw)) {
+    if (!await retireObserved(resolved, raw, key)) {
       throw new Error("Another " + (opts.purpose ?? "operation") + " is running.");
     }
   }
