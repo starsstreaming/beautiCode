@@ -176,12 +176,12 @@ function lockDetailActions() {
 
 function clearCommittedDrafts(action, ids, options, themes) {
   if (options.committedFields) clearDetailDrafts(ids, options.committedFields, themes);
-  else if (action === 'delete') clearDetailDrafts(ids);
+  else if (action === 'delete') clearDetailDrafts(ids, undefined, [], true);
 }
 
 async function changeLibrary(action, ids, patch, options = {}) {
   if (state.loading || state.refreshRequired) return false;
-  beginDetailWrite(ids, state.themes);
+  beginDetailWrite(ids, state.themes, patch);
   setBusy(true, options.status || '正在提交修改…');
   try {
     const response = await fetch('./change', {

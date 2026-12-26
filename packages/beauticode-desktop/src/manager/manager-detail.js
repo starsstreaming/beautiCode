@@ -9,11 +9,13 @@ const submitting = new Map();
 
 // Snapshot what was on screen when the write began. Input events can still
 // arrive while the server is saving, including edits back to the old value.
-export function beginDetailWrite(ids, themes) {
+export function beginDetailWrite(ids, themes, patch = {}) {
   for (const theme of themes) {
     if (!ids.includes(theme.id)) continue;
     const d = detailDrafts.get(theme.id);
+    const name = patch.names?.[ids.indexOf(theme.id)] ?? patch.name ?? theme.name;
     submitting.set(theme.id, {
+      saved: {name, tags: patch.tags ?? theme.tags, favorite: patch.favorite ?? !!theme.favorite},
       name: d?.name ?? theme.name,
       tagsText: d?.tagsText ?? formatTags(theme.tags),
       favorite: d?.favorite ?? !!theme.favorite,
@@ -58,16 +60,22 @@ export function reconcileDetailDrafts(host, themes) {
   }
 }
 
-export function clearDetailDrafts(ids, fields = ['name', 'tags', 'favorite'], themes = []) {
+export function clearDetailDrafts(ids, fields = ['name', 'tags', 'favorite'], themes = [], removed = false) {
   const updated = new Map(themes.map(t => [t.id, t]));
   for (const id of ids) {
     const draft = detailDrafts.get(id);
     if (!draft) continue;
+    if (removed) { detailDrafts.delete(id); continue; }
     const sent = submitting.get(id);
-    const saved = updated.get(id);
+    const saved = updated.get(id) ?? sent?.saved;
     for (const field of fields) {
       const key = field === 'tags' ? 'tagsText' : field;
-      if (sent && saved && draft[key] !== sent[key]) {
+      const editedLater = sent && draft[key] !== sent[key];
+      const otherText = draft.dirty[field] && saved && (
+        (field === 'name' && draft.name.trim() !== saved.name) ||
+        (field === 'tags' && JSON.stringify(parseTags(draft.tagsText)) !== JSON.stringify(saved.tags))
+      );
+      if (sent && saved && (editedLater || otherText)) {
         if (field === 'tags') {
           draft.baseTagsKey = JSON.stringify(saved.tags);
           draft.baseTagsText = formatTags(saved.tags);
