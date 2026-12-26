@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.24";
+export const DESKTOP_BACKGROUND_VERSION = "v1.25";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
