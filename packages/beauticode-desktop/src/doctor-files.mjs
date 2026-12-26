@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
 import { codexPluginHome, linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
 import { inspectMedia } from "./doctor-media.mjs";
@@ -123,6 +125,28 @@ function parseCursorSemver(raw) {
   };
 }
 
+// The stored Windows record is only a hint. Reject device/network paths,
+// redirected parents, non-files and a different final executable name.
+function localCursorRecord(file, realpath) {
+  if (typeof file !== "string" || !path.isAbsolute(file) || /^[\\/]{2}/.test(file) ||
+      file.includes("\0") || file.split(/[\\/]/).includes("..") ||
+      path.basename(file).toLowerCase() !== "cursor.exe") return null;
+  if (process.platform === "win32" && (!/^[A-Za-z]:[\\/]/.test(file) || file.slice(2).includes(":"))) return null;
+  try {
+    const root = path.parse(file).root;
+    let current = root;
+    for (const part of path.relative(root, file).split(path.sep)) {
+      current = path.join(current, part);
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || (current === path.resolve(file) ? !stat.isFile() : !stat.isDirectory())) return null;
+    }
+    const resolved = realpath(file);
+    if (!path.isAbsolute(resolved) || /^[\\/]{2}/.test(resolved) ||
+        path.basename(resolved).toLowerCase() !== "cursor.exe") return null;
+    return resolved;
+  } catch { return null; }
+}
+
 function inspectCursorBundle(exe, existsFn, realpathFn) {
   if (!exe || !existsFn(exe)) return null;
   const dirs = [];
@@ -220,7 +244,7 @@ export function inspectCursorCdpRestriction(options) {
   // The adapter appends the record to its normal candidates. It is not an
   // exclusive selection, so one blocked record cannot mask a usable install.
   const candidates = [];
-  const record = readObject(path.join(base, "hosts", "cursor", "executable.json"));
+  const record = linux ? null : readObject(path.join(base, "hosts", "cursor", "executable.json"));
   if (
     record &&
     typeof record === "object" &&
@@ -228,9 +252,8 @@ export function inspectCursorCdpRestriction(options) {
     record.host === "cursor" &&
     typeof record.path === "string"
   ) {
-    if (path.isAbsolute(record.path) && path.basename(record.path).toLowerCase() === "cursor.exe") {
-      candidates.push(record.path);
-    }
+    const file = localCursorRecord(record.path, realpathFn);
+    if (file) candidates.push(file);
   }
 
   if (!linux && typeof options?.queryRegistered === "function") {
@@ -314,4 +337,33 @@ export function inspectDoctorFiles(host, options) {
   // explicit component versions from the selected snapshot, never its ID.
   return { theme, runtime, runtimeVersion: wb ? workBuddyBarVersion(active) : null,
     ...(wb ? { bundledBarVersion: workBuddyBarVersion(bundled) } : {}) };
+}
+
+// Filesystem APIs can block on unavailable volumes. Bound native Windows
+// bundle inspection as a single operation; no path is placed on argv.
+const probeFile = fileURLToPath(import.meta.url);
+export function probeCursorCdpRestriction(options, spawn = spawnSync) {
+  const { platform, home, env = {}, queryRegistered } = options;
+  if (platform !== "win32" || process.platform !== "win32" ||
+      (options.exists && options.exists !== fs.existsSync)) return inspectCursorCdpRestriction(options);
+  const result = spawn(process.execPath, [probeFile, "--cursor-bundle"], {
+    input: JSON.stringify({
+      home, platform, records: queryRegistered?.() ?? [],
+      env: {LOCALAPPDATA: env.LOCALAPPDATA, ProgramFiles: env.ProgramFiles, "ProgramFiles(x86)": env["ProgramFiles(x86)"]},
+    }),
+    windowsHide: true, encoding: "utf8", timeout: 4000, killSignal: "SIGKILL", maxBuffer: 4096,
+  });
+  if (result.error || result.status !== 0) return {};
+  try {
+    const evidence = JSON.parse(result.stdout);
+    if (typeof evidence?.cdpBlockedByClient !== "boolean") return {};
+    const version = parseCursorSemver(evidence.clientVersion);
+    if (evidence.cdpBlockedByClient && (!version || version.prerelease || version.major < 3)) return {};
+    return { cdpBlockedByClient: evidence.cdpBlockedByClient, ...(version ? {clientVersion: version.version} : {}) };
+  } catch { return {}; }
+}
+
+if (process.argv[1] === probeFile && process.argv[2] === "--cursor-bundle") {
+  const input = JSON.parse(fs.readFileSync(0, "utf8"));
+  process.stdout.write(JSON.stringify(inspectCursorCdpRestriction({ ...input, queryRegistered: () => input.records })));
 }

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { inspectCursorCdpRestriction, inspectDoctorFiles } from "./doctor-files.mjs";
+import { probeCursorCdpRestriction, inspectDoctorFiles } from "./doctor-files.mjs";
 
 const version = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const messages = {
@@ -110,7 +110,7 @@ export function createDoctor({ hosts, defaultOptions, getHostStatus, detectHostA
           e.bundleReady = status.runtimeReady;
           e.missingComponents = status.missingRuntime.length;
           if (e.configured) Object.assign(e, inspectDoctorFiles(target, resolved));
-          if (target === "cursor" && e.detected) Object.assign(e, inspectCursorCdpRestriction(resolved));
+          if (target === "cursor" && e.detected) Object.assign(e, probeCursorCdpRestriction(resolved));
           if (e.runtime === "matched") e.matchingPackageVersion = version;
           if (e.bundleReady && (e.configured || target === "dsh")) {
             const health = await runHostHealth(target, options);

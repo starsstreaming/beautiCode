@@ -322,3 +322,54 @@ test("Doubao falls back to the verified root when the nested executable resolves
     realpath: file => file.includes("\\app\\") ? root + "\\Other.exe" : file,
   }), root + "\\Doubao.exe");
 });
+
+test("Doctor never probes network, redirected or non-file saved Cursor executable records", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-record-check-"));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const local = path.join(home,"local");
+  const recordDir = path.join(local,"beautiCode","hosts","cursor");
+  fs.mkdirSync(recordDir,{recursive:true});
+  const record = file => fs.writeFileSync(path.join(recordDir,"executable.json"), JSON.stringify({
+    schema:"beauticode.host-executable/v1",host:"cursor",path:file,
+  }));
+  const options = {home,env:isolatedWindows(local),platform:"win32"};
+  for (const file of ["//server/share/Cursor.exe","//?/UNC/server/share/Cursor.exe","//./D:/Cursor.exe"]) {
+    record(file);
+    const lookups = [];
+    inspectCursorCdpRestriction({...options,
+      exists:p=>{lookups.push(p);return false;},
+      realpath:p=>{lookups.push(p);return p;}});
+    assert.equal(lookups.includes(file), false);
+  }
+  const folder = path.join(home,"program");
+  const exe = path.join(folder,"Cursor.exe");
+  const app = path.join(folder,"resources","app");
+  fs.mkdirSync(path.join(app,"out"),{recursive:true});
+  fs.writeFileSync(path.join(app,"out","main.js"),"Release builds don't allow debugger switches: remote-debugging-port");
+  fs.writeFileSync(path.join(app,"package.json"),'{"version":"3.36.4"}');
+  record(exe);
+  fs.mkdirSync(exe);
+  assert.notEqual(inspectCursorCdpRestriction(options).cdpBlockedByClient,true);
+  fs.rmdirSync(exe);
+  fs.writeFileSync(exe,"stub");
+  for (const other of [path.join(folder,"Other.exe"),"//server/share/Cursor.exe"]) {
+    const result = inspectCursorCdpRestriction({...options,realpath:p=>p===exe ? other : p});
+    assert.notEqual(result.cdpBlockedByClient,true);
+  }
+  assert.equal(inspectCursorCdpRestriction(options).cdpBlockedByClient,true);
+  const linked = path.join(home,"linked");
+  fs.symlinkSync(folder,linked,process.platform==="win32"?"junction":"dir");
+  record(path.join(linked,"Cursor.exe"));
+  assert.notEqual(inspectCursorCdpRestriction(options).cdpBlockedByClient,true);
+});
+
+test("the native Cursor probe bounds unresponsive reads without exposing paths on argv", {skip: process.platform !== "win32"}, async () => {
+  const {probeCursorCdpRestriction} = await import("../src/doctor-files.mjs");
+  const result = probeCursorCdpRestriction({platform:"win32",home:"private-user-path",env:{}}, (_node, args, options) => {
+    assert.equal(args.includes("private-user-path"), false);
+    assert.equal(options.windowsHide, true);
+    assert.equal(options.timeout, 4000);
+    return {error: Object.assign(new Error("timeout"), {code: "ETIMEDOUT"}), status: null};
+  });
+  assert.deepEqual(result, {});
+});

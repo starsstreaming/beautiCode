@@ -93,7 +93,12 @@ export function resolveRegisteredExecutable(host, options = {}) {
 /** The host adapter accepts this record only after rechecking the file. */
 export async function writeVerifiedExecutableRecord(host, dataDir, options = {}) {
   const file = path.join(dataDir, "executable.json");
-  const executable = resolveRegisteredExecutable(host, options);
+  const candidates = registeredExecutables(host, options);
+  if (candidates.length > 1) {
+    throw Object.assign(new Error("检测到多个客户端安装位置，已保留原接线。请先核对安装路径。"),
+      { code: "AMBIGUOUS_HOST_INSTALL" });
+  }
+  const [executable] = candidates;
   if (!executable) {
     await fsp.rm(file, { force: true });
     return null;
