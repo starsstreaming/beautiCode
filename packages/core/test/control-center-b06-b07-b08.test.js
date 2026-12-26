@@ -399,11 +399,11 @@ test("B06 rework: closing while online catalog is loading resets state so reopen
 });
 
 test("B08: resolveControlCenterPreviewFile scales linearly across 12, 100, and 200 themes without O(N^2) full-library scan", async (t) => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-b08-scale-"));
+  // A Windows runner can expose TEMP as an 8.3 alias. Resolve only the
+  // fixture root before counting calls so validation need not walk the
+  // same ancestor chain for each preview. Keep the per-preview bound.
+  const dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "bc-b08-scale-")));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-
-  const img = path.join(dir, "sample.png");
-  await fsp.writeFile(img, TINY_PNG);
 
   async function measure(count) {
     const storeRoot = path.join(dir, `store-${count}`);
