@@ -1,7 +1,15 @@
 (() => {
   "use strict";
-  const CONSOLE_REV = 15;
-  if (window.__beauticodeConsoleRev === CONSOLE_REV && window.__beauticodeConsoleLoaded) {
+  // A host that gains the integrated controls must remount the existing rail.
+  const CONSOLE_REV = window.BeauticodeControlCenter ? "18-center" : 18;
+  const existingConsoleHost = document.getElementById("beauticode-console");
+  const existingConsoleStyle = document.querySelector('style[data-beauticode-console="true"]');
+  if (
+    window.__beauticodeConsoleRev === CONSOLE_REV &&
+    window.__beauticodeConsoleLoaded &&
+    existingConsoleHost && existingConsoleHost.isConnected &&
+    existingConsoleStyle && existingConsoleStyle.isConnected
+  ) {
     try {
       window.__beauticodeConsolePlace?.();
     } catch {
@@ -15,7 +23,7 @@
   // through their childList observers that wedges the Codex renderer (field: a hot
   // upgrade hung the window twice before this hook existed).
   try {
-    window.__beauticodeConsoleDispose?.();
+    window.__beauticodeConsoleDispose?.({ keepControlCenter: true });
   } catch {
     /* ignore */
   }
@@ -119,6 +127,8 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     '<button type="button" class="bc-btn bc-import" data-act="image"><span class="bc-index">01</span><span class="bc-import-copy"><strong>导入图片</strong><small>直接引用本地文件</small></span><span class="bc-arrow">→</span></button>' +
     '<button type="button" class="bc-btn bc-import" data-act="video"><span class="bc-index">02</span><span class="bc-import-copy"><strong>导入视频</strong><small>MP4 / MOV · 零复制播放</small></span><span class="bc-arrow">→</span></button>' +
     '<div class="bc-controls">' +
+    '<button type="button" class="bc-btn bc-link" data-act="control-center">控制中心</button>' +
+    '<button type="button" class="bc-btn bc-link" data-act="doctor">诊断修复</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="sound">声音已关</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="clear">清除背景</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="gallery">打开皮肤中心</button>' +
@@ -756,6 +766,24 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     }
     showMessage("皮肤中心脚本尚未加载。");
   });
+  pop.querySelector('[data-act="control-center"]').addEventListener("click", (event) => {
+    event.stopPropagation();
+    setOpen(false);
+    if (window.BeauticodeControlCenter) {
+      window.BeauticodeControlCenter.open({ tab: "library" });
+      return;
+    }
+    showMessage("控制中心组件尚未加载，请稍后重试。");
+  });
+  pop.querySelector('[data-act="doctor"]').addEventListener("click", (event) => {
+    event.stopPropagation();
+    setOpen(false);
+    if (window.BeauticodeControlCenter) {
+      window.BeauticodeControlCenter.open({ tab: "doctor" });
+      return;
+    }
+    showMessage("诊断组件尚未加载，请稍后重试。");
+  });
   pop.querySelector('[data-act="clear"]').addEventListener("click", () => {
     void run(async () => {
       const result = await request("/__beauticode/ui/clear", { method: "POST" });
@@ -889,7 +917,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   // A superseded instance must stop observing, re-placing and swallowing events.
   // Instances from an older build have no disposer; adopting their DOM above
   // keeps their place() a no-op so they cannot fight this one for the slot.
-  window.__beauticodeConsoleDispose = () => {
+  window.__beauticodeConsoleDispose = (opts) => {
     disposed = true;
     try {
       observer.disconnect();
@@ -902,7 +930,12 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
       pop.remove();
       style.remove();
       if (window.__beauticodeConsolePlace === place) delete window.__beauticodeConsolePlace;
+      delete window.__beauticodeConsoleLoaded;
+      delete window.__beauticodeConsoleRev;
       delete window.__beauticodeConsoleDispose;
+      if (!opts?.keepControlCenter) {
+        try { window.__beauticodeControlCenterDispose?.(); } catch {}
+      }
     } catch {
       /* ignore */
     }

@@ -64,7 +64,7 @@ function mockCdpPages() {
           const raw = dirty === 2 ? JSON.stringify({ large: 'x'.repeat(270000) }) : JSON.stringify({ dim });
           value = { dirty, raw: injected.has(this.page) ? raw : undefined };
         }
-        else if (this.page === 'old' && expression === 'window.__bcDesktopRestoreState({"dim":65})') restoredAfterReload = true;
+        else if (this.page === 'old' && expression === 'window.__bcDesktopRestoreState({"dim":65})') { restoredAfterReload = true; value = true; }
         else if (expression.includes("return 'cleaned'")) {
           injected.delete(this.page);
           value = 'cleaned';

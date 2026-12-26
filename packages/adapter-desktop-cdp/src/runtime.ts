@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.24";
+export const DESKTOP_BACKGROUND_VERSION = "v1.29";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
@@ -203,6 +203,13 @@ style.textContent='html{--bc-surface-base:#1f1f1f;--bc-surface-alpha-pct:82%;--b
   '.bc-desktop-settings .bc-switch[aria-checked="true"] span{transform:translateX(16px);background:#fff}' +
   '.bc-desktop-settings .bc-desktop-item[data-disabled="true"]{opacity:.38;pointer-events:none}' +
   '.bc-desktop-settings .bc-desktop-msg{min-height:0;padding:8px 2px 0;font-size:12px;opacity:1;color:color-mix(in srgb,currentColor 55%,transparent)}' +
+  '.bc-dw-sidebar-btn{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;height:32px;margin-top:2px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:14px;font-weight:500;line-height:20px;text-align:left;cursor:pointer;transition:background .15s ease}' +
+  '.bc-dw-sidebar-btn:hover{background:color-mix(in srgb,currentColor 7%,transparent)}' +
+  '.bc-dw-sidebar-btn svg{width:18px;height:18px;flex:none;opacity:.82}' +
+  '.bc-dw-sidebar-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+  '.bc-dw-footer-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:4px;padding:0;border:0;border-radius:7px;background:transparent;color:inherit;cursor:pointer;flex:none;transition:background .15s ease}' +
+  '.bc-dw-footer-btn:hover{background:color-mix(in srgb,currentColor 8%,transparent)}' +
+  '.bc-dw-footer-btn svg{width:16px;height:16px}' +
   '.bc-desktop-msg{padding:7px 10px 4px;min-height:22px;font-size:12px;opacity:.68}' +
   // The host sets pointer-events:none on body while its own modal is open.
   // The name and theme dialogs are mounted on body, so that value reaches
@@ -383,12 +390,12 @@ if(settingsMode){
   var group=node('div','bc-desktop-group');
   pop.appendChild(node('h2',null,CFG.settings.title||CFG.strings.title));
   if(CFG.settings.intro)pop.appendChild(node('p','bc-desktop-intro',CFG.settings.intro));
-  [row(CFG.settings.readability,readability,null,'readability'),row(CFG.strings.dim,dim,null,'dim'),alphaRow,row(CFG.strings.blur,blur,null,'blur'),row(CFG.strings.sound,sound,null,'sound'),linkRow(CFG.strings.importBackground,CFG.strings.chooseFile,'import','图片、MP4 / MOV 视频、场景预览','import'),themePanel,linkRow(CFG.strings.skinCenter,CFG.strings.open,'skin','浏览并一键应用在线皮肤','skin'),linkRow(CFG.strings.wallpaperLibrary,'','library','使用本机已经安装的壁纸','library'),linkRow(CFG.strings.clearBackground,CFG.strings.clear,'clear','恢复原来的外观','clear')].forEach(function(item){group.appendChild(item)});
+  [linkRow(CFG.strings.controlCenter||'控制中心（主题库与诊断）',CFG.strings.open,'control-center','管理全部宿主主题、体检状态并一键修复','skin'),row(CFG.settings.readability,readability,null,'readability'),row(CFG.strings.dim,dim,null,'dim'),alphaRow,row(CFG.strings.blur,blur,null,'blur'),row(CFG.strings.sound,sound,null,'sound'),linkRow(CFG.strings.importBackground,CFG.strings.chooseFile,'import','图片、MP4 / MOV 视频、场景预览','import'),themePanel,linkRow(CFG.strings.skinCenter,CFG.strings.open,'skin','浏览并一键应用在线皮肤','skin'),linkRow(CFG.strings.wallpaperLibrary,'','library','使用本机已经安装的壁纸','library'),linkRow(CFG.strings.clearBackground,CFG.strings.clear,'clear','恢复原来的外观','clear')].forEach(function(item){group.appendChild(item)});
   pop.appendChild(group);
 }else{
   sound=pill(PERSIST.muted?CFG.strings.soundOff:CFG.strings.soundOn,'sound');themes=pill(CFG.strings.choose,'themes');
   alphaRow=row(CFG.strings.transparency,alpha);alphaRow.dataset.alphaRow='true';
-  var items=[row(CFG.strings.dim,dim),row(CFG.strings.blur,blur),alphaRow,row(CFG.strings.sound,sound,'sound'),row(CFG.strings.importBackground,pill(CFG.strings.chooseFile,'import'),'import'),row(CFG.strings.savedThemes,themes,'themes'),row(CFG.strings.skinCenter,pill(CFG.strings.open,'skin'),'skin'),row(CFG.strings.clearBackground,pill(CFG.strings.clear,'clear'),'clear')];
+  var items=[row(CFG.strings.dim,dim),row(CFG.strings.blur,blur),alphaRow,row(CFG.strings.sound,sound,'sound'),row(CFG.strings.importBackground,pill(CFG.strings.chooseFile,'import'),'import'),row(CFG.strings.savedThemes,themes,'themes'),row(CFG.strings.skinCenter,pill(CFG.strings.open,'skin'),'skin'),row(CFG.strings.controlCenter||'主题库与诊断',pill(CFG.strings.open,'control-center'),'control-center'),row(CFG.strings.clearBackground,pill(CFG.strings.clear,'clear'),'clear')];
   items.forEach(function(r,i){pop.appendChild(r);if(i<items.length-1){var s=document.createElement('div');s.className='bc-desktop-sep';pop.appendChild(s)}});
 }
 function syncSound(){if(settingsMode)sound.setAttribute('aria-checked',String(!PERSIST.muted));else sound.textContent=PERSIST.muted?CFG.strings.soundOff:CFG.strings.soundOn}
@@ -484,18 +491,28 @@ function mountMedia(file,kind,el,framed){
     }
   });
 }
+var activeApplyRequestId=null,committedApplyRequests=new Set();
+function rememberCommittedRequest(id){
+  if(!id)return;
+  committedApplyRequests.add(id);
+  if(committedApplyRequests.size>32){
+    var first=committedApplyRequests.values().next().value;
+    if(first)committedApplyRequests.delete(first);
+  }
+}
 async function applyFile(file,meta){
   invalidateMedia();
   var generation=mediaGeneration,kind=mediaKind(file);
-  if(!kind){say(CFG.strings.unsupportedFile);throw new Error('unsupported media')}
+  if(meta&&meta.requestId)activeApplyRequestId=meta.requestId;
+  if(!kind){if(meta&&activeApplyRequestId===meta.requestId)activeApplyRequestId=null;say(CFG.strings.unsupportedFile);throw new Error('unsupported media')}
   var themeName=meta.save?String(meta.name||'').trim().slice(0,80):'';
-  if(meta.save&&!themeName)throw new Error('theme name required');
+  if(meta.save&&!themeName){if(meta&&activeApplyRequestId===meta.requestId)activeApplyRequestId=null;throw new Error('theme name required')}
   var framed=kind==='video'&&CFG.videoFrame;
   var el=document.createElement(framed?'iframe':kind==='video'?'video':'img');
   try{
     await mountMedia(file,kind,el,framed);
     if(disposed||generation!==mediaGeneration)throw new Error('stale media selection');
-  }catch(error){releaseMedia(el);throw error}
+  }catch(error){if(meta&&activeApplyRequestId===meta.requestId)activeApplyRequestId=null;releaseMedia(el);throw error}
   var old=[].slice.call(stage.querySelectorAll('.bc-media'));
   el.className='bc-media';el.hidden=false;
   if(!framed)stage.appendChild(el);
@@ -529,6 +546,7 @@ async function applyFile(file,meta){
   }
   if(fits()){Object.assign(PERSIST,next);persist();syncThemes()}
   else warning='配置容量不足，本次背景仅在当前窗口生效。';
+  if(meta&&meta.requestId){rememberCommittedRequest(meta.requestId);if(activeApplyRequestId===meta.requestId)activeApplyRequestId=null}
   say(warning||(storedType==='scene'?CFG.strings.appliedScene||CFG.strings.appliedImage:kind==='video'?CFG.strings.appliedVideo:CFG.strings.appliedImage));
   var userSelected=meta.mode==='import'||meta.mode==='gallery'||meta.mode==='theme'||meta.mode==='library';
   // Three pending switches suffice to exhaust the shared, one-time invitation.
@@ -537,6 +555,26 @@ async function applyFile(file,meta){
   }
   return true;
 }
+window.__bcDesktopCancelApply=function(requestId,filePath){
+  if(requestId&&committedApplyRequests.has(requestId))return {status:'committed'};
+  if(requestId&&window.__bcDesktopApplyResult&&window.__bcDesktopApplyResult[requestId]){
+    var r=window.__bcDesktopApplyResult[requestId];
+    if(r.status==='ok')return {status:'committed'};
+    if(r.status==='error')return {status:'failed-not-committed'};
+  }
+  if(requestId&&activeApplyRequestId===requestId){
+    activeApplyRequestId=null;
+    invalidateMedia();
+    if(window.__bcDesktopPendingFile&&window.__bcDesktopPendingFile.requestId===requestId)window.__bcDesktopPendingFile=null;
+    return {status:'cancelled-not-committed'};
+  }
+  if(requestId&&window.__bcDesktopPendingFile&&window.__bcDesktopPendingFile.requestId===requestId){
+    window.__bcDesktopPendingFile=null;
+    return {status:'cancelled-not-committed'};
+  }
+  if(filePath&&PERSIST.wallpaper===filePath)return {status:'committed'};
+  return {status:'unknown'};
+};
 window.__bcDesktopPrepareFile=function(meta,expectedRequestId){
   if(expectedRequestId){
     if(window.__bcDesktopApplyRequest?.requestId!==expectedRequestId)return false;
@@ -652,6 +690,11 @@ pop.addEventListener('click',function(e){
       renderThemes();savedDialog.hidden=false;closePop();break;
     case 'skin':
       window.__bcDesktopSkinCenterRequest=Date.now();closePop();break;
+    case 'control-center':
+      closePop();
+      if(window.BeauticodeControlCenter){window.BeauticodeControlCenter.open({tab:'library'})}
+      else{window.__bcDesktopControlCenterRequest=Date.now();say('控制中心组件加载中…')}
+      break;
     case 'library':
       if(requestLibrary){libraryTrigger=a;requestLibrary(0,true)}break;
     case 'dim-reset':
@@ -690,7 +733,72 @@ if(settingsMode){
     }
     return null;
   }
+  var quickBtn=document.createElement('button');
+  quickBtn.id=BC+'-quick-entry';
+  quickBtn.type='button';
+  quickBtn.setAttribute('data-bc-desktop',CFG.kind);
+  quickBtn.setAttribute('data-bc-ui','true');
+  quickBtn.setAttribute('aria-label','自定义背景与控制中心');
+  quickBtn.title='打开 beautiCode 控制中心（主题库 · 诊断修复）';
+  quickBtn.addEventListener('click',function(e){
+    e.preventDefault();e.stopPropagation();
+    if(window.BeauticodeControlCenter){window.BeauticodeControlCenter.open({tab:'library'});return}
+    window.__bcDesktopControlCenterRequest=Date.now();
+  },{signal:aborter.signal});
+  function isVisibleAnchor(el){
+    if(!el||el.isConnected===false)return false;
+    for(var cur=el;cur&&cur.nodeType===1;cur=cur.parentElement){
+      if(cur.hidden)return false;
+      if(cur.getAttribute&&cur.getAttribute('aria-hidden')==='true')return false;
+      if(cur.style&&(cur.style.display==='none'||cur.style.visibility==='hidden'||cur.style.visibility==='collapse'))return false;
+      if(typeof getComputedStyle==='function'){
+        try{
+          var cs=getComputedStyle(cur);
+          if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||parseFloat(cs.opacity)===0))return false;
+        }catch(e){}
+      }
+    }
+    var hasLayout=Boolean(document.documentElement&&(document.documentElement.clientWidth>0||document.documentElement.clientHeight>0));
+    if(hasLayout&&typeof el.getBoundingClientRect==='function'){
+      var r=el.getBoundingClientRect();
+      if(r.width<=0||r.height<=0)return false;
+    }
+    return true;
+  }
+  function findVisibleAnchor(selector){
+    var nodes=document.querySelectorAll(selector);
+    for(var i=0;i<nodes.length;i++){
+      if(isVisibleAnchor(nodes[i]))return nodes[i];
+    }
+    return null;
+  }
+  function placeSidebarQuickEntry(){
+    var skillsList=findVisibleAnchor('[data-testid="sidebar-skills"]');
+    if(skillsList){
+      if(quickBtn.className!=='bc-dw-sidebar-btn'){
+        quickBtn.className='bc-dw-sidebar-btn';
+        quickBtn.replaceChildren(icon(),node('span',null,'自定义背景'));
+      }
+      if(quickBtn.parentElement!==skillsList||skillsList.lastElementChild!==quickBtn){
+        skillsList.appendChild(quickBtn);
+      }
+      return;
+    }
+    var footerSetting=findVisibleAnchor('[data-testid="sidebar_footer_setting_entry"]');
+    if(footerSetting&&footerSetting.parentElement){
+      if(quickBtn.className!=='bc-dw-footer-btn'){
+        quickBtn.className='bc-dw-footer-btn';
+        quickBtn.replaceChildren(icon());
+      }
+      if(quickBtn.parentElement!==footerSetting.parentElement||quickBtn.nextElementSibling!==footerSetting){
+        footerSetting.parentElement.insertBefore(quickBtn,footerSetting);
+      }
+      return;
+    }
+    if(quickBtn.parentElement)quickBtn.remove();
+  }
   function placeSettings(){
+    placeSidebarQuickEntry();
     var host=appearanceHost();
     var parent=host||root;
     if(pop.parentElement!==parent)parent.append(pop);
@@ -698,7 +806,7 @@ if(settingsMode){
     if(!host&&!libraryDialog.hidden)closeLibrary();
   }
   var settingsObserver=new MutationObserver(function(records){
-    if(records.every(function(record){return pop.contains(record.target)||libraryDialog.contains(record.target)}))return;
+    if(records.every(function(record){return pop.contains(record.target)||libraryDialog.contains(record.target)||quickBtn.contains(record.target)}))return;
     placeSettings();
   });
   placeSettings();
@@ -719,6 +827,14 @@ window.__bcDesktopRestoreState=function(raw){
       window.__bcDesktopStateReadOnly();
       return false;
     }
+    if(s.themes&&s.themes.some(function(t){
+      return !t||typeof t.id!=='string'||!t.id||typeof t.name!=='string'||
+        typeof t.path!=='string'||!t.path.trim()||
+        (t.type!=='image'&&t.type!=='video'&&!(settingsMode&&t.type==='scene'));
+    })){
+      window.__bcDesktopStateReadOnly();
+      return false;
+    }
     PERSIST.schema=CFG.schema;
     PERSIST.wallpaper=typeof s.wallpaper==='string'?s.wallpaper:null;
     PERSIST.cleared=!!s.cleared;
@@ -727,9 +843,7 @@ window.__bcDesktopRestoreState=function(raw){
     PERSIST.alpha=alpha.setValue(Number.isFinite(+s.alpha)?+s.alpha:100);
     PERSIST.muted=s.muted!==false;
     PERSIST.readable=s.readable!==false;
-    PERSIST.themes=Array.isArray(s.themes)?s.themes.filter(function(t){
-      return t&&typeof t.id==='string'&&typeof t.name==='string'&&typeof t.path==='string'&&(t.type==='image'||t.type==='video'||(settingsMode&&t.type==='scene'));
-    }):[];
+    PERSIST.themes=Array.isArray(s.themes)?s.themes:[];
     PERSIST.activeThemeId=typeof s.activeThemeId==='string'?s.activeThemeId:null;
     syncSound();syncReadability();setVars();syncThemes();
     if(PERSIST.cleared)clearMedia();
@@ -741,12 +855,53 @@ window.__bcDesktopRestoreState=function(raw){
   }catch(e){window.__bcDesktopStateReadOnly();return false}
 };
 window.__bcDesktopApplyGallery=function(path,name,provenance){window.__bcDesktopApplyRequest={requestId:'gallery-'+Date.now(),mode:'gallery',path:String(path),name:String(name||'Skin'),provenance:provenance||null,themeId:null,save:true};return true};
+window.__bcDesktopControlEditTheme=function(id,patch){
+  var idx=PERSIST.themes.findIndex(function(t){return t.id===id});
+  if(idx<0)return {ok:false,error:'未找到主题。'};
+  var next=Object.assign({},PERSIST.themes[idx]);
+  if(patch&&typeof patch.name==='string')next.name=patch.name;
+  if(patch&&typeof patch.favorite==='boolean')next.favorite=patch.favorite;
+  if(patch&&Array.isArray(patch.tags))next.tags=patch.tags;
+  var rows=PERSIST.themes.slice();rows[idx]=next;
+  if(new TextEncoder().encode(JSON.stringify(Object.assign({},PERSIST,{themes:rows}))).length>256*1024)
+    return {ok:false,error:'配置容量不足，主题信息未保存。'};
+  PERSIST.themes=rows;syncThemes();persist();
+  return {ok:true,message:'已更新主题信息。'};
+};
+window.__bcDesktopControlDeleteTheme=function(id){
+  var before=PERSIST.themes.length;
+  PERSIST.themes=PERSIST.themes.filter(function(t){return t.id!==id});
+  if(PERSIST.themes.length===before)return {ok:false,error:'未找到主题。'};
+  if(PERSIST.activeThemeId===id)PERSIST.activeThemeId=null;
+  syncThemes();persist();
+  return {ok:true,message:'已删除主题。'};
+};
+window.__bcDesktopControlRelinkTheme=function(id,nextPath){
+  var idx=PERSIST.themes.findIndex(function(t){return t.id===id});
+  if(idx<0)return {ok:false,error:'未找到主题。'};
+  var prev=PERSIST.themes[idx].path;
+  if(mediaKind({name:nextPath})!==PERSIST.themes[idx].type)return {ok:false,error:'媒体类型与原主题不一致。'};
+  var rows=PERSIST.themes.slice();
+  rows[idx]=Object.assign({},rows[idx],{path:String(nextPath)});
+  var next=Object.assign({},PERSIST,{themes:rows});
+  if(PERSIST.activeThemeId===id||PERSIST.wallpaper===prev)next.wallpaper=String(nextPath);
+  if(new TextEncoder().encode(JSON.stringify(next)).length>256*1024)return {ok:false,error:'配置容量不足，未重新关联。'};
+  Object.assign(PERSIST,next);
+  syncThemes();persist();
+  return {ok:true,message:'已重新关联壁纸文件。'};
+};
+window.__bcDesktopControlClear=function(){
+  clearMedia();closeName();window.__bcDesktopApplyRequest=null;window.__bcDesktopPendingFile=null;
+  PERSIST.wallpaper=null;PERSIST.cleared=true;PERSIST.activeThemeId=null;persist();
+  return {ok:true,message:'已清除背景。'};
+};
 root.setAttribute('data-bc-desktop-host',CFG.kind);root.setAttribute('data-bc-desktop-build',CFG.build);return 'ok';
 })()`;
 }
 
 export function buildDesktopBackgroundCleanup(kind: DesktopCdpHostKind): string {
   return `(()=>{
+    if(window.__beauticodeControlCenterDispose)window.__beauticodeControlCenterDispose();
     if(window.__bcDesktopDispose)window.__bcDesktopDispose();
     if(window.__bcDesktopAbort)window.__bcDesktopAbort.abort();
     if(window.__bcDesktopHistoryRestore)window.__bcDesktopHistoryRestore();
@@ -760,8 +915,9 @@ export function buildDesktopBackgroundCleanup(kind: DesktopCdpHostKind): string 
     }
     for(const name of ['--bc-scrim-val','--bc-bg-blur','--bc-surface-alpha-pct'])root.style.removeProperty(name);
     for(const key of ['Abort','ThemeObserver','ThemeMedia','SettingsObserver','HistoryRestore','PersistStore',
-      'PersistGet','PersistDirty','RestoreState','StateReadOnly','PrepareFile','ApplyResult','PendingFile','Dispose','ApplyGallery',
-      'ApplyRequest','PickRequest','SkinCenterRequest','LibraryRequest','ShowLibrary','Message','TakeBackgroundSwitches']){
+      'PersistGet','PersistDirty','RestoreState','StateReadOnly','PrepareFile','ApplyResult','PendingFile','CancelApply','Dispose','ApplyGallery',
+      'ApplyRequest','PickRequest','SkinCenterRequest','ControlCenterRequest','LibraryRequest','ShowLibrary','Message','TakeBackgroundSwitches',
+      'ControlEditTheme','ControlDeleteTheme','ControlRelinkTheme','ControlClear']){
       delete window['__bcDesktop'+key];
     }
     return 'cleaned';

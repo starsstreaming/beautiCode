@@ -6,6 +6,10 @@ if (!process.env.BEAUTICODE_PLAYWRIGHT_MODULE) {
 }
 process.env.BEAUTICODE_BROWSER_CHANNEL ||= 'msedge';
 const tests = [
+  'packages/core/test/control-center-b01-binding.test.js',
+  'packages/core/test/control-center-b06-b07-b08.test.js',
+  'packages/beauticode-desktop/test/control-center-b09-b10-b11.test.mjs',
+  'packages/beauticode-desktop/test/control-center-hardening.test.mjs',
   'packages/beauticode-desktop/test/manager-service.browser.test.mjs',
   'packages/beauticode-desktop/test/manager-ui.browser.test.mjs',
   'packages/beauticode-desktop/test/manager-tags-scene.browser.test.mjs',

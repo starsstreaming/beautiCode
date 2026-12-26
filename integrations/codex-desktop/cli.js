@@ -161,12 +161,24 @@ async function stopLinuxGuardians(home, timeoutMs = 6_000) {
 // entry and console go away without touching the saved theme on disk.
 const CODEX_PAGE_RESTORE = `(() => {
   try { window.__BEAUTICODE_BG__?.dispose?.(); } catch {}
+  try { window.__beauticodeControlCenterDispose?.(); } catch {}
   try { window.__beauticodeConsoleDispose?.(); } catch {}
-  for (const node of document.querySelectorAll('[id^="beauticode-"]')) node.remove();
+  for (const node of document.querySelectorAll('[id^="beauticode-"], style[data-beauticode-cc="true"], style[data-beauticode-console="true"]')) node.remove();
   // Drop the load guards too, or a later reinstall in this same page sees
-  // "already loaded" and never re-mounts the 背景 entry.
+  // "already loaded" and never re-mounts the 背景 entry or Control Center.
   try { if (window.__beauticodeGalleryKeydown) document.removeEventListener("keydown", window.__beauticodeGalleryKeydown); } catch {}
-  for (const key of ["__beauticodeConsoleLoaded", "__beauticodeConsoleRev", "__beauticodeGalleryLoaded", "__beauticodeGalleryKeydown", "__BEAUTICODE_BG__"]) {
+  for (const key of [
+    "__beauticodeConsoleLoaded",
+    "__beauticodeConsoleRev",
+    "__beauticodeGalleryLoaded",
+    "__beauticodeGalleryKeydown",
+    "__BEAUTICODE_BG__",
+    "BeauticodeControlCenter",
+    "__beauticodeControlCenterReply",
+    "__beauticodeControlCenterDispose",
+    "__beauticodeControlCenterRev",
+    "__beauticodeControlCenterHost",
+  ]) {
     try { delete window[key]; } catch {}
   }
   return true;

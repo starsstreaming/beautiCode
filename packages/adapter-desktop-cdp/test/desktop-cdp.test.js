@@ -499,7 +499,11 @@ test('import prefills the file stem, and video frames stay opt-in', () => {
 
 test('desktop runners fail closed on stale identities and preserve video skin types', () => {  const source = fs.readFileSync(new URL('../../../scripts/desktop-cdp-runner.mjs', import.meta.url), 'utf8');
   assert.match(source, /assertStableMedia\(resolved, checked\.identity\)/);
-  assert.match(source, /downloadApprovedAsset\(item, item\.type/);
+  // The gallery and in-app flows must delegate rather than duplicate the
+  // downloaded-media transaction. Core's B04 suite exercises actual MP4 data.
+  assert.match(source, /installOnlineSkinDesktop\(id, \{ connection, signal:/);
+  const installer = fs.readFileSync(new URL('../../core/src/skin-install.ts', import.meta.url), 'utf8');
+  assert.match(installer, /downloadApprovedAsset\(skin, skin\.type/);
   assert.match(source, /document\.createElement\('img'\)/);
   assert.match(source, /downloadApprovedAsset\(skin, 'image'/);
 });
@@ -525,6 +529,8 @@ test('desktop runner preserves oversized, >200-theme, or corrupt state.json inst
   const next = JSON.stringify({ themes: themes.slice(0, 200), activeThemeId: null });
   for (const raw of [
     JSON.stringify({ themes, activeThemeId: 'id-200' }),
+    JSON.stringify({ themes: [themes[0], { ...themes[1], type: undefined }] }),
+    JSON.stringify({ themes: [themes[0], { ...themes[1], type: 'unknown' }] }),
     JSON.stringify({ themes: [], extra: '字'.repeat(90000) }),
     '{"themes":',
     JSON.stringify({ themes: {} }),

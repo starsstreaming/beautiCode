@@ -34,3 +34,25 @@ export * from "./star-invitation.js";
 export { buildStarInvitationExpression } from "./star-invitation-renderer.js";
 export { openStarProjectInDefaultBrowser } from "./star-project-browser.js";
 export { STAR_BROWSER_BINDING } from "./star-project.js";
+export {
+  CONTROL_CENTER_BINDING,
+  CONTROL_CENTER_UI_REV,
+  buildControlCenterModalScript,
+  type ControlCenterHostId,
+  type ControlCenterModalOptions,
+} from "./control-center-modal.js";
+export {
+  CONTROL_CENTER_MAX_PAYLOAD_BYTES,
+  createControlCenterBackend,
+  finalizeControlCenterBindingResult,
+  parseControlCenterBindingPayload,
+  resolveControlCenterPreviewFile,
+  resolveDesktopCliBin,
+  resolveDesktopPackageSrcDir,
+  sanitizeControlCenterError,
+  type ControlCenterApplyInput,
+  type ControlCenterHostAdapter,
+  type ControlCenterLiveTheme,
+  type ControlCenterThemeItem,
+  type ControlCenterThemePatch,
+} from "./control-center-backend.js";

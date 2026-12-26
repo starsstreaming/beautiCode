@@ -10,6 +10,7 @@ import { createHealthRunner } from "./health.mjs";
 import { createDoctor } from "./doctor.mjs";
 export { formatDoctor, doctorExitCode } from "./doctor.mjs";
 import { installHostQuickShortcut, removeLinuxQuickShortcut, removeWindowsQuickShortcut } from "./quick-shortcuts.mjs";
+import { writeControlCenterPackagePointer } from "./control-center-pointer.mjs";
 
 export { resolveRegisteredExecutable, writeVerifiedExecutableRecord } from "./windows-host-install.mjs";
 
@@ -355,7 +356,11 @@ export function runAllInstall(options = {}) {
       results.push({ host, outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { command: "install", results, ok: results.some((entry) => entry.outcome === "installed") && !results.some((entry) => entry.outcome === "failed" || entry.outcome === "conflict") };
+  const ok = results.some((entry) => entry.outcome === "installed") && !results.some((entry) => entry.outcome === "failed" || entry.outcome === "conflict");
+  if ((!options.spawnSync || options.writeControlCenterPointer === true) && results.some((entry) => entry.outcome === "installed")) {
+    writeControlCenterPackagePointer({ ...resolved, srcDir: here });
+  }
+  return { command: "install", results, ok };
 }
 
 function inspectDshLinkConflict(options) {
@@ -497,6 +502,9 @@ export function runHostCommand(host, command, options = {}) {
   });
   if (result.status !== 0) {
     throw new Error(`${host} ${command} failed with exit code ${result.status ?? "unknown"}`);
+  }
+  if (command === "install" && (!options.spawnSync || options.writeControlCenterPointer === true)) {
+    writeControlCenterPackagePointer({ ...defaultOptions(options), srcDir: here });
   }
   if (command === "uninstall" && host !== "dsh" && (options.platform || process.platform) === "linux") {
     // Linux clean uninstall also drops our own "(背景)" application entry.
