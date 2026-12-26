@@ -19,6 +19,10 @@ test("seeing the WorkBuddy-app main process does not make it a restartable launc
     stopFreshProcess: async () => { stopped++; return true; },
     launchWithCdp: async () => { launched++; }, waitForCdp: async () => null } };
   await assert.rejects(() => ensureWorkBuddyCdp(options), { code: "executable-not-found" });
+  const other = path.join(root, "Different.exe");
+  await fs.writeFile(other, "not a WorkBuddy launcher");
+  proc.commandLine = '"' + other + '" --test';
+  await assert.rejects(() => ensureWorkBuddyCdp(options), {code: "executable-not-found"});
   assert.equal(stopped, 0);
   assert.equal(launched, 0);
 });

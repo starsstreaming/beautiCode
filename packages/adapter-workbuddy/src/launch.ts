@@ -164,7 +164,10 @@ export function findWorkBuddyExecutable(
 ): string | null {
   for (const candidate of workBuddyInstallCandidates(env, platform)) {
     try {
-      if (fs.existsSync(candidate)) return candidate;
+      if (!fs.statSync(candidate).isFile()) continue;
+      if (platform === "win32" &&
+          path.win32.basename(fs.realpathSync.native(candidate)).toLowerCase() !== "workbuddy.exe") continue;
+      return candidate;
     } catch {
       /* ignore */
     }
@@ -445,8 +448,17 @@ function parseExecutableFromCommand(commandLine: string): string | null {
   const candidate = quoted?.[1] ?? commandLine.split(/\s+/)[0];
   // WorkBuddy-app.exe is evidence of a running desktop, not the user
   // launcher. Never stop a healthy process if we cannot relaunch it safely.
-  if (!candidate || path.win32.basename(candidate).toLowerCase() === "workbuddy-app.exe") return null;
-  try { return fs.statSync(candidate).isFile() ? candidate : null; }
+  if (!candidate || !path.isAbsolute(candidate)) return null;
+  try {
+    if (!fs.statSync(candidate).isFile()) return null;
+    const resolved = fs.realpathSync.native(candidate);
+    const name = path.basename(resolved).toLowerCase();
+    if (name === "workbuddy-app.exe") return null;
+    if (process.platform === "win32" || candidate.toLowerCase().endsWith(".exe")) {
+      return name === "workbuddy.exe" ? resolved : null;
+    }
+    return candidate;
+  }
   catch { return null; }
 }
 
