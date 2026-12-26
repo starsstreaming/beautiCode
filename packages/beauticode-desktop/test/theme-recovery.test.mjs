@@ -448,3 +448,51 @@ test("rejects zero-byte referenced managed media in snapshots and tolerates conc
     await fs.rm(ghostDir, { recursive: true, force: true });
   }
 });
+
+test("confirmation rejects same-size media changes after planning without touching the live library", async t => {
+  const {store, save} = await fixture(t);
+  const {id} = await save("Recover me", {bytes: pngB});
+  const {id: keep} = await save("Keep me");
+  const snapshot = await snapshotAfter(store, staged => fs.rm(path.join(staged, id), {recursive: true}));
+  const dir = path.join(store.paths.snapshotsDir, snapshot, id);
+  const {background} = await readJson(path.join(dir, "background.json"));
+  const file = path.join(dir, background.image);
+  const original = await fs.readFile(file);
+  const changed = Buffer.from(original);
+  changed[changed.length - 1] ^= 1;
+  const before = await fs.readFile(path.join(store.paths.savedDir, keep, "theme.json"));
+
+  const mkdir = fs.mkdir;
+  let replaced = false;
+  t.mock.method(fs, "mkdir", async (target, ...args) => {
+    const result = await mkdir(target, ...args);
+    if (path.basename(target) === id && path.basename(path.dirname(target)) === "next") {
+      await fs.writeFile(file, changed);
+      replaced = true;
+    }
+    return result;
+  });
+  await assert.rejects(recoverDeleted(store, {snapshot, ids: [id], confirm: true}), /恢复校验失败/);
+  assert.equal(replaced, true);
+  assert.deepEqual(await fs.readdir(store.paths.savedDir), [keep]);
+  assert.deepEqual(await fs.readFile(path.join(store.paths.savedDir, keep, "theme.json")), before);
+  assert.deepEqual(await fs.readFile(file), changed);
+  assert.deepEqual(await fs.readdir(store.paths.stagingDir), []);
+});
+
+test("a preview never streams snapshot media to compute confirmation digests", async t => {
+  const {store, save} = await fixture(t);
+  const {id} = await save("Preview");
+  const snapshot = await snapshotAfter(store, staged => fs.rm(path.join(staged, id), {recursive: true}));
+  const dir = path.join(store.paths.snapshotsDir, snapshot, id);
+  const {background} = await readJson(path.join(dir, "background.json"));
+  const file = path.join(dir, background.image);
+  const open = fs.open;
+  let mediaOpens = 0;
+  t.mock.method(fs, "open", (target, ...args) => {
+    if (target === file) mediaOpens++;
+    return open(target, ...args);
+  });
+  assert.deepEqual((await recoverDeleted(store, {snapshot})).items, [{id, action:"restore"}]);
+  assert.equal(mediaOpens, 0);
+});

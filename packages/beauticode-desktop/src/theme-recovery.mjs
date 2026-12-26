@@ -134,7 +134,7 @@ async function copyVerified(src, target, expected) {
     await reader.close();
   }
   const actual = digest.digest("hex");
-  if (written !== expected.size || (expected.hash && actual !== expected.hash) || await hash(target, expected.size) !== actual) {
+  if (written !== expected.size || actual !== expected.hash || await hash(target, expected.size) !== actual) {
     throw new Error("恢复校验失败。");
   }
 }
@@ -308,6 +308,15 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
       bytes += entry.mediaBytes;
       if (bytes > store.maxSavedBytes) throw new Error("已保存主题容量超出上限。");
       restores.push({ id, dir, files: entry.files, meta: entry.meta, manifest: entry.manifest });
+    }
+    // Pin media bytes only for confirmation, after the whole selection
+    // passes quota checks. A same-size rewrite during staging must abort.
+    if (confirm) {
+      for (const entry of restores) {
+        for (const file of entry.files) {
+          file.hash ??= await hash(path.join(entry.dir, file.name), file.size);
+        }
+      }
     }
     return { items, restores, savedInfo };
   }

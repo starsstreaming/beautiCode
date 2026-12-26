@@ -1,9 +1,10 @@
 import fs from "node:fs";
-import { inspectDoctorFiles } from "./doctor-files.mjs";
+import { probeCursorCdpRestriction, inspectDoctorFiles } from "./doctor-files.mjs";
 
 const version = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const messages = {
   UNSUPPORTED: ["当前系统或 Node.js 版本不受支持。", "请使用支持该客户端的系统和 Node.js 22 或更新版本。"],
+  CLIENT_CDP_DISABLED: ["当前安装的客户端官方正式版已禁用 --remote-debugging-port 调试开关，无法通过 CDP 注入背景。", "此为客户端自身构建限制，无需重复配置；请等待官方或插件形态支持。"],
   NOT_INSTALLED: ["未检测到客户端。", "如已安装，请检查安装目录或系统注册信息。"],
   NOT_CONFIGURED: ["尚未检测到 beautiCode 接线。", "确认客户端已安装后，按文档执行该宿主的 install。"],
   RUNTIME_MISSING: ["缺少包内组件或已安装的运行时。", "核对安装包完整性，再为该宿主重新执行 install。"],
@@ -53,6 +54,7 @@ export function classifyDoctor(e) {
   if (e.bundleReady === false) return "RUNTIME_MISSING";
   if (e.state === "conflict" || e.runtime === "invalid" || e.theme === "invalid") return "CONFIG_INVALID";
   if (e.detected === false) return "NOT_INSTALLED";
+  if (e.cdpBlockedByClient === true) return "CLIENT_CDP_DISABLED";
   if (e.configured === false) return "NOT_CONFIGURED";
   if (e.runtime === "missing") return "RUNTIME_MISSING";
   if (e.theme === "missing") return "MEDIA_MISSING";
@@ -85,7 +87,7 @@ export function classifyDoctor(e) {
 function finding(host, evidence) {
   const code = classifyDoctor(evidence);
   const [reason, advice] = messages[code];
-  const actionRequired = !["OK", "CLEARED", "NO_BACKGROUND", "UNVERIFIED"].includes(code);
+  const actionRequired = !["OK", "CLEARED", "NO_BACKGROUND", "UNVERIFIED", "CLIENT_CDP_DISABLED"].includes(code);
   const updateRecommended = ["RUNTIME_DIFFERENT", "UI_CHANGED"].includes(code) || evidence.runtime === "different";
   return { host, code, reason, advice, actionRequired, updateRecommended, evidence };
 }
@@ -108,12 +110,16 @@ export function createDoctor({ hosts, defaultOptions, getHostStatus, detectHostA
           e.bundleReady = status.runtimeReady;
           e.missingComponents = status.missingRuntime.length;
           if (e.configured) Object.assign(e, inspectDoctorFiles(target, resolved));
+          if (target === "cursor" && e.detected) Object.assign(e, probeCursorCdpRestriction(resolved));
           if (e.runtime === "matched") e.matchingPackageVersion = version;
           if (e.bundleReady && (e.configured || target === "dsh")) {
             const health = await runHostHealth(target, options);
             Object.assign(e, evidenceFor(health));
             if (typeof health.reason === "string" && /^probe-(timeout|failed):/.test(health.reason)) {
               e.state = health.reason.split(":")[0];
+            }
+            if (e.cdp === "connected" && e.cdpBlockedByClient === true) {
+              e.cdpBlockedByClient = false;
             }
           }
         }

@@ -79,6 +79,14 @@ test("native npm archive installs offline and runs without workspace modules", a
   assert.deepEqual(report.hosts.map(row => row.host), hosts);
   for (const row of report.hosts) {
     if (linux && ["doubao", "doubaowork"].includes(row.host)) assert.equal(row.code, "UNSUPPORTED");
+    else if (row.host === "cursor" && row.code === "CLIENT_CDP_DISABLED") {
+      // An empty user profile does not hide a system-wide release installation.
+      assert.equal(row.evidence.detected, true);
+      assert.equal(row.evidence.configured, false);
+      assert.equal(row.evidence.cdpBlockedByClient, true);
+      assert.match(row.evidence.clientVersion, /^(?:[3-9]|[1-9]\d+)\.\d+\.\d+(?:\+[\w.-]+)?$/);
+      assert.equal(row.actionRequired, false);
+    }
     else assert.ok(["NOT_CONFIGURED", "NOT_INSTALLED"].includes(row.code), row.host + " " + row.code);
   }
   const md = cli("doctor", "--host", "doubaowork", "--markdown");
