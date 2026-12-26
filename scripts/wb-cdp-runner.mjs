@@ -689,6 +689,7 @@ async function applyAll(c, options = {}) {
   let diskBeforeRestore = null;
   try { diskBeforeRestore = readPersistState(STATE_FILE); }
   catch {
+    delete c.acceptedPersistState;
     log.warn('state-preserved');
     await evaluate(c, 'window.__bcStateReadOnly?.()');
     return { theme, tokens: (scan.rows || []).length, ui };
@@ -739,9 +740,15 @@ return 'default-applied';
   if (diskBeforeRestore && isBlankPersistState(liveBeforeRestore)) {
     try {
       const st = diskBeforeRestore;
-      await evaluate(c, 'window.__bcRestoreState && window.__bcRestoreState(' + JSON.stringify(st) + ')');
+      delete c.acceptedPersistState;
+      const accepted = await evaluate(c, 'window.__bcRestoreState && window.__bcRestoreState(' + JSON.stringify(st) + ')');
+      if (accepted !== true) throw new Error('state-restore-rejected');
+      c.acceptedPersistState = JSON.stringify(st);
       log.info(st.cleared ? 'state-restored-cleared' : 'state-restored-media');
     } catch (e) { log.warn('state-restore-error', safeErrorCode(e)); }
+  } else if (!diskBeforeRestore || (liveBeforeRestore &&
+      JSON.stringify(liveBeforeRestore.themes ?? []) === JSON.stringify(diskBeforeRestore.themes ?? []))) {
+    c.acceptedPersistState ??= JSON.stringify(diskBeforeRestore);
   }
   return { theme, tokens: (scan.rows || []).length, ui };
 }
@@ -767,6 +774,12 @@ function parsePersistState(raw) {
       (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
     throw new Error('背景状态格式无效。');
   }
+  // The renderer cannot round-trip an unrecognised row. Block the entire
+  // write, including settings-only updates, rather than dropping that row.
+  if (value.themes?.some(item => !item || typeof item.path !== 'string' || !item.path.trim() ||
+    (item.type != null && item.type !== 'image' && item.type !== 'video'))) {
+    throw new Error('背景主题记录不完整。');
+  }
   return value;
 }
 
@@ -781,11 +794,23 @@ function readPersistState(file) {
   return parsePersistState(fs.readFileSync(file, 'utf8'));
 }
 
-function writePersistState(file, raw) {
-  parsePersistState(raw);
+function writePersistState(file, raw, page) {
+  const next = parsePersistState(raw);
   // An older renderer can still send its truncated view. Validate the source
   // again at the write boundary before replacing the only on-disk copy.
-  readPersistState(file);
+  const checkAccepted = () => {
+    let current;
+    try { current = readPersistState(file); }
+    catch (error) {
+      if (page) delete page.acceptedPersistState;
+      throw error;
+    }
+    if (page && page.acceptedPersistState !== JSON.stringify(current)) {
+      delete page.acceptedPersistState;
+      throw Object.assign(new Error('配置已变化，请重新载入页面后保存。'), {code: 'BEAUTICODE_STATE_PRESERVED'});
+    }
+  };
+  checkAccepted();
   const tmp = file + '.' + crypto.randomUUID() + '.tmp';
   const handle = fs.openSync(tmp, 'wx', 0o600);
   try {
@@ -793,7 +818,9 @@ function writePersistState(file, raw) {
       fs.writeFileSync(handle, raw);
       fs.fsyncSync(handle);
     } finally { fs.closeSync(handle); }
+    checkAccepted();
     fs.renameSync(tmp, file);
+    if (page) page.acceptedPersistState = JSON.stringify(next);
   } finally { fs.rmSync(tmp, { force: true }); }
 }
 
@@ -853,8 +880,22 @@ function startWatcher(c, state) {
       try { disk = readPersistState(STATE_FILE); }
       catch {
         if (!state.preserveDisk) log.warn('state-preserved');
+        delete c.acceptedPersistState;
         state.preserveDisk = true;
         await evaluate(c, 'window.__bcStateReadOnly?.()');
+        return;
+      }
+      if (c.acceptedPersistState !== JSON.stringify(disk)) {
+        // Never retry a stale settings sample after the user repairs the file.
+        // Resume only after this page accepts the recovered library.
+        delete c.acceptedPersistState;
+        const ok = disk && await evaluate(c, 'window.__bcRestoreState?.(' + JSON.stringify(disk) + ')');
+        if (ok === true) {
+          c.acceptedPersistState = JSON.stringify(disk);
+          state.lastPersist = null;
+        } else {
+          await evaluate(c, 'window.__bcStateReadOnly?.()');
+        }
         return;
       }
       state.preserveDisk = false;
@@ -879,7 +920,7 @@ function startWatcher(c, state) {
       if (v.persist && v.persist !== state.lastPersist) {
         if (!blankLive) {
           fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-          writePersistState(STATE_FILE, v.persist);
+          writePersistState(STATE_FILE, v.persist, c);
           log.info('state-saved');
           if (pendingNameDiagnostic) {
             const pending = pendingNameDiagnostic;

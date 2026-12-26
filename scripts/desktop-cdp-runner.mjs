@@ -139,6 +139,13 @@ function parsePersistState(raw) {
       (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
     throw new Error('背景状态格式无效。');
   }
+  // The renderer cannot round-trip an unrecognised row. Block the entire
+  // write, including settings-only updates, rather than dropping that row.
+  if (value.themes?.some(item => !item || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' ||
+    typeof item.path !== 'string' || !item.path.trim() ||
+    (item.type !== 'image' && item.type !== 'video' && !(item.type === 'scene' && args.host === 'doubaowork')))) {
+    throw new Error('背景主题记录不完整。');
+  }
   return value;
 }
 
@@ -159,11 +166,23 @@ function readPersistState(file) {
   }
 }
 
-function writePersistState(file, raw) {
-  parsePersistState(raw);
+function writePersistState(file, raw, page) {
+  const next = parsePersistState(raw);
   // Preserve oversized, >200-theme, or corrupt on-disk state.json rather than
   // replacing the only copy with a smaller live snapshot.
-  readPersistState(file);
+  const checkAccepted = () => {
+    let current;
+    try { current = readPersistState(file); }
+    catch (error) {
+      if (page) delete page.acceptedPersistState;
+      throw error;
+    }
+    if (page && page.acceptedPersistState !== JSON.stringify(current)) {
+      delete page.acceptedPersistState;
+      throw Object.assign(new Error('配置已变化，请重新载入页面后保存。'), {code: 'BEAUTICODE_STATE_PRESERVED'});
+    }
+  };
+  checkAccepted();
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
   const handle = fs.openSync(tmp, 'wx', 0o600);
   try {
@@ -176,7 +195,9 @@ function writePersistState(file, raw) {
   }
   fs.closeSync(handle);
   try {
+    checkAccepted();
     fs.renameSync(tmp, file);
+    if (page) page.acceptedPersistState = JSON.stringify(next);
   } catch (error) {
     try { fs.unlinkSync(tmp); } catch {}
     throw error;
@@ -468,7 +489,7 @@ async function buildCatalog() {
 }
 
 function galleryPage() {
-  return `<!doctype html><html lang="zh"><meta charset="utf-8"><title>beautiCode 皮肤中心</title><style>body{margin:0;background:#101114;color:#eee;font:14px system-ui}header{padding:18px 22px;border-bottom:1px solid #333}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;padding:20px}.card{padding:0;overflow:hidden;border:1px solid #444;border-radius:14px;background:#242424;color:inherit;text-align:left}.card img,.card video{display:block;width:100%;aspect-ratio:16/10;object-fit:cover}.card span{display:block;padding:10px}#msg{padding:10px 22px;color:#aaa}</style><header><b>beautiCode 皮肤中心</b><div>${spec.displayName} · 选择后自动保存主题</div></header><div id="msg">正在读取…</div><main id="grid"></main><script>var token=${JSON.stringify(galleryToken)};fetch('/api/catalog?t='+token).then(r=>r.json()).then(d=>{msg.textContent='共 '+d.skins.length+' 款';d.skins.forEach(s=>{var b=document.createElement('button');b.className='card';var m=document.createElement('img');m.src='/media?id='+s.id+'&t='+token;m.loading='lazy';m.alt='';var n=document.createElement('span');n.textContent=s.name;b.append(m,n);b.onclick=()=>{msg.textContent='正在应用「'+s.name+'」…';fetch('/apply',{method:'POST',headers:{'content-type':'application/json','x-beauticode-media-token':token},body:JSON.stringify({id:s.id})}).then(r=>r.json()).then(v=>{msg.textContent=v.ok?'已应用「'+s.name+'」':v.error})};grid.appendChild(b)})})</script></html>`;
+  return `<!doctype html><html lang="zh"><meta charset="utf-8"><title>beautiCode 皮肤中心</title><style>body{margin:0;background:#101114;color:#eee;font:14px system-ui}header{padding:18px 22px;border-bottom:1px solid #333}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;padding:20px}.card{padding:0;overflow:hidden;border:1px solid #444;border-radius:14px;background:#242424;color:inherit;text-align:left}.card img,.card video{display:block;width:100%;aspect-ratio:16/10;object-fit:cover}.card span{display:block;padding:10px}#msg{padding:10px 22px;color:#aaa}</style><header><b>beautiCode 皮肤中心</b><div>${spec.displayName} · 选择后应用到当前窗口，保存状态另行确认</div></header><div id="msg">正在读取…</div><main id="grid"></main><script>var token=${JSON.stringify(galleryToken)};fetch('/api/catalog?t='+token).then(r=>r.json()).then(d=>{msg.textContent='共 '+d.skins.length+' 款';d.skins.forEach(s=>{var b=document.createElement('button');b.className='card';var m=document.createElement('img');m.src='/media?id='+s.id+'&t='+token;m.loading='lazy';m.alt='';var n=document.createElement('span');n.textContent=s.name;b.append(m,n);b.onclick=()=>{msg.textContent='正在应用「'+s.name+'」…';fetch('/apply',{method:'POST',headers:{'content-type':'application/json','x-beauticode-media-token':token},body:JSON.stringify({id:s.id})}).then(r=>r.json()).then(v=>{msg.textContent=v.ok?'已应用「'+s.name+'」'+(v.saved?'，主题已保存':'，未确认保存，请检查主题列表。'):v.error})};grid.appendChild(b)})})</script></html>`;
 }
 
 function isLoopbackHost(value) {
@@ -551,7 +572,8 @@ function startGallery() {
             fs.rmSync(download.tempDir, { recursive: true, force: true });
             if (committed || !hadPrevious) fs.rmSync(backup, { force: true });
           }
-          response.end(JSON.stringify({ ok: true }));
+          const saved = await connection.confirmGallerySave?.(persistent).catch(() => false) ?? false;
+          response.end(JSON.stringify({ ok: true, applied: true, saved, saveStatus: saved ? 'saved' : 'unconfirmed' }));
         } catch (error) { response.writeHead(500).end(JSON.stringify({ ok: false, error: error.message })); }
       }))(request, response));
       return;
@@ -576,7 +598,8 @@ async function applyRuntime(connection, galleryUrl) {
     reportRuntimeDiagnosis(result === 'no-anchor' ? 'host-ui-updated' : 'anchor-text-mismatch');
     throw new Error(`DOM 兼容检查失败：${result}`);
   }
-  if (result === 'ok') {
+  if (result === 'ok' || (result === 'already-installed' && connection.acceptedPersistState === undefined)) {
+    delete connection.acceptedPersistState;
     let state = null;
     try {
       state = readPersistState(stateFile);
@@ -586,7 +609,11 @@ async function applyRuntime(connection, galleryUrl) {
       reportRuntimeDiagnosis('ready');
       return result;
     }
-    if (state) await evaluate(connection, `window.__bcDesktopRestoreState(${JSON.stringify(state)})`);
+    if (state && await evaluate(connection, `window.__bcDesktopRestoreState(${JSON.stringify(state)})`) !== true) {
+      await evaluate(connection, 'window.__bcDesktopStateReadOnly?.()');
+      return result;
+    }
+    connection.acceptedPersistState = JSON.stringify(state);
     reportRuntimeDiagnosis('ready');
   }
   return result;
@@ -661,10 +688,30 @@ async function runSession(endpoint, handoff) {
       })`);
       if (typeof snapshot.raw !== 'string') { lastDirty = 0; return; }
       if (snapshot.dirty === lastDirty) return;
-      writePersistState(stateFile, snapshot.raw);
+      if (connection.acceptedPersistState === undefined) {
+        // Drop the rejected page sample. Only re-enable writes after a
+        // successful restore and a new read of the renderer state.
+        const repaired = readPersistState(stateFile);
+        if (!repaired || await evaluate(connection, `window.__bcDesktopRestoreState(${JSON.stringify(repaired)})`) !== true) {
+          throw Object.assign(new Error('state-not-restored'), {code:'BEAUTICODE_STATE_PRESERVED'});
+        }
+        connection.acceptedPersistState = JSON.stringify(repaired);
+        lastDirty = snapshot.dirty;
+        failedSaveDirty = null;
+        return;
+      }
+      writePersistState(stateFile, snapshot.raw, connection);
       lastDirty = snapshot.dirty;
       failedSaveDirty = null;
     }
+
+    connection.confirmGallerySave = async file => {
+      if (activeConnection !== connection || connection.acceptedPersistState === undefined) return false;
+      await flushState();
+      const disk = readPersistState(stateFile);
+      return activeConnection === connection && connection.acceptedPersistState === JSON.stringify(disk) &&
+        disk?.wallpaper === file && disk.themes?.some(t => t.id === disk.activeThemeId && t.path === file) === true;
+    };
 
     async function flushBackgroundSwitches(switches) {
       if (!Array.isArray(switches)) return;

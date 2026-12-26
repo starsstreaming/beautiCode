@@ -459,3 +459,21 @@ test("audit: post-commit snapshot cleanup failure must not report a committed ap
   assert.equal(result.cleanupPending, true);
   assert.equal(result.themes.find(x => x.current)?.id, ids[0]);
 });
+
+for (const host of ["cursor", "doubao", "doubaowork", "workbuddy"]) {
+  test(host + " rejects an offline apply if a sibling cannot be restored on startup", async t => {
+    const {temp, from} = await fixture(t);
+    const store = openLibrary(host, temp);
+    const good = {id:"good", name:"Good", path:path.join(from,"晨光.png"), type:"image"};
+    // Invalid local image paths already fail synchronously during inspection.
+    // Scenes bypass media probing, so verify the host's scene contract at commit.
+    const bad = {id:"bad", name:"Lost", path:"", type:"scene"};
+    for (const sibling of [bad, ...(host === "doubaowork" ? [] : [{...bad, path:"scene"}])]) {
+      const body = JSON.stringify({themes:[good,sibling]});
+      await fs.writeFile(store.stateFile, body);
+      const {view} = await inspectLibrary(store,host);
+      await assert.rejects(changeLibrary(store,host,{revision:view.revision, action:"apply", ids:["good"]}), /主题记录/);
+      assert.equal(await fs.readFile(store.stateFile,"utf8"), body);
+    }
+  });
+}
