@@ -193,3 +193,24 @@ test("the kernel guard spans processes and is released on abrupt owner exit", { 
   const next = await acquireFileLock(file, { staleMs: 1000 });
   await next.release();
 });
+
+test("an older writer swapping the stale file at the retirement boundary keeps its lease", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-legacy-race-"));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const file = path.join(root, "store.lock");
+  await writeStaleOwner(file, "stale");
+  const active = existingOwner(process.pid);
+  const move = fs.rename.bind(fs);
+  let swapped = false;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (from === file && !swapped) {
+      swapped = true;
+      await fs.unlink(file);
+      await fs.writeFile(file, active, {flag: "wx"});
+    }
+    return move(from, to);
+  });
+  await assert.rejects(acquireFileLock(file, {staleMs: 1000}), /running/);
+  assert.equal(swapped, true);
+  assert.equal(await fs.readFile(file, "utf8"), active);
+});
