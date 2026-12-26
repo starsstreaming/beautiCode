@@ -56,6 +56,37 @@ function repairHarness() {
   return {ops, actions, row, spec, advance:ms=>{time+=ms;}};
 }
 
+for (const mode of ['once','persistent','changed','late','closed','new-owner']) {
+  test('repair rechecks stop and launch boundaries: '+mode, async()=>{
+    const {ops,row,spec,actions,advance}=repairHarness();
+    let scans=0;
+    const warnings=[];
+    const controller=new AbortController();
+    ops.signal=controller.signal;
+    ops.listProcesses=async()=>{
+      if(++scans===1)return [row];
+      if(mode==='persistent'||(scans===2 && ['once','new-owner'].includes(mode)))throw Error('unavailable');
+      return mode==='new-owner'?[{...row,pid:77,port:9341}]:[];
+    };
+    if(mode==='changed')ops.executableIdentity=()=>actions.length?'changed':'original';
+    if(mode==='late')advance(9949);
+    ops.pickPort=async()=>{if(mode==='closed')controller.abort();advance(100);return 9341;};
+    const result=await api.repairDesktopProcess(spec,row,{info(){},warn:m=>warnings.push(m)},ops);
+    if(mode==='late'||mode==='closed'){
+      assert.equal(result,'deferred');
+      assert.deepEqual(actions,[]);
+    }else if(mode==='once'){
+      assert.equal(result,'launched');
+      assert.deepEqual(actions,['stop',['launch',row.executablePath,9341,row.argv.slice(1)]]);
+    }else{
+      assert.equal(result,'failed');
+      assert.deepEqual(actions,['stop']);
+      assert.ok(warnings.length>=2);
+      if(mode==='persistent')assert.equal(scans,4);
+    }
+  });
+}
+
 test('Linux repair uses actual argv for profile identity and relaunch',async()=>{
   const {ops,actions,row,spec}=repairHarness();
   assert.equal(await api.repairDesktopProcess(spec,row,undefined,ops),'launched');
