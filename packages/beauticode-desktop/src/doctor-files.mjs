@@ -150,7 +150,7 @@ function inspectCursorBundle(exe, existsFn, realpathFn) {
       break;
     }
   }
-  if (!dir || !head) return null;
+  if (!dir || !head) return { exe, blocked: false, clientVersion: null };
   const pkg = readObject(path.join(dir, "resources", "app", "package.json"));
   const product = readObject(path.join(dir, "resources", "app", "product.json"));
   // Missing metadata may fall back to product.json. An invalid primary
@@ -211,11 +211,10 @@ export function inspectCursorCdpRestriction(options) {
   const local = env.LOCALAPPDATA || (linux ? xdgDir(env, "XDG_DATA_HOME", home, [".local", "share"]) : path.join(home, "AppData", "Local"));
   const base = path.join(local, "beautiCode");
   const canonicalKey = (file) => {
-    try {
-      return path.resolve(realpathFn(file)).toLowerCase();
-    } catch {
-      return path.resolve(file).toLowerCase();
-    }
+    let resolved;
+    try { resolved = path.resolve(realpathFn(file)); }
+    catch { resolved = path.resolve(file); }
+    return platform === "win32" ? resolved.toLowerCase() : resolved;
   };
 
   // A verified executable.json identifies the effective installation directly.
