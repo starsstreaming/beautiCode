@@ -374,8 +374,8 @@ export async function listRecoverySnapshots(store) {
   const out = [];
   for (const item of backups) {
     const snapDir = path.join(root, item.snapshot);
-    const snapInfo = await directory(snapDir, false);
-    if (!snapInfo) continue;
+    const snapInfo = await lstatOrNull(snapDir);
+    if (!snapInfo?.isDirectory() || snapInfo.isSymbolicLink()) continue;
     const ids = (await fs.readdir(snapDir).catch(() => [])).sort().slice(0, 512);
     const themes = [];
     for (const id of ids) {
@@ -386,8 +386,11 @@ export async function listRecoverySnapshots(store) {
       }
       if (bundled.has(key(id))) continue;
       const themeDir = path.join(snapDir, id);
-      const themeInfo = await directory(themeDir, false);
-      if (!themeInfo) continue;
+      const themeInfo = await lstatOrNull(themeDir).catch(error => {
+        if (error.code === "ENOTDIR") return null;
+        throw error;
+      });
+      if (!themeInfo?.isDirectory() || themeInfo.isSymbolicLink()) continue;
       let name = id;
       const metaPath = path.join(themeDir, SAVED_META_NAME);
       try {

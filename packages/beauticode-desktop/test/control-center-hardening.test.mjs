@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CONTROL_CENTER_UI_REV,
   buildControlCenterModalScript,
@@ -74,6 +74,7 @@ test("Review-1: backup & backup-config unify and detached spawn failures never r
 
   const failBackend = createControlCenterBackend({
     host: "codex",
+    dataRoot: root,
     desktopSrcDir,
     applyCurrentHostTheme: async () => ({ ok: true }),
     clearBackground: async () => ({ ok: true }),
@@ -87,10 +88,12 @@ test("Review-1: backup & backup-config unify and detached spawn failures never r
   const repairFail = await failBackend.handle({ action: "repair", payload: { action: "install-all" } });
   assert.equal(repairFail.ok, false);
   assert.equal(repairFail.reconnecting, undefined);
+  assert.equal((await failBackend.handle({ action: "repair-status" })).receipt?.state, "failed");
   assert.match(String(repairFail.error), /无法启动后台修复进程/);
 
   const okBackend = createControlCenterBackend({
     host: "codex",
+    dataRoot: root,
     desktopSrcDir,
     applyCurrentHostTheme: async () => ({ ok: true }),
     clearBackground: async () => ({ ok: true }),
@@ -189,13 +192,13 @@ test("Review-5: WorkBuddy desktopState aligns Windows APPDATA, macOS Application
   assert.equal(linuxDefaultWb.stateFile, "/home/demo/.config/beauticode/state.json");
 });
 
-test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> rev 10 hot-update in headless browser", async (t) => {
+test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> rev 11 hot-update in headless browser", async (t) => {
   const browser = findHeadlessBrowser();
   if (!browser) {
     t.skip("No headless Edge/Chromium binary found");
     return;
   }
-  assert.equal(CONTROL_CENTER_UI_REV, 10);
+  assert.equal(CONTROL_CENTER_UI_REV, 11);
   const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-rev36-edge-"));
   const port = await new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -317,8 +320,8 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> r
   assert.equal(evalRes.exceptionDetails, undefined);
   const v = evalRes.result?.value;
   assert.equal(v.res, "ok");
-  assert.equal(v.oldDisposed, true, "rev 10 must cleanly dispose old rev 9 modal on hot-update");
-  assert.equal(v.newRev, 10);
+  assert.equal(v.oldDisposed, true, "rev 11 must cleanly dispose old rev 9 modal on hot-update");
+  assert.equal(v.newRev, 11);
   assert.equal(v.cxCanFav, true);
   assert.equal(v.cxCanEdit, true);
   assert.equal(v.dshCanFav, true);
@@ -390,4 +393,53 @@ test("pointer rejects redirected application roots before creating any descendan
   await fsp.symlink(other, path.join(app, "control-center"), process.platform === "win32" ? "junction" : "dir");
   assert.equal(writeControlCenterPackagePointer(options), null);
   assert.deepEqual(await fsp.readdir(other), []);
+});
+
+test("detached repair results survive backend replacement and report only host outcomes", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-repair-receipt-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const exits = [];
+  const src = path.join(root, "src");
+  await fsp.mkdir(src);
+  await fsp.mkdir(path.join(root, "bin"));
+  await fsp.writeFile(path.join(src, "index.mjs"), "");
+  await fsp.writeFile(path.join(root, "bin", "beauticode-desktop.mjs"), 'throw new Error("fixture only");');
+  const fixture = path.join(src, "control-actions.mjs");
+  await fsp.writeFile(fixture, `
+    export async function executeRepairAction(request) {
+      if (request.action === "install-host") return { ok:true, status:"ready", diagnosis:{hosts:[{host:request.host, code:"OK"}]} };
+      await new Promise(r => setTimeout(r, 200));
+      return { ok:false, status:"partial-failed", diagnosis:{hosts:[
+        {host:"codex",code:"OK",reason:"personal path"}, {host:"cursor",code:"GUARDIAN_FAILED"}]} };
+    }`);
+  const make = () => createControlCenterBackend({
+    host:"codex", desktopSrcDir:src, dataRoot:root,
+    spawnDetached: (exe, args, options) => {
+      assert.equal(args[1], pathToFileURL(fixture).href);
+      assert.equal(options.cwd, path.join(root, "bin"));
+      const child = spawn(exe, args, options);
+      exits.push(new Promise(resolve => child.once("close", resolve)));
+      return child;
+    },
+  });
+  for (const action of ["install-all", "install-host"]) {
+    const start = await make().handle({action:"repair",payload:{action,host:"codex"}});
+    assert.equal(start.reconnecting, true, action + JSON.stringify(start));
+    const replacement = make();
+    const read = async () => (await replacement.handle({action:"repair-status"})).receipt;
+    let receipt = await read();
+    if (action === "install-all") {
+      assert.equal(receipt.state, "pending");
+      const duplicate = await replacement.handle({action:"repair",payload:{action}});
+      assert.equal(duplicate.ok, false);
+    }
+    for (let i = 0; i < 160 && receipt.state === "pending"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      receipt = await read();
+    }
+    assert.equal(receipt.state, action === "install-all" ? "partial-failed" : "ready");
+    assert.deepEqual(receipt.hosts.map(row => row.code), action === "install-all" ? ["OK","GUARDIAN_FAILED"] : ["OK"]);
+    assert.doesNotMatch(JSON.stringify(receipt), /personal path/);
+  }
+  assert.deepEqual(await Promise.all(exits), [0, 0]);
 });

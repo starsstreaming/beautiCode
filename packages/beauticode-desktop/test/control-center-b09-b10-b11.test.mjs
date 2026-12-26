@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   BackgroundStore,
   buildControlCenterModalScript,
-} from "../dist/index.js";
+} from "../../core/dist/index.js";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -387,7 +387,10 @@ test("B08 / Review-5 rework: DSH controlCenterPreview uses instance dataRoot for
   const savedDsh = await dshStore.saveCurrentTheme("自定义根DSH主题");
 
   // Default env data root points to an unrelated directory containing ONLY a Codex theme (no DSH themes!).
-  const defaultLocal = path.join(dir, "default-local");
+  t.mock.method(os, "homedir", () => dir);
+  const defaultLocal = process.platform === "darwin"
+    ? path.join(dir, "Library", "Application Support")
+    : path.join(dir, "default-local");
   const codexStore = new BackgroundStore({ root: path.join(defaultLocal, "beautiCode", "hosts", "codex") });
   await codexStore.init();
   await codexStore.commitImport({ type: "image", imagePath: img, source: "managed" });

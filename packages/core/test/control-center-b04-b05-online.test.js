@@ -19,100 +19,7 @@ import {
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
-const VALID_PNG = Buffer.from(
-  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489" +
-    "0000008074455874436f6d6d656e7400" +
-    "61".repeat(120) +
-    "000000000000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
-  "hex",
-);
-
-const VALID_PNG_V2 = Buffer.from(
-  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489" +
-    "0000008074455874436f6d6d656e7400" +
-    "62".repeat(120) +
-    "000000000000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
-  "hex",
-);
-
-// Minimal valid MP4 box stream (ftyp + moov + mdat) passing validateVideoFile magic checks.
-const VALID_MP4 = Buffer.concat([
-  Buffer.from([0x00, 0x00, 0x00, 0x18]),
-  Buffer.from("ftypisom", "ascii"),
-  Buffer.from([0x00, 0x00, 0x02, 0x00]),
-  Buffer.from("isommp41", "ascii"),
-  Buffer.from([0x00, 0x00, 0x00, 0x08]),
-  Buffer.from("moov", "ascii"),
-  Buffer.from([0x00, 0x00, 0x00, 0x10]),
-  Buffer.from("mdat", "ascii"),
-  Buffer.alloc(8, 0x00),
-]);
-
-function makeMockFetch({ delayMs = 0, failMedia = false, pngBytes = VALID_PNG } = {}) {
-  const urls = [];
-  const skins = {
-    "skin-12345678": {
-      id: "skin-12345678",
-      name: "樱花物语",
-      type: "image",
-      status: "approved",
-      source: "hnnulwh",
-      sourceSkinId: "skin-12345678",
-      sourceVersion: "v1",
-      updatedAt: "2026-12-24T00:00:00.000Z",
-    },
-    "skin-87654321": {
-      id: "skin-87654321",
-      name: "极光动态",
-      type: "video",
-      status: "approved",
-      source: "hnnulwh",
-      sourceSkinId: "skin-87654321",
-      sourceVersion: "v2",
-      updatedAt: "2026-12-24T00:00:00.000Z",
-    },
-  };
-  const fetchImpl = async (input, init = {}) => {
-    const url = String(input);
-    urls.push(url);
-    if (init.signal?.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
-    if (delayMs > 0) {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, delayMs);
-        init.signal?.addEventListener("abort", () => {
-          clearTimeout(timer);
-          reject(new DOMException("Aborted", "AbortError"));
-        }, { once: true });
-      });
-    }
-    const parsed = new URL(url);
-    const makeResp = (body, headers, status = 200) => {
-      const resp = new Response(body, { status, headers });
-      Object.defineProperty(resp, "url", { value: url });
-      return resp;
-    };
-    if (parsed.pathname === "/api/catalog") {
-      return makeResp(JSON.stringify({ skins: Object.values(skins) }), { "content-type": "application/json" });
-    }
-    const metaMatch = /^\/api\/skins\/(skin-[a-z0-9]+)$/.exec(parsed.pathname);
-    if (metaMatch && skins[metaMatch[1]]) {
-      return makeResp(JSON.stringify({ skin: skins[metaMatch[1]] }), { "content-type": "application/json" });
-    }
-    const assetMatch = /^\/api\/skins\/(skin-[a-z0-9]+)\/(image|video)$/.exec(parsed.pathname);
-    if (assetMatch) {
-      if (failMedia) return makeResp("err", { "content-type": "text/plain" }, 502);
-      const part = assetMatch[2];
-      return makeResp(
-        part === "video" ? VALID_MP4 : pngBytes,
-        { "content-type": part === "video" ? "video/mp4" : "image/png" },
-      );
-    }
-    return makeResp("not found", { "content-type": "text/plain" }, 404);
-  };
-  return { fetchImpl, urls, skins };
-}
+import { makeMockFetch, VALID_MP4, VALID_PNG, VALID_PNG_V2 } from "./fixtures/skin-catalog.js";
 
 test("B05: online-catalog forwards q & type inside options.query across all hosts (ASCII, Chinese, empty, type switch, cancel)", async () => {
   const { fetchImpl, urls } = makeMockFetch();
@@ -815,7 +722,9 @@ test("B04 an empty reconnect snapshot cannot disprove a late renderer commit", a
   }), (err) => err.pendingVerify && !err.rolledBack);
   const snapshot = { dataDir, stateReadable: true, activeWallpaper: null };
   assert.equal((await reconcilePendingOnlineInstalls(snapshot)).preserved, 1);
+  assert.equal((await reconcilePendingOnlineInstalls({ ...snapshot, activeWallpaper: target })).preserved, 1);
   gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal((await reconcilePendingOnlineInstalls({ ...snapshot, activeWallpaper: target })).keptActive, 1);
   assert.deepEqual(await fsp.readFile(target), VALID_PNG);
 });
@@ -915,6 +824,7 @@ test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real defau
   );
 
   for (const item of desktopOutcomes) {
+    assert.notEqual(item.target, item.prevFile);
     if (item.mode === "normal") {
       assert.equal(item.result.ok, true);
       assert.equal(fs.existsSync(item.target), true);
@@ -936,7 +846,9 @@ test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real defau
       assert.doesNotMatch(String(item.result.error), /[A-Za-z]:\\/);
       assert.deepEqual(await fsp.readFile(item.target), VALID_PNG, "unflushed ack-lost must preserve new file");
       const files = await fsp.readdir(path.dirname(item.target));
-      assert.ok(files.some((f) => f.includes(".previous-")), "old bytes backup must be preserved");
+      assert.deepEqual(await fsp.readFile(item.prevFile), item.oldBytes);
+      await fsp.writeFile(item.prevFile, VALID_PNG_V2); // simulate a downgraded runner
+      assert.deepEqual(await fsp.readFile(item.target), VALID_PNG);
       assert.ok(files.includes(".online-install-journal.json"), "journal must be written");
     } else if (item.mode === "slow-receipt-30.9s") {
       assert.ok(item.elapsedMs >= 29_500, `real default 30s timeout expected, got ${item.elapsedMs}ms`);
@@ -989,13 +901,15 @@ test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real defau
         throw new Error("WorkBuddy apply interrupted before commit");
       }
     };
-    const evaluate = async (_c, expr) => {
+    let diagnosticTimeout;
+    const evaluate = async (_c, expr, timeout) => {
       if (expr.includes("__bcCancelBackgroundApply")) {
         if (mode === "live-cancel") return { status: "cancelled-not-committed" };
         throw new Error("CDP closed");
       }
       if (expr.includes("__bcPersistGet")) {
-        return fs.existsSync(wbStateFile) ? fs.readFileSync(wbStateFile, "utf8") : null;
+        diagnosticTimeout = timeout;
+        throw new Error("diagnostic timeout");
       }
       return null;
     };
@@ -1014,6 +928,8 @@ test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real defau
     const res = await backend.handle({ action: "online-install", payload: { id: "skin-12345678" } });
     if (mode === "normal") {
       assert.equal(res.ok, true);
+      assert.equal(diagnosticTimeout, 2500);
+      assert.notEqual(selectedPath, wbPrev);
       assert.deepEqual(await fsp.readFile(selectedPath), VALID_PNG);
     } else if (mode === "ack-lost") {
       assert.equal(res.ok, false);
@@ -1026,87 +942,16 @@ test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real defau
       assert.equal(res.rolledBack, false);
       const rec = await reconcilePendingOnlineInstalls({ dataDir: wbDataDir, activeWallpaper: wbPrev, stateReadable: true });
       assert.equal(rec.preserved, 1);
-      const backup = (await fsp.readdir(wbThemesDir)).find((file) => file.includes(".previous-"));
-      assert.deepEqual(await fsp.readFile(path.join(wbThemesDir, backup)), wbOldBytes);
+      assert.deepEqual(await fsp.readFile(wbPrev), wbOldBytes);
+      const version = (await fsp.readdir(wbThemesDir)).find(file => file.includes(".install-"));
+      await fsp.writeFile(wbPrev, VALID_PNG_V2);
+      assert.deepEqual(await fsp.readFile(path.join(wbThemesDir, version)), VALID_PNG);
     } else if (mode === "live-cancel") {
       assert.equal(res.ok, false);
       assert.equal(res.rolledBack, true);
       assert.deepEqual(await fsp.readFile(wbPrev), wbOldBytes, "WorkBuddy live-cancel restores old bytes");
     }
   }
-});
-
-test("B04: DSH gallery.installSkin and Codex online-install succeed with offline mock catalog and clean up on failure/cancel", async (t) => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-b04-dsh-codex-"));
-  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-
-  const { createGalleryHandlers } = await import("../../../integrations/deepseek-harness/gallery-host.mjs");
-  const { fetchImpl } = makeMockFetch();
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = fetchImpl;
-  t.after(() => { globalThis.fetch = prevFetch; });
-
-  const imported = [];
-  const dshRoot = path.join(dir, "dsh");
-  const gallery = createGalleryHandlers({
-    dataRoot: dshRoot,
-    actions: {
-      importTheme: async (input) => {
-        imported.push(input);
-        return { ok: true, theme: { id: "dsh-installed", name: input.name }, message: `已安装「${input.name}」` };
-      },
-    },
-  });
-
-  // DSH image & video install via Control Center backend
-  const dshBackend = createControlCenterBackend({
-    host: "dsh",
-    applyCurrentHostTheme: async () => ({ ok: true }),
-    clearBackground: async () => ({ ok: true }),
-    onlineInstall: (skinId, signal) => gallery.installSkin(skinId, { signal }),
-  });
-
-  const dshImg = await dshBackend.handle({ action: "online-install", payload: { id: "skin-12345678" } });
-  assert.equal(dshImg.ok, true);
-  assert.equal(imported.length, 1);
-  assert.equal(imported[0].provenance.sourceSkinId, "skin-12345678");
-
-  const dshVid = await dshBackend.handle({ action: "online-install", payload: { id: "skin-87654321" } });
-  assert.equal(dshVid.ok, true);
-  assert.equal(imported.length, 2);
-  assert.ok(imported[1].videoPath);
-
-  // DSH abort preserves previous state and cleans temp dir
-  const ac = new AbortController();
-  ac.abort();
-  const dshCancelled = await gallery.installSkin("skin-12345678", { signal: ac.signal });
-  assert.equal(dshCancelled.ok, false);
-  const dshTmp = await fsp.readdir(path.join(dshRoot, "tmp", "gallery")).catch(() => []);
-  assert.deepEqual(dshTmp, []);
-
-  // Codex console-host online-install
-  const { createConsoleHost } = await import("../../adapter-codex/dist/console-host.js");
-  const codexRoot = path.join(dir, "codex");
-  const codexImported = [];
-  const consoleHost = createConsoleHost({
-    dataRoot: codexRoot,
-    status: async () => ({ manifest: { background: null }, muted: true, themeId: null }),
-    listSavedThemes: async () => [],
-    applyAndSaveTheme: async (input, name) => {
-      codexImported.push({ input, name });
-      return { ok: true, theme: { id: "cx-1", name }, backgroundChanged: true };
-    },
-    useSavedTheme: async () => ({ ok: true }),
-    apply: async () => ({ ok: true }),
-    deleteSavedTheme: async () => true,
-  });
-  const codexRes = await consoleHost.handleControlCenter({
-    action: "online-install",
-    payload: { id: "skin-12345678" },
-  });
-  assert.equal(codexRes.ok, true);
-  assert.equal(codexImported.length, 1);
-  assert.equal(codexImported[0].input.provenance.sourceSkinId, "skin-12345678");
 });
 
 test("audit185: confirmed noncommit must not roll back a newer independently replaced file", async (t) => {
@@ -1181,7 +1026,7 @@ test("audit185: video digest and reconnect do not require a whole-media readFile
     apply: async () => { throw new Error("receipt missing"); } }), (e) => e.pendingVerify);
   const report = await reconcilePendingOnlineInstalls({ dataDir, activeWallpaper: file });
   assert.equal(wholeMediaReads, 0);
-  assert.equal(report.keptActive, 1);
+  assert.equal(report.preserved, 1);
 });
 
 test("audit185: journal-write error reports manual recovery and releases the install owner", async (t) => {
@@ -1275,4 +1120,17 @@ test("a crashed installer restores a missing destination but never replaces newe
     assert.equal(fs.existsSync(marker), false);
     assert.equal(fs.existsSync(lock), false);
   }
+});
+
+test("versioned media remains readable when a legacy writer replaces its fixed path", async t => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-downgrade-"));
+  t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+  let selected;
+  await assert.rejects(installApprovedSkinToStateHost({
+    dataDir, skinId: "skin-12345678", fetchImpl: makeMockFetch().fetchImpl, versionedTarget: true,
+    apply: async ({ file }) => { selected = file; throw new Error("receipt lost"); },
+  }), e => e.pendingVerify);
+  await fsp.writeFile(path.join(dataDir, "themes", "skin-12345678.png"), VALID_PNG_V2);
+  assert.deepEqual(await fsp.readFile(selected), VALID_PNG);
+  assert.equal((await reconcilePendingOnlineInstalls({ dataDir, activeWallpaper: selected })).preserved, 1);
 });

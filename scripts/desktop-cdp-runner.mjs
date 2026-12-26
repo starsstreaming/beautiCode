@@ -522,6 +522,7 @@ function installOnlineSkinDesktop(skinId, { connection = activeConnection, signa
       }
     };
     const res = await core.installApprovedSkinToStateHost({
+      versionedTarget: true,
       skinId,
       dataDir: dataRoot,
       hostLabel: spec.displayName,
@@ -649,13 +650,13 @@ function startGallery() {
   });
 }
 
-async function attachPreviewFileDesktop(connection, filePath) {
+async function attachPreviewFileDesktop(connection, filePath, inputId) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await connection.send('DOM.enable');
       let nodeId = 0;
       const evalRes = await connection.send('Runtime.evaluate', {
-        expression: "document.getElementById('beauticode-cc-preview-input')",
+        expression: "document.getElementById(" + JSON.stringify(inputId) + ")",
         returnByValue: false,
       }).catch(() => null);
       const objectId = evalRes?.result?.objectId;
@@ -671,7 +672,7 @@ async function attachPreviewFileDesktop(connection, filePath) {
         const doc = await connection.send('DOM.getDocument', { depth: 1 });
         const q = await connection.send('DOM.querySelector', {
           nodeId: doc.root.nodeId,
-          selector: '#beauticode-cc-preview-input',
+          selector: '#' + inputId,
         });
         nodeId = q.nodeId || q.result?.nodeId || 0;
       }
@@ -762,7 +763,7 @@ async function enableControlCenter(connection) {
       const checked = await validateMedia(filePath);
       return await evaluate(connection, `window.__bcDesktopControlRelinkTheme ? window.__bcDesktopControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`);
     },
-    attachPreviewFile: (filePath) => attachPreviewFileDesktop(connection, filePath),
+    attachPreviewFile: (filePath, inputId) => attachPreviewFileDesktop(connection, filePath, inputId),
     onlineCatalog: async (query, signal) => {
       const skins = await core.listApprovedSkins({ query, signal });
       for (const skin of skins) skinRegistry.set(skin.id, skin);

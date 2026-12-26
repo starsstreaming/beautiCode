@@ -7,7 +7,6 @@ import {
   BackgroundStore,
   createControlCenterBackend,
   mutateLibrary,
-  hostDataRoot,
 } from "../dist/index.js";
 
 const TINY_PNG = Buffer.from(
@@ -30,21 +29,10 @@ test("B03: independent writer edit rejects with conflict while mutateLibrary hol
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "bc-b03-indep-"));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
 
-  const prevLocal = process.env.LOCALAPPDATA;
-  const prevXdg = process.env.XDG_DATA_HOME;
-  process.env.LOCALAPPDATA = tmp;
-  process.env.XDG_DATA_HOME = tmp;
-  t.after(() => {
-    if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = prevLocal;
-    if (prevXdg === undefined) delete process.env.XDG_DATA_HOME;
-    else process.env.XDG_DATA_HOME = prevXdg;
-  });
-
   const img = path.join(tmp, "wall.png");
   await fs.writeFile(img, TINY_PNG);
 
-  const codexRoot = hostDataRoot("codex");
+  const codexRoot = path.join(tmp, "codex");
   const writer1Store = new BackgroundStore({ root: codexRoot });
   await writer1Store.init();
   await writer1Store.commitImport({ type: "image", imagePath: img, source: "managed" });
@@ -70,6 +58,7 @@ test("B03: independent writer edit rejects with conflict while mutateLibrary hol
   // Writer 2 (independent Control Center backend without shared store instance) attempts metadata edit.
   const cc = createControlCenterBackend({
     host: "codex",
+    dataRoot: codexRoot,
     applyCurrentHostTheme: async () => ({ ok: true }),
     clearBackground: async () => ({ ok: true }),
   });

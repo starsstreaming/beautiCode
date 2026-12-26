@@ -1,7 +1,7 @@
 import { CONTROL_CENTER_MODAL_CSS } from "./control-center-styles.js";
 
 export const CONTROL_CENTER_BINDING = "__beauticodeControlCenter" as const;
-export const CONTROL_CENTER_UI_REV = 10;
+export const CONTROL_CENTER_UI_REV = 11;
 
 export type ControlCenterHostId =
   | "codex"
@@ -60,15 +60,18 @@ if (
 try { window.__beauticodeControlCenterDispose?.(); } catch {}
 
 let disposed = false;
+let modalSession = 0;
 const aborter = new AbortController();
 const pending = new Map();
 const thumbCache = new Map();
 const inFlightPreviews = new Map();
 const activeFetchAborters = new Set();
-const reconnectTimers = new Set();
+let repairTimer;
+let repairSeq = 0;
 const previewQueue = [];
 let previewBusy = false;
 let previewEpoch = 0;
+let activePreviewInput = null;
 
 function revokeIfBlob(url) {
   if (typeof url === "string" && url.startsWith("blob:")) {
@@ -189,9 +192,10 @@ root.innerHTML =
           '<span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">' +
             '<button type="button" class="bcc-btn" data-bcc-act="doctor-refresh">重新体检</button>' +
             '<button type="button" class="bcc-btn" data-bcc-act="doctor-copy">复制报告</button>' +
-            '<button type="button" class="bcc-btn bcc-btn-primary" data-bcc-act="repair-all">一键配置 / 修复全部</button>' +
+            (CFG.host === "dsh" ? "" : '<button type="button" class="bcc-btn bcc-btn-primary" data-bcc-act="repair-all">一键配置 / 修复全部</button>') +
           '</span>' +
         '</div>' +
+        '<div class="bcc-doc-advice" data-bcc-receipt role="status" hidden></div>' +
         '<div class="bcc-scroll" data-bcc-doctor-wrap></div>' +
       '</section>' +
       '<section class="bcc-pane" data-bcc-pane="online" hidden>' +
@@ -345,7 +349,7 @@ function callRpc(action, payload = {}, timeoutMs = 45000, externalSignal = null)
   });
 }
 
-async function readPreviewFileAsThumbnail() {
+async function readPreviewFileAsThumbnail(previewInput) {
   const file = previewInput.files && previewInput.files[0];
   if (!file) return null;
   const blobUrl = URL.createObjectURL(file);
@@ -435,6 +439,7 @@ async function drainPreviewQueue() {
   try {
     while (previewQueue.length && !disposed && !root.hidden) {
       const job = previewQueue.shift();
+      let delivery = null;
       if (!job) continue;
       try {
         if (job.epoch !== previewEpoch) continue;
@@ -448,13 +453,19 @@ async function drainPreviewQueue() {
           }
           continue;
         }
-        const res = await callRpc("preview", { host: job.theme.host, themeId: job.theme.id }, 12000);
+        const deliveryId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+        delivery = previewInput.cloneNode(false);
+        delivery.id = "beauticode-cc-preview-" + deliveryId;
+        delivery.hidden = true;
+        document.body.appendChild(delivery);
+        activePreviewInput = delivery;
+        const res = await callRpc("preview", { host: job.theme.host, themeId: job.theme.id, deliveryId }, 12000);
         if (disposed || job.epoch !== previewEpoch) continue;
         let url = null;
         if (res?.mode === "data-url" && typeof res.dataUrl === "string") {
           url = res.dataUrl;
         } else if (res?.mode === "file-input") {
-          url = await readPreviewFileAsThumbnail();
+          url = await readPreviewFileAsThumbnail(delivery);
         }
         if (url) {
           if (disposed || job.epoch !== previewEpoch) {
@@ -471,7 +482,9 @@ async function drainPreviewQueue() {
         }
       } catch { /* fallback badge remains visible */ }
       finally {
-        inFlightPreviews.delete(job.key);
+        delivery?.remove();
+        if (activePreviewInput === delivery) activePreviewInput = null;
+        if (inFlightPreviews.get(job.key)?.targets === job.targets) inFlightPreviews.delete(job.key);
       }
     }
   } finally {
@@ -506,6 +519,8 @@ function filteredThemes() {
 
 function cancelInFlightPreviews() {
   previewEpoch += 1;
+  activePreviewInput?.remove();
+  activePreviewInput = null;
   previewQueue.length = 0;
   for (const flight of inFlightPreviews.values()) {
     try { flight.controller?.abort(); } catch {}
@@ -534,7 +549,7 @@ function renderLibrary() {
     const card = document.createElement("article");
     card.className = "bcc-card";
     const crossHost = item.host !== CFG.host;
-    const canEdit = !item.builtin && (!crossHost || item.host === "codex" || item.host === "dsh");
+    const canEdit = !item.builtin && (!crossHost || (CFG.host !== "dsh" && (item.host === "codex" || item.host === "dsh")));
     card.dataset.current = String(Boolean(item.current && !crossHost));
     const kindText = item.type === "video" ? "视频" : item.type === "scene" ? "场景" : "图片";
     const sizeText = formatBytes(item.bytes);
@@ -564,7 +579,7 @@ function renderLibrary() {
         '<h3 class="bcc-card-title" title="' + esc(item.name) + '">' + esc(item.name) + '</h3>' +
         '<div class="bcc-meta">' + metaTags + '</div>' +
         '<div class="bcc-card-actions">' +
-          (item.missing && item.relinkable
+          (item.missing && item.relinkable && (!crossHost || CFG.host !== "dsh")
             ? '<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-relink="' + esc(item.id) + '" data-bcc-host="' + esc(item.host) + '" data-bcc-kind="' + esc(item.type) + '">重新关联文件</button>'
             : '<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-apply="' + esc(item.id) + '" data-bcc-host="' + esc(item.host) + '"' + (item.missing ? ' disabled' : '') + '>' + (crossHost ? '应用到 ' + esc(CFG.hostLabel) : (item.current ? '重新应用' : '应用')) + '</button>') +
           (canEdit ? '<button type="button" class="bcc-btn bcc-btn-sm" data-bcc-edit="' + esc(item.id) + '" data-bcc-host="' + esc(item.host) + '">编辑</button>' : '') +
@@ -631,16 +646,17 @@ function renderDoctor() {
     ].filter(Boolean);
 
     const actions = [];
-    if (["NOT_CONFIGURED", "RUNTIME_MISSING", "RUNTIME_DIFFERENT", "GUARDIAN_FAILED", "INJECTION_FAILED", "RESTORE_FAILED", "CONFIG_INVALID", "UI_CHANGED", "OCCLUDED"].includes(row.code)) {
+    const canRepair = CFG.host !== "dsh" || row.host === CFG.host;
+    if (canRepair && ["NOT_CONFIGURED", "RUNTIME_MISSING", "RUNTIME_DIFFERENT", "GUARDIAN_FAILED", "INJECTION_FAILED", "RESTORE_FAILED", "CONFIG_INVALID", "UI_CHANGED", "OCCLUDED"].includes(row.code)) {
       actions.push('<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-repair="install-host" data-bcc-host="' + esc(row.host) + '">一键修复配置</button>');
     }
-    if (["NOT_RUNNING", "STARTING"].includes(row.code) && row.host !== "dsh") {
+    if (canRepair && ["NOT_RUNNING", "STARTING"].includes(row.code) && row.host !== "dsh") {
       actions.push('<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-repair="quick-launch" data-bcc-host="' + esc(row.host) + '">背景版启动</button>');
     }
     if (row.code === "MEDIA_MISSING") {
       actions.push('<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-jump-missing="true">去主题库重连</button>');
     }
-    if (!["NOT_INSTALLED", "UNSUPPORTED", "NOT_CONFIGURED", "CLIENT_CDP_DISABLED"].includes(row.code)) {
+    if (canRepair && !["NOT_INSTALLED", "UNSUPPORTED", "NOT_CONFIGURED", "CLIENT_CDP_DISABLED"].includes(row.code)) {
       actions.push('<button type="button" class="bcc-btn bcc-btn-sm" data-bcc-repair="backup" data-bcc-host="' + esc(row.host) + '">备份配置</button>');
     }
     if (row.code === "UNVERIFIED") {
@@ -673,7 +689,7 @@ function renderOnline() {
   if (state.onlineState === "loading") {
     const el = document.createElement("div");
     el.className = "bcc-empty";
-    el.innerHTML = '<strong>正在连接外部皮肤站…</strong><span>最多等待 6 秒，超时自动停止，不会阻塞本地功能。</span>';
+    el.innerHTML = '<strong>正在连接外部皮肤站…</strong><span>最多等待 30 秒，超时自动停止，不会阻塞本地功能。</span>';
     onlineWrap.appendChild(el);
     return;
   }
@@ -717,12 +733,42 @@ let onlineSeq = 0;
 let onlineAbort = null;
 let doctorAbort = null;
 
-function schedulePostRepairRecheck() {
-  const timer = setTimeout(() => {
-    reconnectTimers.delete(timer);
-    if (!disposed && !root.hidden) void loadDoctor(false, true);
-  }, 4000);
-  reconnectTimers.add(timer);
+function replaceDiagnosis(report) {
+  doctorSeq += 1;
+  doctorAbort?.abort();
+  state.doctor = report;
+  state.doctorReportText = "";
+}
+
+async function schedulePostRepairRecheck(follow = true) {
+  if (CFG.host === "dsh" || disposed || root.hidden) return;
+  const seq = ++repairSeq;
+  clearTimeout(repairTimer);
+  const line = root.querySelector("[data-bcc-receipt]");
+  const poll = () => { repairTimer = setTimeout(() => void schedulePostRepairRecheck(true), 4000); };
+  try {
+    const { receipt } = await callRpc("repair-status", {}, 5000);
+    if (seq !== repairSeq || disposed || root.hidden) return;
+    if (!receipt) {
+      line.hidden = true;
+      if (follow) void loadDoctor(false, true);
+      return;
+    }
+    const labels = { pending:"执行中", ready:"已完成", failed:"失败", "partial-failed":"部分失败",
+      "installed-pending-verify":"已安装，待核实", "guardian-not-ready":"守护尚未就绪",
+      "client-blocked":"客户端阻止接入", "all-skipped":"全部跳过", unverified:"未收到结果，请重新体检" };
+    const rows = (receipt.hosts || []).map(row => (CFG.hostLabels[row.host] || row.host) + " " + row.code);
+    line.textContent = "上次后台修复（" + new Date(receipt.at).toLocaleString() + "）" +
+      (labels[receipt.state] || "待核实") + (rows.length ? " · " + rows.join("、") : "");
+    line.hidden = false;
+    if (receipt.state === "pending") poll();
+    else if (follow) void loadDoctor(false, true);
+  } catch {
+    if (seq !== repairSeq || disposed || root.hidden || !follow) return;
+    line.hidden = false;
+    line.textContent = "暂时无法获取后台修复结果，将在重连后重新查询。";
+    poll();
+  }
 }
 
 async function loadLibrary() {
@@ -748,6 +794,7 @@ async function loadDoctor(silent = false, force = false) {
   doctorAbort = ac;
   if (!silent) {
     state.doctor = null;
+    state.doctorReportText = "";
     renderDoctor();
     setToast("正在体检全部 6 个宿主…");
   }
@@ -782,7 +829,7 @@ async function loadOnline() {
   state.onlineError = "";
   renderOnline();
   try {
-    const res = await callRpc("online-catalog", { q: onlineInput.value.trim(), type: state.onlineType }, 8000, ac.signal);
+    const res = await callRpc("online-catalog", { q: onlineInput.value.trim(), type: state.onlineType }, 32000, ac.signal);
     if (seq !== onlineSeq || disposed || root.hidden) return;
     state.onlineSkins = Array.isArray(res.skins) ? res.skins : [];
     state.onlineCanInstall = res.canInstall !== false;
@@ -863,8 +910,10 @@ function openEditModal(theme) {
 }
 
 async function openSnapshotsModal() {
+  const session = modalSession;
   await runBusy("正在查询可恢复主题快照…", async () => {
     const res = await callRpc("snapshots", { host: CFG.host }, 15000);
+    if (disposed || root.hidden || session !== modalSession) return;
     const list = Array.isArray(res.snapshots) ? res.snapshots : [];
     openSubmodal(
       '<h3>回收站（可恢复已删除主题）</h3>' +
@@ -894,7 +943,7 @@ async function openSnapshotsModal() {
           closeSub();
           await runBusy("正在恢复已删除主题…", async () => {
             const out = await callRpc("recover", { host: CFG.host, snapshot }, 30000);
-            if (out?.diagnosis) { state.doctor = out.diagnosis; updateHealthDot(); if (state.tab === "doctor") renderDoctor(); }
+            if (out?.diagnosis) { replaceDiagnosis(out.diagnosis); updateHealthDot(); if (state.tab === "doctor") renderDoctor(); }
             setToast(out.message || "已恢复主题。", out?.noChange ? "info" : "ok");
             await loadLibrary();
           });
@@ -905,8 +954,10 @@ async function openSnapshotsModal() {
 }
 
 async function importFlow(kind) {
+  const session = modalSession;
   await runBusy("正在打开系统文件选择器…", async () => {
     const picked = await callRpc("pick", { kind }, 0);
+    if (disposed || root.hidden || session !== modalSession) return;
     if (picked?.cancelled) {
       setToast("已取消文件选择。");
       return;
@@ -964,7 +1015,7 @@ async function runBusy(message, fn) {
       ? error.payload
       : null;
     if (payload?.diagnosis) {
-      state.doctor = payload.diagnosis;
+      replaceDiagnosis(payload.diagnosis);
       updateHealthDot();
       renderDoctor();
     }
@@ -1043,8 +1094,8 @@ root.addEventListener("click", (ev) => {
     } else if (act === "repair-all") {
       void runBusy("正在一键配置并修复本机全部已安装宿主…", async () => {
         const res = await callRpc("repair", { action: "install-all" }, 120000);
-        if (res.diagnosis) { state.doctor = res.diagnosis; updateHealthDot(); renderDoctor(); }
-        setToast(res.message || "已完成一键配置。", res.warnings?.length ? "info" : "ok");
+        if (res.diagnosis) { replaceDiagnosis(res.diagnosis); updateHealthDot(); renderDoctor(); }
+        setToast(res.message || "已完成一键配置。", res.reconnecting || res.warnings?.length ? "info" : "ok");
         if (res.reconnecting) {
           schedulePostRepairRecheck();
         }
@@ -1124,8 +1175,8 @@ root.addEventListener("click", (ev) => {
     const host = repairBtn.dataset.bccHost;
     void runBusy("正在执行修复操作…", async () => {
       const res = await callRpc("repair", { action, host }, 120000);
-      if (res.diagnosis) { state.doctor = res.diagnosis; updateHealthDot(); renderDoctor(); }
-      setToast(res.message || "操作完成。", res.warnings?.length ? "info" : "ok");
+      if (res.diagnosis) { replaceDiagnosis(res.diagnosis); updateHealthDot(); renderDoctor(); }
+      setToast(res.message || "操作完成。", res.reconnecting || res.warnings?.length ? "info" : "ok");
       if (res.reconnecting) {
         schedulePostRepairRecheck();
       }
@@ -1175,8 +1226,10 @@ function open(opts = {}) {
   shell.setAttribute("aria-modal", "true");
   const nextTab = opts?.tab === "doctor" || opts?.tab === "online" ? opts.tab : "library";
   switchTab(nextTab);
+  void schedulePostRepairRecheck(false);
+  const session = modalSession;
   void loadLibrary().then(() => {
-    if (!state.doctor && nextTab !== "doctor") void loadDoctor(true, false);
+    if (session === modalSession && !disposed && !root.hidden && !state.doctor && nextTab !== "doctor") void loadDoctor(true, false);
   });
   searchInput.focus();
   return true;
@@ -1184,6 +1237,9 @@ function open(opts = {}) {
 
 function close() {
   if (root.hidden) return;
+  modalSession += 1;
+  repairSeq += 1;
+  clearTimeout(repairTimer);
   librarySeq += 1;
   doctorSeq += 1;
   onlineSeq += 1;
@@ -1212,13 +1268,14 @@ window.BeauticodeControlCenter = {
 
 window.__beauticodeControlCenterDispose = () => {
   disposed = true;
+  modalSession += 1;
+  repairSeq += 1;
+  clearTimeout(repairTimer);
   librarySeq += 1;
   doctorSeq += 1;
   onlineSeq += 1;
   if (onlineAbort) { try { onlineAbort.abort(); } catch {} onlineAbort = null; }
   if (doctorAbort) { try { doctorAbort.abort(); } catch {} doctorAbort = null; }
-  for (const timer of reconnectTimers) clearTimeout(timer);
-  reconnectTimers.clear();
   for (const ac of activeFetchAborters) { try { ac.abort(); } catch {} }
   activeFetchAborters.clear();
   aborter.abort();

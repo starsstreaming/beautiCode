@@ -477,3 +477,50 @@ test("Edit form preserves a draft on a temporary failure and round-trips valid l
   assert.deepEqual(out.renameTags, expected);
   assert.deepEqual(out.afterAdd, [...expected, "New"]);
 });
+
+test("closed sessions discard late picker and snapshot results and never copy a stale doctor report", async t => {
+  const script = buildControlCenterModalScript({ host: "codex", transport: "fetch" });
+  const result = await runInHeadlessBrowser(t, `(async () => {
+    const pause = () => new Promise(resolve => setTimeout(resolve, 35));
+    let release, copied;
+    const response = data => new Response(JSON.stringify({ ok:true, ...data }));
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied = text; } } });
+    window.fetch = async (_url, init) => {
+      const { action } = JSON.parse(init.body);
+      if (action === "pick" || action === "snapshots")
+        return new Promise(resolve => { release = () => resolve(response({ fileName:"late.png", snapshots:[] })); });
+      if (action === "repair-status") return response({ receipt:{ at:Date.now(), state:"partial-failed",
+        hosts:[{host:"cursor", code:"GUARDIAN_FAILED"}] } });
+      if (action === "repair") return response({ diagnosis:{ hosts:[], stamp:"new-report" } });
+      if (action === "doctor") return response({ report:{hosts:[]}, text:"old-report" });
+      return response({ themes:[], supportsSnapshots:true });
+    };
+    ${script}
+    const cc = window.BeauticodeControlCenter;
+    const click = act => document.querySelector('[data-bcc-act="' + act + '"]').click();
+    const hidden = [];
+    cc.open();
+    for (const act of ["import-image", "snapshots"]) {
+      await pause();
+      release = null;
+      click(act);
+      await pause();
+      cc.close();
+      cc.open();
+      release();
+      await pause();
+      hidden.push(document.querySelector("[data-bcc-submodal]").hidden);
+    }
+    cc.open({tab:"doctor"});
+    await pause();
+    click("repair-all");
+    await pause();
+    click("doctor-copy");
+    await pause();
+    return { hidden, copied, receipt: document.querySelector("[data-bcc-receipt]").textContent };
+  })()`);
+  if (!result) return;
+  assert.deepEqual(result.hidden, [true, true]);
+  assert.match(result.copied, /new-report/);
+  assert.match(result.receipt, /部分失败.*GUARDIAN_FAILED/);
+});

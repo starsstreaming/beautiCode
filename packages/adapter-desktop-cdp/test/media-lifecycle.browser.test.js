@@ -509,3 +509,40 @@ for (const workBuddy of [true, false]) {
     assert.deepEqual(result, {accepted: false, unchanged: true});
   });
 }
+
+for(const wb of [true,false]) browserTest((wb?'WorkBuddy':'Desktop')+' rejects overflowing metadata, wrong-type relinks and oversized paths atomically',async t=>{
+  const page=wb?(await workBuddyFixture(t)).page:await fixture(t);
+  const out=await page.evaluate(wb=>{
+    const store=wb?window.__bcPersistStore:window.__bcDesktopPersistStore;
+    const get=wb?window.__bcPersistGet:window.__bcDesktopPersistGet;
+    const edit=wb?window.__bcControlEditTheme:window.__bcDesktopControlEditTheme;
+    const relink=wb?window.__bcControlRelinkTheme:window.__bcDesktopControlRelinkTheme;
+    store.themes=[{id:'one',name:'A',type:'image',path:'old.png'}];
+    store.activeThemeId='one';store.wallpaper='old.png';
+    const wrong=relink('one','movie.mp4');
+    const original=store.themes[0].path;
+    store.pad='';
+    store.pad='x'.repeat(262144-new TextEncoder().encode(get()).length-2);
+    const before=get();
+    const edited=edit('one',{name:'长'.repeat(60)});
+    const moved=relink('one','long-path.png');
+    return [wrong.ok,original,edited.ok,moved.ok,get()===before,store.activeThemeId];
+  },wb);
+  assert.deepEqual(out,[false,'old.png',false,false,true,'one']);
+});
+
+browserTest('WorkBuddy control-center saved selection waits for decode and preserves the existing ID',async t=>{
+  const {page,dir}=await workBuddyFixture(t);
+  const good=path.join(dir,'wallpaper.png'), bad=path.join(dir,'bad.png');
+  await fs.writeFile(bad,png.subarray(0,12));
+  await page.evaluate(({good,bad})=>window.__bcRestoreState({themes:[
+    {id:'existing',name:'good',type:'image',path:good},{id:'broken',name:'bad',type:'image',path:bad}
+  ]}),{good,bad});
+  const apply=(p,themeId)=>page.evaluate(({p,themeId})=>window.__bcApplyBackgroundPath(p,{themeId}),{p,themeId});
+  assert.equal(await apply(good,'existing'),true);
+  await assert.rejects(apply(bad,'broken'));
+  const data=await page.evaluate(()=>JSON.parse(window.__bcPersistGet()));
+  assert.equal(data.wallpaper,good);
+  assert.equal(data.activeThemeId,'existing');
+  assert.equal(data.themes.length,2);
+});

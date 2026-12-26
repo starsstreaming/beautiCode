@@ -1071,7 +1071,16 @@ function applyUserMedia(p, url, kind, commit) {
     el.src = url;
   });
 }
-window.__bcApplyBackgroundPath = function (p, meta) { try { return meta && meta.themeName ? applyGalleryPath(String(p), meta) : (applyPath(String(p)), Promise.resolve(true)); } catch (e) { return Promise.reject(e); } };
+window.__bcApplyBackgroundPath = function (p, meta) {
+  try {
+    if (meta && meta.themeId) {
+      var row = themeRows().find(function (t) { return t.id === meta.themeId && t.path === p; });
+      if (!row) return Promise.resolve(false);
+      return applyUserMedia(p, filePathToUrl(p), row.type, function () { persistMark(p, row.id, true); });
+    }
+    return meta && meta.themeName ? applyGalleryPath(String(p), meta) : (applyPath(String(p)), Promise.resolve(true));
+  } catch (e) { return Promise.reject(e); }
+};
 window.__bcCancelBackgroundApply = function (requestId, filePath) {
   if (requestId && committedApplyRequests.has(requestId)) return { status: 'committed' };
   if (requestId && failedApplyRequests.has(requestId)) return { status: 'failed-not-committed' };
@@ -1092,7 +1101,9 @@ window.__bcControlEditTheme = function (id, patch) {
   if (patch && typeof patch.favorite === 'boolean') next.favorite = patch.favorite;
   if (patch && Array.isArray(patch.tags)) next.tags = patch.tags;
   rows[idx] = next;
-  persistMark(PERSIST.wallpaper, PERSIST.activeThemeId, false, rows);
+  if (!fitsState(Object.assign({}, PERSIST, {themes: rows}))) return {ok:false, error:'配置容量不足，主题信息未保存。'};
+  PERSIST.themes = rows;
+  syncThemesButton();
   return { ok: true, message: '已更新主题信息。' };
 };
 window.__bcControlDeleteTheme = function (id) {
@@ -1106,10 +1117,15 @@ window.__bcControlRelinkTheme = function (id, nextPath) {
   var rows = themeRows();
   var idx = rows.findIndex(function (t) { return t.id === id; });
   if (idx < 0) return { ok: false, error: '未找到主题。' };
+  if ((isVideo(nextPath) ? 'video' : isImage(nextPath) ? 'image' : null) !== rows[idx].type)
+    return {ok:false, error:'媒体类型与原主题不一致。'};
   var prevPath = rows[idx].path;
   rows[idx] = Object.assign({}, rows[idx], { path: String(nextPath) });
   var nextWp = (PERSIST.activeThemeId === id || PERSIST.wallpaper === prevPath) ? String(nextPath) : PERSIST.wallpaper;
-  persistMark(nextWp, PERSIST.activeThemeId, false, rows);
+  var candidate = Object.assign({}, PERSIST, {themes: rows, wallpaper: nextWp});
+  if (!fitsState(candidate)) return {ok:false, error:'配置容量不足，未重新关联。'};
+  Object.assign(PERSIST,candidate);
+  syncThemesButton();
   if (nextWp === String(nextPath)) applyPath(String(nextPath), id);
   return { ok: true, message: '已重新关联壁纸文件。' };
 };

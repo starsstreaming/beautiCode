@@ -35,7 +35,7 @@ const HOST_LABELS: Record<ControlCenterHostId, string> = {
 
 const MAX_INLINE_PREVIEW_BYTES = 120 * 1024;
 const SELECTION_TTL_MS = 5 * 60 * 1000;
-const ONLINE_TIMEOUT_MS = 6_000;
+const ONLINE_TIMEOUT_MS = 30_000;
 const ONLINE_INSTALL_TIMEOUT_MS = 180_000;
 export const CONTROL_CENTER_MAX_PAYLOAD_BYTES = 65_536;
 
@@ -172,7 +172,7 @@ export interface ControlCenterHostAdapter {
     filePath: string,
   ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   listCurrentHostThemes?: () => Promise<ControlCenterLiveTheme[] | null>;
-  attachPreviewFile?: (filePath: string) => Promise<boolean>;
+  attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean>;
   onlineCatalog?: (
     query: { q?: string; type?: string },
     signal: AbortSignal,
@@ -286,6 +286,7 @@ async function readBackgroundStoreRows(host: "codex" | "dsh", rootOverride?: str
   const savedDir = path.join(root, "saved");
   const activeRaw = await safeJson(activeFile);
   const active = activeRaw && isManifest(activeRaw) ? activeRaw : null;
+  const owner = active ? await new BackgroundStore({root}).boundSavedThemeId(active) : null;
   const rows: InternalThemeRow[] = [];
 
   const savedInfo = await safeLstat(savedDir);
@@ -322,8 +323,7 @@ async function readBackgroundStoreRows(host: "codex" | "dsh", rootOverride?: str
     const relinkable = local && !media && (bg.type !== "video" || Boolean(poster));
     const current = Boolean(
       active?.background &&
-      (active.savedThemeId === id ||
-        (meta.activeUpdatedAt === active.updatedAt && meta.savedGeneration === active.generation)) &&
+      owner === id &&
       active.background.type === bg.type,
     );
     const validPreview = poster && poster.size > 128 ? posterPath : null;
@@ -606,7 +606,7 @@ async function editBackgroundStoreThemeMeta(
       const stagedMeta = await readEditableThemeMeta(stagedThemeDir);
       const next = { ...stagedMeta, ...patch };
       await writeThemeMetaAtomic(path.join(stagedThemeDir, SAVED_META_NAME), next);
-    });
+    }, {reuseMedia: true});
   });
 }
 
@@ -911,6 +911,7 @@ function awaitDetachedChildSpawn(
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
@@ -926,13 +927,37 @@ function awaitDetachedChildSpawn(
     bindOnce("error", () => finish(false));
     bindOnce("spawn", () => finish(true));
     // Fallback for real/mock children that already assigned a pid without emitting spawn immediately.
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       finish(Number.isInteger(child.pid) && (child.pid ?? 0) > 0);
     }, 300);
   });
 }
 
 export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
+  const repairFile = path.join(adapter.dataRoot ?? path.dirname(stateFileForHost(adapter.host)),
+    ".control-repair-" + adapter.host + ".jsonl");
+
+  async function readRepairReceipt() {
+    const stat = await fsp.lstat(repairFile).catch(() => null);
+    if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
+    const [start, final] = (await fsp.readFile(repairFile, "utf8")).split("\n");
+    const { at, target } = JSON.parse(start || "{}");
+    if (!Number.isSafeInteger(at) || (target !== "all" && target !== adapter.host)) return null;
+    const result = JSON.parse(final || "{}");
+    const state = ["ready", "partial-failed", "failed", "installed-pending-verify", "guardian-not-ready",
+      "client-blocked", "all-skipped"].includes(result.state) ? result.state
+      : Date.now() - at > 600_000 ? "unverified" : "pending";
+    const hosts = [];
+    if (Array.isArray(result.hosts)) {
+      for (const row of result.hosts.slice(0, ALL_HOSTS.length)) {
+        if (isHostId(row?.host) && typeof row.code === "string" && /^[A-Z_]{1,48}$/.test(row.code)) {
+          hosts.push({ host: row.host, code: row.code });
+        }
+      }
+    }
+    return { at, target, state, hosts };
+  }
+
   const selections = new Map<
     string,
     { kind: "image" | "video"; path: string; name: string; expiresAt: number }
@@ -1015,8 +1040,9 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
 
   async function handle(
     rawRequest: Record<string, unknown>,
-    callCtx?: { attachPreviewFile?: (filePath: string) => Promise<boolean> },
+    callCtx?: { pickMedia?: ControlCenterHostAdapter["pickMedia"]; attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean> },
   ): Promise<Record<string, unknown>> {
+    const pickMedia = callCtx?.pickMedia ?? adapter.pickMedia;
     const action = String(rawRequest.action || "");
     const payload =
       rawRequest.payload && typeof rawRequest.payload === "object" && !Array.isArray(rawRequest.payload)
@@ -1029,6 +1055,11 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           && Object.hasOwn(payload, "host") && !isHostId(payload.host)) {
         return { ok: false, error: "未知宿主，未执行操作。" };
       }
+      // The DSH HTTP bridge can display other hosts, but cannot administer them.
+      if (adapter.host === "dsh" && (
+        (action === "repair" && (payload.host !== "dsh" || String(payload.action) === "install-all")) ||
+        (["edit", "relink", "recover"].includes(action) && payload.host && payload.host !== "dsh")
+      )) return { ok: false, error: "请在目标宿主内执行此操作。" };
       if (action === "library") {
         const scope = payload.scope === "all" ? "all" : "current";
         const rows = await listRows(scope);
@@ -1090,8 +1121,9 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           };
         }
         const attachPreview = callCtx?.attachPreviewFile ?? adapter.attachPreviewFile;
-        if (attachPreview) {
-          const attached = await attachPreview(preview.filePath).catch(() => false);
+        const token = payload.deliveryId;
+        if (attachPreview && typeof token === "string" && /^[0-9a-f]{32}$/.test(token)) {
+          const attached = await attachPreview(preview.filePath, "beauticode-cc-preview-" + token).catch(() => false);
           if (attached) return { ok: true, mode: "file-input" };
         }
         return { ok: true, mode: "unavailable" };
@@ -1120,10 +1152,10 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
 
       if (action === "pick") {
         const kind = payload.kind === "video" ? "video" : "image";
-        if (!adapter.pickMedia) {
+        if (!pickMedia) {
           return { ok: false, error: "当前宿主暂未启用内置文件选择器。" };
         }
-        const picked = await adapter.pickMedia(kind);
+        const picked = await pickMedia(kind);
         if (picked.cancelled) return { ok: true, cancelled: true };
         pruneSelections();
         const selectionId = crypto.randomUUID();
@@ -1210,8 +1242,8 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         const themeId = typeof payload.themeId === "string" ? payload.themeId.trim() : "";
         const kind = payload.kind === "video" ? "video" : "image";
         if (!themeId) return { ok: false, error: "主题 ID 无效。" };
-        if (targetHost === adapter.host && adapter.pickMedia && adapter.relinkCurrentHostTheme) {
-          const picked = await adapter.pickMedia(kind);
+        if (targetHost === adapter.host && pickMedia && adapter.relinkCurrentHostTheme) {
+          const picked = await pickMedia(kind);
           if (picked.cancelled) return { ok: true, cancelled: true, message: "已取消重新关联。" };
           return await adapter.relinkCurrentHostTheme(themeId, picked.path);
         }
@@ -1224,7 +1256,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           kind,
         }, {
           ...profileDependencies(desktop, targetHost),
-          ...(targetHost === adapter.host && adapter.pickMedia ? { pickMedia: adapter.pickMedia } : {}),
+          ...(targetHost === adapter.host && pickMedia ? { pickMedia } : {}),
         });
       }
 
@@ -1317,6 +1349,9 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         return { ok: true, ...data };
       }
 
+      if (action === "repair-status") {
+        return { ok: true, receipt: adapter.host === "dsh" ? null : await readRepairReceipt() };
+      }
       if (action === "repair") {
         const repairAct = String(payload.action || "");
         if (!["install-all", "install-host", "quick-launch", "backup", "backup-config"].includes(repairAct)) {
@@ -1336,31 +1371,53 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
             const pkgName = process.platform === "linux" ? "beauticode-linux" : "beauticode-desktop";
             return { ok: false, error: `未检测到 ${pkgName} 命令行入口。` };
           }
-          const cliArgs = normalizedAct === "install-all"
-            ? ["all", "install"]
-            : [targetHost!, "install"];
+          if ((await readRepairReceipt())?.state === "pending") {
+            return { ok: false, reconnecting: true, error: "后台修复仍在执行，请先等待体检结果。" };
+          }
+          const target = normalizedAct === "install-all" ? "all" : adapter.host;
+          const worker = fileURLToPath(new URL("./control-repair-worker.js", import.meta.url));
+          const actions = pathToFileURL(path.join(srcDir!, "control-actions.mjs")).href;
           const spawnFn = adapter.spawnDetached ?? spawn;
-          let child;
+          const temp = repairFile + "." + crypto.randomUUID();
+          let receipt;
+          let published = false;
           try {
-            child = spawnFn(process.execPath, [cliPath, ...cliArgs], {
+            await fsp.mkdir(path.dirname(repairFile), { recursive: true });
+            receipt = await fsp.open(temp, "ax", 0o600);
+            await receipt.writeFile(JSON.stringify({ at: Date.now(), target }) + "\n");
+            await receipt.sync();
+            // Windows can briefly deny replacement while a just-finished child
+            // releases its inherited handle. Never delete the previous receipt.
+            for (let attempt = 0; ; attempt++) {
+              try {
+                await fsp.rename(temp, repairFile);
+                break;
+              } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code;
+                if (attempt >= 5 || (code !== "EPERM" && code !== "EBUSY")) throw error;
+                await new Promise(resolve => setTimeout(resolve, 40));
+              }
+            }
+            published = true;
+            const child = spawnFn(process.execPath, [worker, actions, target], {
               cwd: path.dirname(cliPath),
               env: { ...process.env, BEAUTICODE_PACKAGED_RUNTIME: "1" },
               detached: true,
-              stdio: "ignore",
+              stdio: ["ignore", "ignore", "ignore", receipt.fd],
               windowsHide: true,
             });
+            if (!await awaitDetachedChildSpawn(child)) throw new Error();
+            return {
+              ok: true, reconnecting: true,
+              message: "已启动后台修复，重连后可在体检页查看执行结果。",
+            };
           } catch {
+            if (published) await receipt?.writeFile('{"state":"failed"}\n').catch(() => {});
             return { ok: false, error: "无法启动后台修复进程，请检查本机环境与权限后重试。" };
+          } finally {
+            await receipt?.close().catch(() => {});
+            if (receipt && !published) await fsp.unlink(temp).catch(() => {});
           }
-          const started = await awaitDetachedChildSpawn(child);
-          if (!started) {
-            return { ok: false, error: "无法启动后台修复进程，请检查本机环境与权限后重试。" };
-          }
-          return {
-            ok: true,
-            reconnecting: true,
-            message: "已触发配置更新与守护重连，约 4 秒后自动复检状态…",
-          };
         }
         const desktop = await getDesktopModules();
         if (!desktop) {

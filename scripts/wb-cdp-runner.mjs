@@ -248,13 +248,13 @@ async function enableBackgroundSwitchReceipt(c) {
   });
 }
 
-async function attachPreviewFileWb(c, filePath) {
+async function attachPreviewFileWb(c, filePath, inputId) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await c.send('DOM.enable', {}, 3000);
       let nodeId = 0;
       const evalRes = await c.send('Runtime.evaluate', {
-        expression: "document.getElementById('beauticode-cc-preview-input')",
+        expression: "document.getElementById(" + JSON.stringify(inputId) + ")",
         returnByValue: false,
       }, 3000).catch(() => null);
       const objectId = evalRes?.result?.objectId;
@@ -270,7 +270,7 @@ async function attachPreviewFileWb(c, filePath) {
         const doc = await c.send('DOM.getDocument', { depth: 1 }, 3000);
         const q = await c.send('DOM.querySelector', {
           nodeId: doc.root.nodeId,
-          selector: '#beauticode-cc-preview-input',
+          selector: '#' + inputId,
         }, 3000);
         nodeId = q.result?.nodeId || q.nodeId || 0;
       }
@@ -325,7 +325,7 @@ async function enableControlCenter(c) {
       const checked = await validateLocalMedia(targetPath);
       const applied = await evaluate(
         c,
-        `window.__bcApplyBackgroundPath && window.__bcApplyBackgroundPath(${JSON.stringify(checked.path)}, ${JSON.stringify(input.filePath ? { themeName: themeName || '跨宿主主题' } : null)})`,
+        `window.__bcApplyBackgroundPath && window.__bcApplyBackgroundPath(${JSON.stringify(checked.path)}, ${JSON.stringify(input.filePath ? { themeName: themeName || '跨宿主主题' } : { themeId: input.themeId })})`,
         35000,
       );
       return applied ? { ok: true, message: `已应用「${themeName || '背景'}」到 WorkBuddy。` } : { ok: false, error: 'WorkBuddy 背景入口未就绪。' };
@@ -362,7 +362,7 @@ async function enableControlCenter(c) {
       const checked = await validateLocalMedia(filePath);
       return await evaluate(c, `window.__bcControlRelinkTheme ? window.__bcControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`, 5000);
     },
-    attachPreviewFile: (filePath) => attachPreviewFileWb(c, filePath),
+    attachPreviewFile: (filePath, inputId) => attachPreviewFileWb(c, filePath, inputId),
     onlineCatalog: async (query, signal) => {
       const skins = await core.listApprovedSkins({ query, signal });
       for (const skin of skins) skinRegistry.set(skin.id, skin);
@@ -479,6 +479,7 @@ function installOnlineSkinWorkBuddy(skinId, { connection = galleryConn, applyFn 
     }
     let canConfirmFromDisk = false;
     const res = await core.installApprovedSkinToStateHost({
+      versionedTarget: true,
       skinId,
       dataDir: DATA_DIR,
       hostLabel: 'WorkBuddy',
@@ -529,7 +530,7 @@ function installOnlineSkinWorkBuddy(skinId, { connection = galleryConn, applyFn 
           if (!raw) return null;
           const state = JSON.parse(raw);
           return state.themes?.find(t => t.id === state.activeThemeId)?.name ?? null;
-        })()`).catch(() => null);
+        })()`, 2500).catch(() => null);
         if (!isCurrent()) throw new Error('窗口连接已失效，请重试。');
         pendingNameDiagnostic = { catalog: skin.name, renderer, file, at: Date.now() };
         log.info('skin-center-applied');

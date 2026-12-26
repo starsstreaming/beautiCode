@@ -862,7 +862,10 @@ window.__bcDesktopControlEditTheme=function(id,patch){
   if(patch&&typeof patch.name==='string')next.name=patch.name;
   if(patch&&typeof patch.favorite==='boolean')next.favorite=patch.favorite;
   if(patch&&Array.isArray(patch.tags))next.tags=patch.tags;
-  PERSIST.themes[idx]=next;syncThemes();persist();
+  var rows=PERSIST.themes.slice();rows[idx]=next;
+  if(new TextEncoder().encode(JSON.stringify(Object.assign({},PERSIST,{themes:rows}))).length>256*1024)
+    return {ok:false,error:'配置容量不足，主题信息未保存。'};
+  PERSIST.themes=rows;syncThemes();persist();
   return {ok:true,message:'已更新主题信息。'};
 };
 window.__bcDesktopControlDeleteTheme=function(id){
@@ -877,8 +880,13 @@ window.__bcDesktopControlRelinkTheme=function(id,nextPath){
   var idx=PERSIST.themes.findIndex(function(t){return t.id===id});
   if(idx<0)return {ok:false,error:'未找到主题。'};
   var prev=PERSIST.themes[idx].path;
-  PERSIST.themes[idx]=Object.assign({},PERSIST.themes[idx],{path:String(nextPath)});
-  if(PERSIST.activeThemeId===id||PERSIST.wallpaper===prev)PERSIST.wallpaper=String(nextPath);
+  if(mediaKind({name:nextPath})!==PERSIST.themes[idx].type)return {ok:false,error:'媒体类型与原主题不一致。'};
+  var rows=PERSIST.themes.slice();
+  rows[idx]=Object.assign({},rows[idx],{path:String(nextPath)});
+  var next=Object.assign({},PERSIST,{themes:rows});
+  if(PERSIST.activeThemeId===id||PERSIST.wallpaper===prev)next.wallpaper=String(nextPath);
+  if(new TextEncoder().encode(JSON.stringify(next)).length>256*1024)return {ok:false,error:'配置容量不足，未重新关联。'};
+  Object.assign(PERSIST,next);
   syncThemes();persist();
   return {ok:true,message:'已重新关联壁纸文件。'};
 };

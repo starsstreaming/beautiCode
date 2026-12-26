@@ -57,7 +57,7 @@ export interface CodexHostApplierOptions {
   /** Unified in-app Control Center RPC handler. */
   onControlCenterRequest?: (
     request: Record<string, unknown>,
-    ctx: { attachPreviewFile: (filePath: string) => Promise<boolean> },
+    ctx: { attachPreviewFile: (filePath: string, inputId: string) => Promise<boolean> },
   ) => Promise<unknown>;
 }
 
@@ -96,7 +96,7 @@ export class CodexHostApplier implements HostApplier {
   private onControlCenterRequest:
     | ((
         request: Record<string, unknown>,
-        ctx: { attachPreviewFile: (filePath: string) => Promise<boolean> },
+        ctx: { attachPreviewFile: (filePath: string, inputId: string) => Promise<boolean> },
       ) => Promise<unknown>)
     | null;
   private controlCenterSource: string | null = null;
@@ -469,7 +469,7 @@ export class CodexHostApplier implements HostApplier {
       let ccPayload: Record<string, unknown> = { ok: false, error: "控制中心操作失败。" };
       try {
         const rawReply = await this.onControlCenterRequest(ccReq, {
-          attachPreviewFile: (filePath) => attachFileToSelector(session, "#beauticode-cc-preview-input", filePath),
+          attachPreviewFile: (filePath, inputId) => attachFileToSelector(session, "#" + inputId, filePath),
         });
         const finalized = finalizeControlCenterBindingResult(rawReply);
         ccOk = finalized.ok;

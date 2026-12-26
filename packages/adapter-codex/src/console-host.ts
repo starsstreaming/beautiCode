@@ -273,13 +273,13 @@ export function createConsoleHost(session: BeautiSession) {
       return await skinCenterCatalog(query, signal);
     },
     onlineInstall: async (skinId, signal) => {
-      return await installSkin(skinId, signal ? { signal, progress: () => {}, beginApply: () => {} } : undefined);
+      return await installSkin(skinId, signal ? { signal, progress: () => {}, beginApply: () => signal.throwIfAborted() } : undefined);
     },
   });
 
   async function handleControlCenter(
     request: Record<string, unknown>,
-    ctx?: { attachPreviewFile?: (filePath: string) => Promise<boolean> },
+    ctx?: { attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean> },
   ) {
     return await controlCenter.handle(request, ctx);
   }

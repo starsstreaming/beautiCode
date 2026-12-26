@@ -410,17 +410,6 @@ export function createBeauticodeUi({
           const resClear = await actions.clear();
           return { ok: true, message: resClear?.message || "已清除背景。" };
         },
-        pickMedia: async (kind) => {
-          if (pickerBusy) throw new Error("文件选择器已经打开。");
-          pickerBusy = true;
-          try {
-            const picked = await nativePicker(kind);
-            if (picked.cancelled) return { cancelled: true };
-            return { cancelled: false, path: picked.path, name: picked.name };
-          } finally {
-            pickerBusy = false;
-          }
-        },
         importLocalMedia: async ({ kind, filePath, themeName }) => {
           if (kind === "video") {
             await actions.applyVideo({ path: filePath, themeName, source: "local" });
@@ -453,6 +442,26 @@ export function createBeauticodeUi({
   let activePickerAbort = null;
   let activePickerResponse = null;
   let disposed = false;
+
+  async function selectMedia(kind, res) {
+    if (disposed || res.destroyed || res.writableEnded) return { cancelled: true };
+    if (pickerBusy) throw new Error("文件选择器已经打开。");
+    pickerBusy = true;
+    const controller = new AbortController();
+    activePickerAbort = controller;
+    activePickerResponse = res;
+    const onClose = () => { if (!res.writableEnded) controller.abort(); };
+    res.once("close", onClose);
+    try {
+      const picked = await nativePicker(kind, { signal: controller.signal });
+      return controller.signal.aborted ? { cancelled: true } : picked;
+    } finally {
+      res.off("close", onClose);
+      if (activePickerAbort === controller) activePickerAbort = null;
+      if (activePickerResponse === res) activePickerResponse = null;
+      pickerBusy = false;
+    }
+  }
 
   function pruneSelections() {
     const timestamp = now();
@@ -671,18 +680,10 @@ export function createBeauticodeUi({
         sendJson(res, 503, { ok: false, error: "beautiCode UI 已停止。" });
         return;
       }
-      pickerBusy = true;
       const pickerStartedAt = performance.now();
-      const pickerAbort = new AbortController();
-      activePickerAbort = pickerAbort;
-      activePickerResponse = res;
-      const onResponseClose = () => {
-        if (!res.writableEnded) pickerAbort.abort();
-      };
-      res.once("close", onResponseClose);
       try {
-        const picked = await nativePicker(body.kind, { signal: pickerAbort.signal });
-        if (pickerAbort.signal.aborted) return;
+        const picked = await selectMedia(body.kind, res);
+        if (res.destroyed || disposed) return;
         sendJson(
           res,
           200,
@@ -691,7 +692,7 @@ export function createBeauticodeUi({
             : rememberSelection(picked, elapsedMs(pickerStartedAt)),
         );
       } catch (error) {
-        if (pickerAbort.signal.aborted || error?.code === PICKER_REQUEST_ABORTED) return;
+        if (res.destroyed || disposed || error?.code === PICKER_REQUEST_ABORTED) return;
         const unavailable = error?.code === NATIVE_PICKER_UNAVAILABLE;
         const code = unavailable
           ? allowManagedUpload
@@ -703,11 +704,6 @@ export function createBeauticodeUi({
           ...(code ? { code } : {}),
           error: error instanceof Error ? error.message : String(error),
         });
-      } finally {
-        res.off("close", onResponseClose);
-        if (activePickerAbort === pickerAbort) activePickerAbort = null;
-        if (activePickerResponse === res) activePickerResponse = null;
-        pickerBusy = false;
       }
     },
 
@@ -904,8 +900,11 @@ export function createBeauticodeUi({
       try {
         const body = await readJson(req);
         const backend = await getControlCenterBackend();
-        sendJson(res, 200, await backend.handle(body));
+        if (disposed || res.destroyed) return;
+        const result = await backend.handle(body, { pickMedia: kind => selectMedia(kind, res) });
+        if (!disposed && !res.destroyed) sendJson(res, 200, result);
       } catch {
+        if (disposed || res.destroyed) return;
         sendJson(res, 422, {
           ok: false,
           error: "控制中心操作失败，请稍后重试。",

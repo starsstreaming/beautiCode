@@ -499,6 +499,8 @@ export interface InstallApprovedSkinFsOps {
 }
 
 export interface InstallApprovedSkinToStateHostOptions {
+  /** Keep renderer-owned files separate from the fixed paths used by older guardians. */
+  versionedTarget?: boolean;
   skinId: string;
   dataDir: string;
   hostLabel?: string;
@@ -860,7 +862,7 @@ async function reconcileJournal(
           }
           removed += 1;
         }
-      } else if (!rollback && (record.state === "committed-backup-preserved" || !backup)) {
+      } else if (!rollback && record.state === "committed-backup-preserved") {
         if (backup) await rmFn(backup, { force: true });
         keptActive += 1;
       } else {
@@ -1166,12 +1168,13 @@ async function installWithLease(options: InstallApprovedSkinToStateHostOptions) 
       if (pending.some(item => item.requestId === requestId)) {
         throw new SkinCatalogError("该请求已有待核对的恢复记录，请先完成核对。");
       }
-      if (pending.some(item => item.state === "unknown-pending" &&
+      if (options.versionedTarget || pending.some(item => item.state === "unknown-pending" &&
           normalizeOwnershipKey(item.file) === persistentKey)) {
         // A late renderer may still open the prior path. Give this request its
         // own immutable target rather than changing the bytes under that path.
         const ext = path.extname(persistent);
         persistent = persistent.slice(0, -ext.length) + ".install-" + crypto.randomBytes(8).toString("hex") + ext;
+        if (existsSyncFn(persistent)) throw new SkinCatalogError("皮肤文件已存在，请重试。");
         persistentKey = normalizeOwnershipKey(persistent);
         backup = persistent + ".previous-" + process.pid + "-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex");
       }
@@ -1368,13 +1371,14 @@ async function installWithLease(options: InstallApprovedSkinToStateHostOptions) 
         });
       }
       const timedOut = error instanceof ApplyWaitTimeoutError;
-      if (timedOut && applyWork && movedPreviousToBackup) {
+      if (timedOut && applyWork) {
         // A late acknowledgement can authorize a future backup cleanup, but
         // must never perform file operations or recreate a superseded record.
         void applyWork.then(() => withInstallDiskLease(options.dataDir, () => withJournal(async () => {
           const records = await readPendingJournal(options.dataDir);
           const own = records.find((item) => item.requestId === requestId &&
-            item.backupPath === backup && item.state === "unknown-pending");
+            item.file === persistent && item.backupPath === (movedPreviousToBackup ? backup : null) &&
+            item.state === "unknown-pending");
           if (!own) return;
           own.state = "committed-backup-preserved";
           await writePendingJournal(options.dataDir, records);
