@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import net from "node:net";
 
 export interface FileLockOwner {
   pid: number;
@@ -85,19 +86,75 @@ function isFreshOwner(
   return Number.isFinite(startedAtMs) && Date.now() - startedAtMs <= staleMs;
 }
 
-/**
- * Cross-process lease acquired with O_EXCL (`wx`).
- *
- * The nonce prevents one same-pid owner from releasing another lock. Dead or
- * stale malformed owners are quarantined before retrying, so takeover never
- * uses a read-then-overwrite window.
- */
+// A pathname alone cannot protect compare-and-remove: another stale reader can
+// move a new owner's file between the comparison and unlink. Keep a kernel
+// reservation for the entire lease, including all recovery and release work.
+// No messages are accepted. A crash releases the reservation automatically.
+async function reserve(file: string, purpose: string) {
+  const parent = await fs.realpath(path.dirname(file));
+  const name = path.join(parent, path.basename(file)).normalize("NFC");
+  const key = crypto.createHash("sha256")
+    .update(process.platform === "linux" ? name : name.toLowerCase()).digest("hex");
+  const server = net.createServer(socket => socket.destroy());
+  await new Promise<void>((resolve, reject) => {
+    const failed = (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE") reject(new Error("Another " + purpose + " is running."));
+      else reject(error);
+    };
+    server.once("error", failed);
+    const ready = () => {
+      server.off("error", failed);
+      server.unref();
+      resolve();
+    };
+    if (process.platform === "win32") server.listen("\\\\.\\pipe\\beauticode-lock-" + key, ready);
+    else if (process.platform === "linux") server.listen("\0beauticode-lock-" + key, ready);
+    else {
+      // No abstract sockets on macOS. A port collision only blocks the operation.
+      const port = 20000 + Number.parseInt(key.slice(0, 8), 16) % 20000;
+      server.listen({ host: "127.0.0.1", port, exclusive: true }, ready);
+    }
+  });
+  return () => new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+/** A host-specific PID/command check may have finished after a newer acquisition. */
+export async function removeStaleLockIfUnchanged(file: string, observed: string): Promise<boolean> {
+  const resolved = path.resolve(file);
+  const close = await reserve(resolved, "lock recovery").catch(() => null);
+  if (!close) return false;
+  try {
+    if ((await fs.readFile(resolved, "utf8")) !== observed) return false;
+    await fs.unlink(resolved);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await close();
+  }
+}
+
 export async function acquireFileLock(
   filePath: string,
   opts: AcquireFileLockOptions = {},
 ): Promise<FileLockLease> {
   const resolved = path.resolve(filePath);
   await fs.mkdir(path.dirname(resolved), { recursive: true });
+  const close = await reserve(resolved, opts.purpose ?? "operation");
+  try {
+    const lease = await openLease(resolved, opts);
+    let releasing: Promise<void> | undefined;
+    return {
+      owner: lease.owner,
+      release() { return releasing ??= lease.release().finally(close); },
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function openLease(resolved: string, opts: AcquireFileLockOptions): Promise<FileLockLease> {
   const staleMs = Math.max(1_000, opts.staleMs ?? 120_000);
   const owner: FileLockOwner = {
     pid: process.pid,
@@ -151,7 +208,7 @@ export async function acquireFileLock(
       if (code !== "EEXIST") throw error;
     }
 
-    let raw = "";
+    let raw: string;
     let age = 0;
     try {
       const [text, stat] = await Promise.all([
@@ -160,8 +217,9 @@ export async function acquireFileLock(
       ]);
       raw = text;
       age = Date.now() - stat.mtimeMs;
-    } catch {
-      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
     }
     const existing = parseOwner(raw);
     const existingPid = parseOwnerPid(raw);
@@ -176,18 +234,10 @@ export async function acquireFileLock(
       );
     }
 
-    const quarantine = `${resolved}.stale-${process.pid}-${crypto.randomUUID()}`;
-    try {
-      await fs.rename(resolved, quarantine);
-      const movedRaw = await fs.readFile(quarantine, "utf8").catch(() => "");
-      if (movedRaw !== raw) {
-        await fs.rename(quarantine, resolved).catch(() => {});
-        continue;
-      }
-      await fs.rm(quarantine, { force: true });
-    } catch {
-      await fs.rm(quarantine, { force: true }).catch(() => {});
-    }
+    // Other versions still use wx, so retain the old file until verified
+    // and retry creation exclusively, never overwrite a newly installed owner.
+    if (await fs.readFile(resolved, "utf8") !== raw) continue;
+    await fs.unlink(resolved);
   }
   throw new Error(`Could not acquire ${opts.purpose ?? "file"} lock.`);
 }
