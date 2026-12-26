@@ -6,6 +6,10 @@ import test from "node:test";
 import { classifyDoctor, createDoctor } from "../src/doctor.mjs";
 import { inspectCursorCdpRestriction } from "../src/doctor-files.mjs";
 
+function isolatedWindows(local, programFiles = path.join(local, "pf")) {
+  return {LOCALAPPDATA: local, ProgramFiles: programFiles, "ProgramFiles(x86)": path.join(local, "pf-x86")};
+}
+
 const visible = {
   supported: true, detected: true, bundleReady: true, configured: true,
   state: "presentation-unverified", guardian: "running", client: "running", cdp: "connected",
@@ -33,7 +37,7 @@ test("Doctor detects Cursor 3.x final release builds that disable debugger switc
     path.join(cursorDir, "resources", "app", "out", "main.js"),
     `function err(e,t){return t+" can't start with "+e+". Release builds don't allow debugger switches."};const flags=["remote-debugging-port"];`,
   );
-  const res = inspectCursorCdpRestriction({ env: { LOCALAPPDATA: local }, home: root, platform: "win32" });
+  const res = inspectCursorCdpRestriction({ env: isolatedWindows(local), home: root, platform: "win32" });
   assert.deepEqual(res, { cdpBlockedByClient: true, clientVersion: "3.36.4" });
 });
 
@@ -67,7 +71,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
   const local281 = path.join(root, "l-281");
   pin(local281, makeInstall(path.join(root, "cursor-281"), { version: "2.8.1" }));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: local281 }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(local281), home: root, platform: "win32" }),
     { cdpBlockedByClient: false, clientVersion: "2.8.1" },
   );
 
@@ -76,7 +80,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
     const localPre = path.join(root, `l-${preVer}`);
     pin(localPre, makeInstall(path.join(root, `cursor-${preVer}`), { version: preVer }));
     assert.deepEqual(
-      inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localPre }, home: root, platform: "win32" }),
+      inspectCursorCdpRestriction({ env: isolatedWindows(localPre), home: root, platform: "win32" }),
       { cdpBlockedByClient: false, clientVersion: preVer },
       preVer,
     );
@@ -84,7 +88,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
   const localDevProd = path.join(root, "l-dev-prod");
   pin(localDevProd, makeInstall(path.join(root, "cursor-dev-prod"), { version: "3.2.0", product: { quality: "preview" } }));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localDevProd }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(localDevProd), home: root, platform: "win32" }),
     { cdpBlockedByClient: false, clientVersion: "3.2.0" },
   );
 
@@ -92,7 +96,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
   const localUnknown = path.join(root, "l-unknown");
   pin(localUnknown, makeInstall(path.join(root, "cursor-unknown"), {}));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localUnknown }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(localUnknown), home: root, platform: "win32" }),
     { cdpBlockedByClient: false },
   );
 
@@ -115,7 +119,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
   pin(local336, makeInstall(path.join(root, "cursor-336"), { version: "3.36.4" }));
   const doctorWithConnected = createDoctor({
     hosts: ["cursor"],
-    defaultOptions: () => ({ platform: "win32", home: root, env: { LOCALAPPDATA: local336 } }),
+    defaultOptions: () => ({ platform: "win32", home: root, env: isolatedWindows(local336) }),
     detectHostAvailability: () => ({ available: true, reason: "detected" }),
     getHostStatus: () => ({ installed: true, runtimeReady: true, missingRuntime: [] }),
     runHostHealth: async () => visible,
@@ -129,7 +133,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
   // 6. Confirmed 3.36.4 release build when NOT connected still reports CLIENT_CDP_DISABLED.
   const doctorWithMissingCdp = createDoctor({
     hosts: ["cursor"],
-    defaultOptions: () => ({ platform: "win32", home: root, env: { LOCALAPPDATA: local336 } }),
+    defaultOptions: () => ({ platform: "win32", home: root, env: isolatedWindows(local336) }),
     detectHostAvailability: () => ({ available: true, reason: "detected" }),
     getHostStatus: () => ({ installed: false, runtimeReady: true, missingRuntime: [] }),
     runHostHealth: async () => { assert.fail("unconfigured host must not run health probe"); },
@@ -148,7 +152,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
     product: { version: "3.2.1" },
   }));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localRcBuild }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(localRcBuild), home: root, platform: "win32" }),
     { cdpBlockedByClient: false, clientVersion: "3.2.1-rc.1+build.5" },
   );
 
@@ -158,7 +162,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
     product: { version: "3.2.1" },
   }));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localFinalBuild }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(localFinalBuild), home: root, platform: "win32" }),
     { cdpBlockedByClient: true, clientVersion: "3.2.1+build.5" },
   );
 
@@ -168,7 +172,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
     product: { version: "3.2.1" },
   }));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localUnparseable }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(localUnparseable), home: root, platform: "win32" }),
     { cdpBlockedByClient: false },
   );
 
@@ -178,7 +182,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
     product: { version: "3.2.1-rc.1" },
   }));
   assert.deepEqual(
-    inspectCursorCdpRestriction({ env: { LOCALAPPDATA: localConflicting }, home: root, platform: "win32" }),
+    inspectCursorCdpRestriction({ env: isolatedWindows(localConflicting), home: root, platform: "win32" }),
     { cdpBlockedByClient: false, clientVersion: "3.2.1" },
   );
 
@@ -190,7 +194,7 @@ test("A06 + rework: Cursor CDP restriction excludes 2.x, dev/rc/preview prerelea
   ].entries()) {
     const local = path.join(root, "semver-" + index);
     pin(local, makeInstall(path.join(local, "Cursor"), { version, product: { version: productVersion } }));
-    const result = inspectCursorCdpRestriction({ env: { LOCALAPPDATA: local }, home: root, platform: "win32" });
+    const result = inspectCursorCdpRestriction({ env: isolatedWindows(local), home: root, platform: "win32" });
     assert.equal(result.cdpBlockedByClient, blocked, JSON.stringify([version, productVersion]));
     if (version === "3.2.1-01" || version === 321 || version === null) assert.equal(result.clientVersion, undefined);
   }
@@ -226,7 +230,7 @@ test("opaque Cursor install does not inherit a different release bundle's hard C
   fs.writeFileSync(path.join(good, "Cursor.exe"), "stub");
   fs.writeFileSync(path.join(good, "resources", "app", "out", "main.js"), "Release builds don't allow debugger switches: remote-debugging-port");
   fs.writeFileSync(path.join(good, "resources", "app", "package.json"), '{"version":"3.36.4"}');
-  const opts = { platform: "win32", env: { LOCALAPPDATA: local, ProgramFiles: pf }, home: root };
+  const opts = { platform: "win32", env: isolatedWindows(local, pf), home: root };
   assert.equal(inspectCursorCdpRestriction(opts).cdpBlockedByClient, true);
   const exe = path.join(opaque, "Cursor.exe");
   fs.writeFileSync(exe, "stub");
@@ -260,6 +264,61 @@ test('two separately backed case-sensitive Cursor installations stay inconclusiv
     t.mock.method(fs,method,(p,...rest)=>real(project(p),...rest));
   }
   const result=inspectCursorCdpRestriction({platform:'linux',env:{},home:tmp,exists:p=>aliases.has(p),realpath:p=>aliases.get(p)});
-  console.log(result);
   assert.equal(result.cdpBlockedByClient,false);
+});
+
+for (const source of ["saved candidate", "multiple registrations"]) {
+  test("a usable Cursor is not masked by a restricted " + source, t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-multiple-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const local = path.join(home, "local"), env = isolatedWindows(local);
+    const pinned = source === "saved candidate";
+    const main = path.join(local, "Programs", "cursor"), other = path.join(home, "custom");
+    for (const [dir, version] of [[main, pinned ? "2.8.1" : "3.1.0"], [other, pinned ? "3.1.0" : "2.8.1"]]) {
+      const app = path.join(dir, "resources", "app");
+      fs.mkdirSync(path.join(app, "out"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "Cursor.exe"), "stub");
+      fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({version}));
+      fs.writeFileSync(path.join(app, "out", "main.js"), "Release builds don't allow debugger switches: remote-debugging-port");
+    }
+    const options = { home, env, platform: "win32" };
+    if (pinned) {
+      const dest = path.join(local, "beautiCode", "hosts", "cursor");
+      fs.mkdirSync(dest, {recursive:true});
+      fs.writeFileSync(path.join(dest, "executable.json"), JSON.stringify({
+        schema:"beauticode.host-executable/v1",host:"cursor",path:path.join(other, "Cursor.exe"),
+      }));
+    } else {
+      const aliases = new Map([["C:\\Shared\\Cursor.exe", path.join(main,"Cursor.exe")],
+        ["D:\\Custom\\Cursor.exe", path.join(other,"Cursor.exe")]]);
+      options.queryRegistered = () => [...aliases.keys()].map(DisplayIcon => ({DisplayName:"Cursor", DisplayIcon}));
+      options.exists = file => aliases.has(file) || fs.existsSync(file);
+      // Use real installer locations on Windows and virtual Windows paths on POSIX.
+      if (process.platform === "win32") options.realpath = file => aliases.get(file) || file;
+      else {
+        options.realpath = file => file;
+        for (const method of ["lstatSync", "openSync", "readFileSync"]) {
+          const real = fs[method];
+          t.mock.method(fs, method, (p, ...args) => {
+            for (const [alias, target] of aliases) {
+              const root = path.win32.dirname(alias);
+              if (typeof p === "string" && p.startsWith(root + "/")) p = path.dirname(target) + p.slice(root.length);
+            }
+            return real(p, ...args);
+          });
+        }
+      }
+    }
+    assert.equal(inspectCursorCdpRestriction(options).cdpBlockedByClient, false);
+  });
+}
+
+test("Doubao falls back to the verified root when the nested executable resolves elsewhere", async () => {
+  const {resolveRegisteredExecutable} = await import("../src/windows-host-install.mjs");
+  const root = "D:\\Apps\\Doubao";
+  assert.equal(resolveRegisteredExecutable("doubao", {
+    query: () => [{DisplayName:"Doubao", InstallLocation:root}],
+    exists: () => true,
+    realpath: file => file.includes("\\app\\") ? root + "\\Other.exe" : file,
+  }), root + "\\Doubao.exe");
 });

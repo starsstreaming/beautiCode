@@ -3,7 +3,7 @@ import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
 import { codexPluginHome, linuxExecutableCandidates, windowsExecutableCandidates, xdgDir } from "./host-executables.mjs";
 import { inspectMedia } from "./doctor-media.mjs";
-import { resolveRegisteredExecutable } from "./windows-host-install.mjs";
+import { registeredExecutables } from "./windows-host-install.mjs";
 
 function readObject(file) {
   try {
@@ -217,7 +217,9 @@ export function inspectCursorCdpRestriction(options) {
     return platform === "win32" ? resolved.toLowerCase() : resolved;
   };
 
-  // A verified executable.json identifies the effective installation directly.
+  // The adapter appends the record to its normal candidates. It is not an
+  // exclusive selection, so one blocked record cannot mask a usable install.
+  const candidates = [];
   const record = readObject(path.join(base, "hosts", "cursor", "executable.json"));
   if (
     record &&
@@ -226,23 +228,18 @@ export function inspectCursorCdpRestriction(options) {
     record.host === "cursor" &&
     typeof record.path === "string"
   ) {
-    const pinned = inspectCursorBundle(record.path, existsFn, realpathFn);
-    if (pinned) {
-      return {
-        cdpBlockedByClient: pinned.blocked,
-        ...(pinned.clientVersion ? { clientVersion: pinned.clientVersion } : {}),
-      };
+    if (path.isAbsolute(record.path) && path.basename(record.path).toLowerCase() === "cursor.exe") {
+      candidates.push(record.path);
     }
   }
 
-  const candidates = [];
   if (!linux && typeof options?.queryRegistered === "function") {
-    const registered = resolveRegisteredExecutable("cursor", {
+    const registered = registeredExecutables("cursor", {
       query: options.queryRegistered,
       exists: existsFn,
       realpath: realpathFn,
     });
-    if (registered) candidates.push(registered);
+    candidates.push(...registered);
   }
   candidates.push(...(linux ? linuxExecutableCandidates("cursor", env, home) : windowsExecutableCandidates("cursor", env, home)));
 
@@ -265,7 +262,7 @@ export function inspectCursorCdpRestriction(options) {
       ...(only.clientVersion ? { clientVersion: only.clientVersion } : {}),
     };
   }
-  // Multiple distinct Cursor installs exist without a pinned executable.json:
+  // Multiple distinct Cursor installs exist:
   // only assert CLIENT_CDP_DISABLED if every discovered install is confirmed blocked.
   const allBlocked = validInstalls.every((item) => item.blocked);
   const firstVersion = validInstalls.find((item) => item.clientVersion)?.clientVersion ?? null;
