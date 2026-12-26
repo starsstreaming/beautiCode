@@ -825,20 +825,22 @@ test("A01 v5n: Windows UTF-8 CIM scripts decode ASCII/Chinese/versioned self-che
         'import { execFileSync } from "node:child_process";',
         `import { processCommandLine, isCodexManagedProcess, inspectCodexGuardianLock } from ${JSON.stringify(lifecycleUrl)};`,
         'const home = process.argv[2];',
+        // Establish the independent CIM baseline before timing production probes.
+        // Cold CIM startup can consume the entire 12 s lookup budget on hosted Windows.
+        'const utf8Ctrl = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);(Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}").CommandLine`], { encoding: "utf8", windowsHide: true, timeout: 30_000 }).trim();',
         'const actual = processCommandLine(process.pid);',
         'const lockDir = path.join(home, "hosts", "codex");',
         'fs.mkdirSync(lockDir, { recursive: true });',
         'const lockPath = path.join(lockDir, "guardian.lock");',
         'fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), "utf8");',
         'const lockRes = await inspectCodexGuardianLock(lockPath, [home]);',
-        'const utf8Ctrl = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);(Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}").CommandLine`], { encoding: "utf8", windowsHide: true }).trim();',
         'console.log(JSON.stringify({ actual, roundtrip: actual.includes(process.argv[1]), managed: isCodexManagedProcess({ commandLine: actual, name: "node.exe" }, [home], { platform: "win32" }), lock: lockRes.status, reason: lockRes.reason, utf8Control: isCodexManagedProcess({ commandLine: utf8Ctrl, name: "node.exe" }, [home], { platform: "win32" }) }));',
       ].join("\n");
       await fs.writeFile(scriptPath, selfCheckCode, "utf8");
       const stdout = execFileSync(process.execPath, [scriptPath, caseHome], {
         encoding: "utf8",
         windowsHide: true,
-        timeout: 45_000,
+        timeout: 60_000,
       }).trim();
       const result = JSON.parse(stdout);
       assert.equal(result.roundtrip, true, `${item.label}: commandLine roundtrip failed (${result.actual})`);
