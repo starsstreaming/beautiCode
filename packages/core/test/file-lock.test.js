@@ -23,6 +23,38 @@ async function writeStaleOwner(file, raw) {
   await fs.utimes(file, old, old);
 }
 
+for (const boundary of ["unlink", "rename"]) {
+  test("verified malformed retirement survives interruption at " + boundary, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-retry-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, "store.lock");
+    await writeStaleOwner(file, "{");
+    const original = fs[boundary].bind(fs);
+    const mock = t.mock.method(fs, boundary, async (...args) => {
+      if (boundary === "rename") await original(...args);
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+    await assert.rejects(acquireFileLock(file, { staleMs: 1000 }), /busy/);
+    mock.mock.restore();
+    const lease = await acquireFileLock(file);
+    await assert.rejects(acquireFileLock(file), /running/);
+    await lease.release();
+    assert.deepEqual(await fs.readdir(root), []);
+  });
+}
+
+test("unknown or live retired records block even after aging", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-unverified-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "store.lock");
+  const marker = file + ".retired-" + NONCE;
+  for (const raw of ["{", JSON.stringify({pid:process.pid})]) {
+    await writeStaleOwner(marker, raw);
+    await assert.rejects(acquireFileLock(file, { staleMs: 1000 }), /retired/);
+    assert.equal(await fs.readFile(marker, "utf8"), raw);
+  }
+});
+
 test("does not reclaim a lock when PID probing is denied with EPERM", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-file-lock-eperm-"));
   const file = path.join(root, "lock.json");
