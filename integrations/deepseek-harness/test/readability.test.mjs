@@ -747,94 +747,109 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
   // Static check: #root > div and ::before must carry semantic exclusions.
   assert.match(clientCss, /#root > div:not\(\[data-global-panel\]\):not\(\[data-bc-material-root\]\):not\(\[data-bc-material-layer\]\):not\(\[data-shell-overlay\]\):not\(\[role\]\)/);
 
-  const browser = [
-    process.env.BEAUTICODE_TEST_BROWSER,
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "/usr/bin/chromium",
-    "/usr/bin/google-chrome",
-  ].find((file) => file && fs.existsSync(file));
-  if (!browser) return t.skip("No headless Edge/Chromium binary available for the A10 live layout assertion");
+  async function connectBrowser() {
+    if (process.env.BEAUTICODE_PLAYWRIGHT_MODULE) {
+      const { chromium } = await import(process.env.BEAUTICODE_PLAYWRIGHT_MODULE);
+      const instance = await chromium.launch({
+        channel: process.env.BEAUTICODE_BROWSER_CHANNEL || "msedge", headless: true,
+      });
+      t.after(() => instance.close());
+      const page = await instance.newPage({viewport:{width:1200,height:800}});
+      const session = await page.context().newCDPSession(page);
+      return (method, params) => session.send(method, params);
+    }
+    const browser = [
+      process.env.BEAUTICODE_TEST_BROWSER,
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "/usr/bin/chromium",
+      "/usr/bin/google-chrome",
+    ].find((file) => file && fs.existsSync(file));
+    if (!browser) return null;
 
-  const port = await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      server.close(() => resolve(addr.port));
+    const port = await new Promise((resolve, reject) => {
+      const server = net.createServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        server.close(() => resolve(addr.port));
+      });
     });
-  });
-  const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-a10-edge-"));
-  const child = spawn(browser, [
-    "--headless=new",
-    "--disable-gpu",
-    ...(process.platform === "linux"
-      ? [
-          // Only isolated Linux CI fixtures need the runner-specific Chrome flags.
-          ...(process.env.GITHUB_ACTIONS === "true"
-            ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
-          "--disable-dev-shm-usage",
-          "--disable-extensions",
-          "--disable-background-networking",
-          "--disable-sync",
-          "--disable-crash-reporter",
-          "--no-pings",
-          "--mute-audio",
-        ]
-      : []),
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--window-size=1200,800",
-    "--remote-debugging-address=127.0.0.1",
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${profile}`,
-    "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-  let stderr = "";
-  child.stderr?.setEncoding("utf8").on("data", (chunk) => {
-    if (stderr.length < 4096) stderr += chunk;
-  });
+    const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-a10-edge-"));
+    const child = spawn(browser, [
+      "--headless=new",
+      "--disable-gpu",
+      ...(process.platform === "linux"
+        ? [
+            // Only isolated Linux CI fixtures need the runner-specific Chrome flags.
+            ...(process.env.GITHUB_ACTIONS === "true"
+              ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+            "--disable-dev-shm-usage",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-crash-reporter",
+            "--no-pings",
+            "--mute-audio",
+          ]
+        : []),
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--window-size=1200,800",
+      "--remote-debugging-address=127.0.0.1",
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profile}`,
+      "about:blank",
+    ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    let stderr = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk;
+    });
 
-  let ws = null;
-  t.after(async () => {
-    try { ws?.close(); } catch {}
-    try { child.kill(); } catch {}
-    await new Promise((r) => setTimeout(r, 200));
-    await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});
-  });
+    let ws = null;
+    t.after(async () => {
+      try { ws?.close(); } catch {}
+      try { child.kill(); } catch {}
+      await new Promise((r) => setTimeout(r, 200));
+      await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});
+    });
 
-  let wsUrl = null;
-  const deadline = Date.now() + 25_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) break;
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const target = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
-      if (target) { wsUrl = target.webSocketDebuggerUrl; break; }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100));
+    let wsUrl = null;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) break;
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        const target = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
+        if (target) { wsUrl = target.webSocketDebuggerUrl; break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(wsUrl, `headless browser CDP page target must be reachable (exit=${child.exitCode}, stderr=${stderr.trim().slice(0, 300)})`);
+
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    let reqSeq = 0;
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++reqSeq;
+      const onMessage = (event) => {
+        const msg = JSON.parse(String(event.data));
+        if (msg.id !== id) return;
+        ws.removeEventListener("message", onMessage);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      };
+      ws.addEventListener("message", onMessage);
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    return cdp;
   }
-  assert.ok(wsUrl, `headless browser CDP page target must be reachable (exit=${child.exitCode}, stderr=${stderr.trim().slice(0, 300)})`);
-
-  ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve, { once: true });
-    ws.addEventListener("error", reject, { once: true });
-  });
-  let reqSeq = 0;
-  const cdp = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++reqSeq;
-    const onMessage = (event) => {
-      const msg = JSON.parse(String(event.data));
-      if (msg.id !== id) return;
-      ws.removeEventListener("message", onMessage);
-      if (msg.error) reject(new Error(msg.error.message));
-      else resolve(msg.result);
-    };
-    ws.addEventListener("message", onMessage);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+  const cdp = await connectBrowser();
+  if (!cdp) return t.skip("No browser configured for A10");
   await cdp("Page.enable");
   const { frameTree } = await cdp("Page.getFrameTree");
   const frameId = frameTree.frame.id;

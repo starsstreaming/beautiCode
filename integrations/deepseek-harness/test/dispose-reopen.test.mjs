@@ -2,6 +2,39 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ensureInProcessSession, stopInProcessSession } from '../host-apply.mjs';
 
+for (const action of ['dispose', 'switch']) {
+  test('pending callers revalidate immediately after start: ' + action, async t => {
+    const dataRoot = 'fixture-after-start-' + action;
+    t.after(() => stopInProcessSession(dataRoot));
+    let changing;
+    const gate = Promise.withResolvers();
+    class Session {
+      constructor({baseUrl}) { this.url = baseUrl; }
+      async start() {
+        this.isOpen = true;
+        if (this.url.endsWith('3080')) await gate.promise;
+      }
+      async stop() { this.isOpen = false; }
+    }
+    const options = {dataRoot, baseUrl:'http://127.0.0.1:3080', _deps:{
+      hasLiveTray:async()=>false, hasLiveTrayClaim:async()=>false, loadAdapter:async()=>({DshSession:Session}),
+    }};
+    const waiters = Promise.allSettled([ensureInProcessSession(options),ensureInProcessSession(options)]);
+    await new Promise(setImmediate);
+    gate.resolve();
+    queueMicrotask(()=>queueMicrotask(()=>{
+      changing = action==='dispose' ? stopInProcessSession(dataRoot)
+        : ensureInProcessSession({...options,baseUrl:'http://127.0.0.1:3090'});
+    }));
+    const results = await waiters;
+    const replacement = await changing;
+    for (const result of results) {
+      if (action==='dispose') assert.equal(result.reason?.code,'DSH_SESSION_DISPOSED');
+      else assert.equal(result.value,replacement);
+    }
+  });
+}
+
 test('a reopen and duplicate dispose wait for the prior DSH session to release its host lock', async () => {
   const dataRoot = 'fixture-dispose-reopen';
   const events = [];

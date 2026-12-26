@@ -610,8 +610,10 @@ async function install(opts) {
     }
     console.log(copied ? `插件已安装到 ${dest}` : `已复用已安装的插件 ${dest}`);
     if (migrated) console.log("已迁移 1.0.5 的旧插件目录，已保留主题数据。");
-    console.log("请自己运行：npx @deepseek-ai/dsh web");
-    return { dest, copied, patch: writtenPatches[0], patches: writtenPatches };
+    const webConfigured = activeProfiles.some(profile => profile.name === "web");
+    if (webConfigured) console.log("请自己运行：npx @deepseek-ai/dsh web");
+    else console.warn("仅已配置 desktop。web 尚未配置，创建 web 配置档后请重新运行安装器。");
+    return { dest, copied, patch: writtenPatches[0], patches: writtenPatches, webConfigured };
   }
 
   await fsp.mkdir(dshHome, { recursive: true });
@@ -702,9 +704,63 @@ export async function runCli(argv = process.argv.slice(2)) {
     console.log(JSON.stringify(result,null,2));
     return result;
   }
+  return withInstallationLocks(opts, action === "--remove");
+}
+
+// Serialize cooperating CLI writers by both profile root and plugin target.
+// A custom target can be shared by multiple DSH homes and vice versa.
+async function withInstallationLocks(opts, removing) {
+  const target = path.resolve(opts.pluginHome);
+  await assertPluginHomeTarget(target, {forRemoval:removing});
   await checkProfileWiring(opts);
-  if (action === '--remove') return uninstall(opts);
-  return install(opts);
+  const vendor = new URL("./vendor/core/file-lock.js", import.meta.url);
+  const { acquireFileLock } = await import(fs.existsSync(vendor) ? vendor.href :
+    new URL("../../packages/core/dist/file-lock.js", import.meta.url).href);
+  const locks = [
+    path.join(opts.dshHome, ".beauticode-wiring.lock"),
+    path.join(path.dirname(target), "." + path.basename(target) + ".beauticode-install.lock"),
+  ];
+  const leases = [];
+  try {
+    for (const lock of [...new Set(locks)].sort()) {
+      leases.push(await acquireFileLock(lock, {purpose:"DSH install"}));
+    }
+    await checkProfileWiring(opts);
+    const before = await wiringState(opts);
+    try {
+      return removing ? await uninstall(opts) : await install(opts);
+    } catch (error) {
+      const after = await wiringState(opts);
+      const changed = Object.keys(before).filter(key => before[key] !== after[key]);
+      if (!changed.length) throw error;
+      throw new Error(`${error.message}。操作未完成，以下项目已改变，请检查并恢复：${changed.join("、")}`, {cause:error});
+    }
+  } finally {
+    await Promise.all(leases.map(lease => lease.release()));
+  }
+}
+
+async function wiringState(opts) {
+  const state = {};
+  async function record(key, file) {
+    try {
+      const stat = await fsp.lstat(file, {bigint:true});
+      if (stat.isSymbolicLink()) state[key] = "link:" + await fsp.readlink(file);
+      else if (stat.isFile()) state[key] = crypto.createHash("sha256").update(await fsp.readFile(file)).digest("hex");
+      else state[key] = "dir:" + stat.ino + ":" + stat.birthtimeNs;
+    } catch (error) {
+      state[key] = error.code === "ENOENT" ? null : "unknown:" + error.code;
+    }
+  }
+  await record("插件目录", path.resolve(opts.pluginHome));
+  await record("全局补丁", path.join(opts.dshHome, "cordis.patch.yml"));
+  for (const profile of uiProfileDirs(opts.dshHome)) {
+    await record(profile.name + " package.json", profile.pkg);
+    await record(profile.name + " 补丁", profile.patch);
+    await record(profile.name + " 链接", pluginLinkPath(profile.dir));
+    await record(profile.name + " 旧链接", legacyPluginLinkPath(profile.dir));
+  }
+  return state;
 }
 
 const launchedDirectly =

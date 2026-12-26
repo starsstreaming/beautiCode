@@ -120,7 +120,9 @@ async function awaitEntryOrReplacement(initialEntry) {
       return cursor.session;
     }
     const result = await cursor.lifecyclePromise;
-    if (result) return result;
+    if (result && result === cursor.session && result.isOpen && !cursor.disposed && !cursor.supersededBy) {
+      return result;
+    }
     if (cursor.supersededBy) {
       let next = cursor.supersededBy;
       while (next.supersededBy) next = next.supersededBy;
