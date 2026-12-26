@@ -221,11 +221,22 @@ export function apply(ctx, config = {}) {
   let current = null;
   const modes = { fish: false, muted: true, tone: "auto" };
   const dataRoot = path.dirname(tokenFile);
-  const baseUrl = resolvePluginBaseUrl(ctx);
-  registerAgentSurfaces(ctx, { dataRoot, baseUrl });
+  let observedPort = null;
+  const observeRequestPort = (req) => {
+    const port = req?.socket?.localPort;
+    if (Number.isInteger(port) && port > 0 && port <= 65535) observedPort = port;
+  };
+  const getBaseUrl = () => resolvePluginBaseUrl(ctx, observedPort);
+  registerAgentSurfaces(ctx, {
+    dataRoot,
+    getBaseUrl,
+    get baseUrl() {
+      return getBaseUrl();
+    },
+  });
   const ui = createBeauticodeUi({
     dataRoot,
-    getBaseUrl: () => resolvePluginBaseUrl(ctx),
+    getBaseUrl,
     sendJson,
     isSameOrigin,
     readJson,
@@ -244,6 +255,14 @@ export function apply(ctx, config = {}) {
     const disposeInjection = ctx.on("webserver/index-inject", (table) => {
       browserInjection.contribute(table);
     });
+    const registerRoute = (route) =>
+      registerBridgeRoute(ctx.webServer, {
+        ...route,
+        handler: (req, res) => {
+          observeRequestPort(req);
+          return route.handler(req, res);
+        },
+      });
 
     const disposers = [
       ...starInvitationRoutes({
@@ -262,8 +281,8 @@ export function apply(ctx, config = {}) {
           }
           return null;
         },
-      }).map((route) => registerBridgeRoute(ctx.webServer, route)),
-      registerBridgeRoute(ctx.webServer, {
+      }).map((route) => registerRoute(route)),
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/transport.js",
         handler: async (req, res) => {
@@ -280,7 +299,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/version",
         handler: async (req, res) => {
@@ -300,7 +319,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true, ...identity });
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/atmosphere.js",
         handler: async (req, res) => {
@@ -317,7 +336,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         // Keep the existing route while serving the canonical lossless WebP.
         path: "/__beauticode/themes/bg-canvas.png",
@@ -340,7 +359,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/themes/ice-frost.png",
         handler: async (req, res) => {
@@ -362,7 +381,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/client.js",
         handler: async (req, res) => {
@@ -384,7 +403,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/gallery.js",
         handler: async (req, res) => {
@@ -401,7 +420,7 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/console.js",
         handler: async (req, res) => {
@@ -418,72 +437,72 @@ export function apply(ctx, config = {}) {
           res.end(req.method === "HEAD" ? undefined : source);
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/status",
         handler: (req, res) => ui.status(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/import",
         handler: (req, res) => ui.importFile(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/pick",
         handler: (req, res) => ui.pickMedia(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/import-selected",
         handler: (req, res) => ui.importSelected(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/clear",
         handler: (req, res) => ui.clear(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/mode",
         handler: (req, res) => ui.mode(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/theme/use",
         handler: (req, res) => ui.useTheme(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/theme/delete",
         handler: (req, res) => ui.deleteTheme(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/preset",
         handler: (req, res) => ui.applyPreset(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/gallery/config",
         handler: (req, res) => ui.galleryConfig(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/gallery/catalog",
         handler: (req, res) => ui.galleryCatalog(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/gallery/operation",
         handler: (req,res) => ui.galleryOperation(req,res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ui/gallery/install",
         handler: (req, res) => ui.galleryInstall(req, res),
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/events",
         handler: (req, res) => {
@@ -519,7 +538,7 @@ export function apply(ctx, config = {}) {
           });
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/apply",
         handler: async (req, res) => {
@@ -552,7 +571,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true });
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/mode",
         handler: async (req, res) => {
@@ -584,7 +603,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true, modes: { ...modes } });
         },
       }),
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/status",
         handler: async (req, res) => {
@@ -604,7 +623,7 @@ export function apply(ctx, config = {}) {
       // /status. Guarded by isSameOrigin() plus binding to a live SSE
       // session for the given clientId; clientId is a public correlation
       // id, not a secret.
-      registerBridgeRoute(ctx.webServer, {
+      registerRoute({
         kind: "exact",
         path: "/__beauticode/ack",
         handler: async (req, res) => {

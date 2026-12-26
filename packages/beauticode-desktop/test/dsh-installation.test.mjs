@@ -90,3 +90,43 @@ test('a staged DSH CLI install into an existing temporary profile is recognized'
   const after = JSON.parse(fs.readFileSync(manifest, 'utf8'));
   assert.deepEqual(after.dsh.profile.bundles, ['@deepseek-ai/dsh-base']);
 });
+
+test("desktop-only wiring is detected and does not imply web is configured", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"bc-only-desktop-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const profile = path.join(root,"profiles","desktop");
+  fs.mkdirSync(profile,{recursive:true});
+  fs.writeFileSync(path.join(profile,"package.json"),"{}");
+  const {runCli} = await import("../../../integrations/deepseek-harness/cli.js");
+  const args = ["--dsh-home",root,"--plugin-home",path.join(root,"plugin")];
+  const status = () => getHostStatus("dsh",{home:root,env:{DSH_HOME:root},platform:process.platform,runtimeRoot:root});
+  assert.equal((await runCli(args)).webConfigured,false);
+  assert.equal(status().installed,true);
+  await runCli(["--remove",...args]);
+  assert.equal(status().installed,false);
+});
+
+test('DSH CLI wires and cleans both web and desktop profiles when present', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-dsh-desktop-profile-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const plugin = path.join(root, 'plugin');
+  await stageDshPlugin(plugin, { build: false });
+  const home = path.join(root, 'home');
+  const webProfile = path.join(home, 'profiles', 'web');
+  const desktopProfile = path.join(home, 'profiles', 'desktop');
+  for (const dir of [webProfile, desktopProfile]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"private":true,"dependencies":{}}');
+  }
+  const { runCli } = await import(pathToFileURL(path.join(plugin, 'cli.js')).href);
+  const installedPlugin = path.join(root, 'installed-plugin');
+  await runCli(['--dsh-home', home, '--plugin-home', installedPlugin]);
+  assert.match(fs.readFileSync(path.join(webProfile, 'cordis.patch.yml'), 'utf8'), /id: beauticode-bridge/);
+  assert.match(fs.readFileSync(path.join(desktopProfile, 'cordis.patch.yml'), 'utf8'), /id: beauticode-bridge/);
+  assert.equal(fs.existsSync(path.join(desktopProfile, 'node_modules', 'beauticode-dsh')), true);
+  assert.equal(getHostStatus('dsh', { home: root, env: { DSH_HOME: home }, platform: process.platform, runtimeRoot: root }).installed, true);
+
+  await runCli(['--remove', '--dsh-home', home, '--plugin-home', installedPlugin]);
+  assert.doesNotMatch(fs.readFileSync(path.join(desktopProfile, 'cordis.patch.yml'), 'utf8'), /id: beauticode-bridge/);
+  assert.equal(fs.existsSync(path.join(desktopProfile, 'node_modules', 'beauticode-dsh')), false);
+});
