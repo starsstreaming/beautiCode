@@ -4,7 +4,7 @@ import readline from "node:readline";
 import { promisify } from "node:util";
 import { StartupRepairChain, signalLinuxProcess } from "@beauticode/core";
 import { discoverDesktopCdp, parseRemoteDebuggingFlags } from "./cdp.js";
-import { buildWindowsDesktopProcessStartScript, isDesktopMainProcess, launchDesktopWithCdp, listDesktopProcesses, originalDesktopArguments, pickAvailableDesktopPort } from "./launch.js";
+import { buildDesktopLaunchCommand, buildWindowsDesktopProcessStartScript, isDesktopMainProcess, launchDesktopWithCdp, listDesktopProcesses, originalDesktopArguments, pickAvailableDesktopPort } from "./launch.js";
 import type { DesktopCdpEndpoint, DesktopCdpHostSpec, DesktopEnsureLog, DesktopProcess } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -185,6 +185,7 @@ export interface DesktopRepairMonitor {
 }
 
 export interface DesktopRepairOperations {
+  signal?: AbortSignal;
   listProcesses: () => Promise<DesktopProcess[]>;
   terminate: (processInfo: DesktopProcess) => Promise<boolean>;
   forceTerminate: (processInfo: DesktopProcess) => Promise<boolean>;
@@ -292,6 +293,7 @@ export async function repairDesktopProcess(
   const reportElapsed = (stage: string, result: string) => {
     log?.info(`${spec.displayName} 启动诊断 stage=${stage} elapsedMs=${Math.max(0, operations.now() - startedAt)} result=${result}`);
   };
+  if (operations.signal?.aborted) return "deferred";
   const live = await operations.listProcesses();
   const exact = live.find((row) => row.pid === observed.pid);
   if (!exact || processIdentity(exact) !== processIdentity(observed)) {
@@ -305,8 +307,15 @@ export async function repairDesktopProcess(
     return "deferred";
   }
   const executable = exact.executablePath;
+  const originalArgs = originalDesktopArguments(exact.commandLine, executable);
+  try {
+    buildDesktopLaunchCommand(executable, spec.defaultPort, originalArgs);
+  } catch {
+    return "deferred";
+  }
   if (!operations.exists(executable)) return "failed";
   const port = await operations.pickPort();
+  if (operations.signal?.aborted) return "deferred";
   reportElapsed("fresh-process-validated", "repair-started");
   log?.warn(
     `${spec.displayName} 新主进程 ${exact.pid} 未带 CDP，立即使用 :${port} 修复性重启。`,
@@ -363,7 +372,7 @@ export async function repairDesktopProcess(
     await operations.launch(
       executable,
       port,
-      originalDesktopArguments(exact.commandLine, executable),
+      originalArgs,
     );
     reportElapsed("client-relaunched", "awaiting-cdp");
     void operations.waitForCdp(spec, [port], 30_000).then(
@@ -391,25 +400,8 @@ export function startDesktopStartupRepairMonitor(
   let closed = false;
   let child: ChildProcess | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
-  const controller = new DesktopStartupRepairController((row) =>
-    repairDesktopProcess(spec, row, log, {
-      onVerification: (endpoint) => {
-        if (endpoint) controller.markVerified();
-      },
-    }),
-    Date.now,
-    DEFAULT_DESKTOP_REPAIR_WINDOW_MS,
-    spec.repairSuppressionMs ?? 0,
-  );
-
-  const tracker = new DesktopStartupSnapshotTracker(async (row) => {
-    const result = await controller.observe(row);
-    if (result === "repair-suppressed") {
-      log?.info(`${spec.displayName} 本次启动已在已验证的 CDP 修复窗口内，跳过重复修复。`);
-    } else if (result === "repair-failed") {
-      log?.warn(`${spec.displayName} CDP 修复未通过端口和目标页验证；本次进程不再自动重启。`);
-    }
-  }, { minStableSamples: 1 });
+  const shutdown = new AbortController();
+  const observe = createStartupRepairPipeline(spec, log, { signal: shutdown.signal });
   const start = () => {
     if (closed) return;
     const monitor = spawn(
@@ -451,8 +443,7 @@ export function startDesktopStartupRepairMonitor(
             createdAtMs: Number(row.created) || null,
           } satisfies DesktopProcess];
         });
-        controller.observeSnapshot(rows);
-        void tracker.observeSnapshot(rows).catch((error) => {
+        void observe(rows).catch((error) => {
           log?.warn(`${spec.displayName} 启动修复失败：${String(error)}`);
         });
         return;
@@ -469,8 +460,7 @@ export function startDesktopStartupRepairMonitor(
     monitor.once("error", finish);
     monitor.once("exit", finish);
     void listDesktopProcesses(spec).then((rows) => {
-      controller.observeSnapshot(rows);
-      return tracker.observeSnapshot(rows);
+      return observe(rows);
     }).catch((error) => {
       log?.warn(`${spec.displayName} 快照扫描失败：${String(error)}`);
     });
@@ -479,6 +469,7 @@ export function startDesktopStartupRepairMonitor(
   return {
     close() {
       closed = true;
+      shutdown.abort();
       if (restartTimer) clearTimeout(restartTimer);
       child?.kill();
       child = null;
@@ -489,9 +480,11 @@ export function startDesktopStartupRepairMonitor(
 function createStartupRepairPipeline(
   spec: DesktopCdpHostSpec,
   log?: DesktopEnsureLog,
+  options: { signal?: AbortSignal } = {},
 ): (rows: DesktopProcess[]) => Promise<void> {
   const controller = new DesktopStartupRepairController((row) =>
     repairDesktopProcess(spec, row, log, {
+      ...(options.signal ? { signal: options.signal } : {}),
       onVerification: (endpoint) => {
         if (endpoint) controller.markVerified();
       },
@@ -501,6 +494,7 @@ function createStartupRepairPipeline(
     spec.repairSuppressionMs ?? 0,
   );
   const tracker = new DesktopStartupSnapshotTracker(async (row) => {
+    if (options.signal?.aborted) return;
     const result = await controller.observe(row);
     if (result === "repair-suppressed") {
       log?.info(`${spec.displayName} 本次启动已在已验证的 CDP 修复窗口内，跳过重复修复。`);
@@ -509,6 +503,7 @@ function createStartupRepairPipeline(
     }
   }, { minStableSamples: 1 });
   return async (rows) => {
+    if (options.signal?.aborted) return;
     controller.observeSnapshot(rows);
     await tracker.observeSnapshot(rows);
   };
@@ -524,7 +519,8 @@ function startLinuxDesktopStartupRepairMonitor(
   log?: DesktopEnsureLog,
 ): DesktopRepairMonitor {
   if (!spec.linux?.executableCandidates.length) return { close() {} };
-  const observe = createStartupRepairPipeline(spec, log);
+  const shutdown = new AbortController();
+  const observe = createStartupRepairPipeline(spec, log, { signal: shutdown.signal });
   let closed = false;
   let busy = false;
   const tick = () => {
@@ -545,6 +541,7 @@ function startLinuxDesktopStartupRepairMonitor(
   return {
     close() {
       closed = true;
+      shutdown.abort();
       clearInterval(timer);
     },
   };

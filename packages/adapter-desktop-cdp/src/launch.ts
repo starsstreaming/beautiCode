@@ -8,6 +8,7 @@ import { parseRemoteDebuggingFlags, probeDesktopCdp } from "./cdp.js";
 import type { DesktopCdpHostSpec, DesktopProcess } from "./types.js";
 
 const execFileAsync = promisify(execFile);
+const WINDOWS_CIM_UTF8 = "$OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=$OutputEncoding;";
 
 function normalizedWinPath(value: string): string {
   try {
@@ -114,6 +115,7 @@ export async function listDesktopProcesses(
   const escapedName = spec.processName.replace(/'/g, "''");
   const script = [
     "$ErrorActionPreference='SilentlyContinue';",
+    WINDOWS_CIM_UTF8,
     `Get-CimInstance Win32_Process -Filter \"Name='${escapedName}'\" | ForEach-Object {`,
     "$cmd=[string]$_.CommandLine;",
     "$exe=[string]$_.ExecutablePath;",
@@ -191,21 +193,97 @@ export async function pickAvailableDesktopPort(
   throw new Error(`${spec.displayName} 的受限 CDP 端口均被占用。`);
 }
 
+export function tokenizeCommandArguments(remainder: string): { valid: boolean; tokens: string[] } {
+  if (remainder.includes("\uFFFD")) {
+    return { valid: false, tokens: [] };
+  }
+
+  const tokens: string[] = [];
+  let current = "";
+  let hasToken = false;
+  let quote: '"' | "'" | null = null;
+
+  for (let index = 0; index < remainder.length; index += 1) {
+    const char = remainder.charAt(index);
+
+    if (quote !== null) {
+      if (char === quote) {
+        quote = null;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+
+    if (/\s/.test(char)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      quote = '"';
+      hasToken = true;
+      continue;
+    }
+
+    if (char === "'" && (!hasToken || remainder.charAt(index - 1) === "=")) {
+      const close = remainder.indexOf("'", index + 1);
+      if (close > index && (close + 1 === remainder.length || /\s/.test(remainder.charAt(close + 1)))) {
+        quote = "'";
+        hasToken = true;
+        continue;
+      }
+    }
+
+    current += char;
+    hasToken = true;
+  }
+
+  if (quote !== null) {
+    return { valid: false, tokens: [] };
+  }
+
+  if (hasToken) {
+    tokens.push(current);
+  }
+
+  return { valid: true, tokens };
+}
+
 export function buildDesktopLaunchCommand(
   executable: string,
   port: number,
   originalArguments = "",
 ): { file: string; args: string[] } {
-  // Preserve only flag-shaped arguments. The source is a live process command
-  // line, not trusted shell input; never copy separators or free-form tokens
-  // into PowerShell's ArgumentList.
-  const preserved = (String(originalArguments).match(
-    /--[A-Za-z0-9][A-Za-z0-9_.-]*(?:=(?:"[^"]*"|'[^']*'|[^\s;&|<>]+))?/g,
-  ) ?? []).join(" ");
+  const { valid, tokens } = tokenizeCommandArguments(originalArguments);
+  if (!valid) throw new Error("Invalid desktop launch arguments");
+  const preserved: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === "--") break;
+    const match = /^(--[A-Za-z0-9][A-Za-z0-9_.-]*)(?:=(.*))?$/.exec(token);
+    if (!match) continue;
+    const key = match[1]!;
+    let value = match[2];
+    if (/^--remote-debugging-(port|address)$/i.test(key)) continue;
+    if (/^--(user-data-dir|data-dir|profile-directory)$/i.test(key)) {
+      if (value === undefined) { value = tokens[++i]; }
+      if (!value || value.startsWith("--") || /[\x00-\x1f]/.test(value)) throw new Error("Invalid desktop profile");
+      preserved.push(key + "=" + value);
+    } else {
+      // Never carry shell syntax or free positional arguments from the observed command.
+      if (value !== undefined) value = value.split(/[;&|<>]/, 1)[0];
+      preserved.push(value === undefined ? key : key + "=" + value);
+    }
+  }
   return {
     file: executable,
     args: [
-      ...(preserved ? [preserved] : []),
+      ...preserved,
       "--remote-debugging-address=127.0.0.1",
       `--remote-debugging-port=${port}`,
     ],
@@ -219,22 +297,13 @@ export function originalDesktopArguments(
   const raw = String(commandLine).trim();
   if (!raw) return "";
   let remainder = "";
-  if (raw.startsWith('"')) {
-    const end = raw.indexOf('"', 1);
+  if (raw.startsWith('"') || raw.startsWith("'")) {
+    const end = raw.indexOf(raw.charAt(0), 1);
     remainder = end >= 0 ? raw.slice(end + 1) : "";
   } else if (raw.toLowerCase().startsWith(executable.toLowerCase())) {
     remainder = raw.slice(executable.length);
   }
-  return remainder
-    .replace(
-      /--remote-debugging-address(?:=|\s+)(?:"[^"]*"|'[^']*'|[^\s"']+)/gi,
-      "",
-    )
-    .replace(
-      /--remote-debugging-port(?:=|\s+)(?:"[^\"]*"|'[^']*'|[^\s"']+)/gi,
-      "",
-    )
-    .trim();
+  return remainder.trim();
 }
 
 export async function launchDesktopWithCdp(
@@ -245,11 +314,16 @@ export async function launchDesktopWithCdp(
   const command = buildDesktopLaunchCommand(executable, port, originalArguments);
   if (process.platform === "win32") {
     const psLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
+    // Start-Process joins ArgumentList with spaces; quote for the Windows
+    // child argv parser before quoting the result as PowerShell literal text.
+    const windowsArg = (arg: string) => /[\s"]/.test(arg)
+      ? '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"'
+      : arg;
     const script = [
       "$ErrorActionPreference='Stop';",
       `Start-Process -FilePath ${psLiteral(command.file)} `,
       `-WorkingDirectory ${psLiteral(path.win32.dirname(command.file))} `,
-      `-ArgumentList @(${command.args.map(psLiteral).join(",")}) | Out-Null;`,
+      `-ArgumentList @(${command.args.map(windowsArg).map(psLiteral).join(",")}) | Out-Null;`,
     ].join("");
     await execFileAsync(
       "powershell.exe",
@@ -265,11 +339,8 @@ export async function launchDesktopWithCdp(
     );
     return;
   }
-  // POSIX spawn has no shell: each preserved flag must be its own argv entry.
-  const args = command.args.flatMap((arg) =>
-    arg.match(/--[A-Za-z0-9][A-Za-z0-9_.-]*(?:=(?:"[^"]*"|'[^']*'|[^\s;&|<>]+))?/g) ?? [arg],
-  );
-  const child = spawn(command.file, args, {
+  // POSIX spawn receives logical argv directly (quotes are not data).
+  const child = spawn(command.file, command.args, {
     detached: true,
     stdio: "ignore",
     windowsHide: false,
@@ -288,6 +359,7 @@ export function buildWindowsDesktopProcessStartScript(
   const processBase = path.win32.basename(spec.processName, ".exe").replace(/'/g, "''");
   return [
     "$ErrorActionPreference='SilentlyContinue';",
+    WINDOWS_CIM_UTF8,
     "while($true){",
     `if(-not (Get-Process -Id ${Math.max(0, Math.trunc(parentPid))} -ErrorAction SilentlyContinue)){break};`,
     "$rows=@();",
