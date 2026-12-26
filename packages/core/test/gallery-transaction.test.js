@@ -73,6 +73,12 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
   }
   assert.equal((await first).ok, false);
   assert.equal((await second).ok, true);
+  if (family === 'desktop') {
+    assert.equal((await second).applied, true);
+    assert.equal((await second).saveStatus, 'unconfirmed');
+    assert.doesNotMatch(source, /选择后自动保存主题/);
+    assert.match(source, /未确认保存/);
+  }
   assert.equal(await fsp.readFile(file, 'utf8'), 'new-2');
   assert.equal(lastPart, 'video', 'explicit apply still downloads the video');
 
@@ -83,7 +89,10 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
   }
   assert.equal(applies, 3, 'a stale download never reached the replacement window');
   reconnectAt = null;
-  assert.equal((await request()).ok, true);
+  if (family === 'desktop') context.activeConnection.confirmGallerySave = async target => target === file;
+  const final = await request();
+  assert.equal(final.ok, true);
+  if (family === 'desktop') assert.equal(final.saveStatus, 'saved');
   assert.equal(await fsp.readFile(file, 'utf8'), 'new-5');
   assert.deepEqual(await fsp.readdir(root), ['themes']);
 });

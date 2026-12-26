@@ -36,7 +36,7 @@ export function formatTags(tags) {
 }
 
 export function parseTags(raw) {
-  const tokens = String(raw || '').match(/"(?:[^"]|"")*"|[^,，\s]+/gu) ?? [];
+  const tokens = String(raw || '').match(/"(?:[^"]|"")*"(?=$|[,，\s])|[^,，\s]+/gu) ?? [];
   return [...new Set(tokens.map(token => token.length >= 2 && token.startsWith('"') && token.endsWith('"')
     ? token.slice(1, -1).replaceAll('""', '"') : token).map(tag => tag.trim()).filter(Boolean))];
 }
