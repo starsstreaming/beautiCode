@@ -5,6 +5,7 @@
  * Copies this package to a stable local folder and writes the DSH patch so
  * `dsh web` loads beautiCode. Does not start DeepSeek Harness.
  */
+import { setTimeout as delay } from "node:timers/promises";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import crypto from "node:crypto";
@@ -134,12 +135,30 @@ function legacyDefaultPluginHome() {
   return path.join(defaultDataRoot(), "plugin");
 }
 
+async function moveDirectory(source, target) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fsp.lstat(target);
+      throw new Error("目标目录已被占用：" + target);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    try {
+      await fsp.rename(source, target);
+      return;
+    } catch (error) {
+      if (attempt >= 3 || !["EPERM", "EBUSY"].includes(error.code)) throw error;
+      await delay(50 * 2 ** attempt);
+    }
+  }
+}
+
 async function backupDirectory(target) {
   const base = `${target}.beauticode-backup-${Date.now()}`;
   let backup = base;
   let suffix = 0;
   while (await entryExists(backup)) backup = `${base}-${++suffix}`;
-  await fsp.rename(target, backup);
+  await moveDirectory(target, backup);
   return backup;
 }
 
@@ -312,12 +331,17 @@ async function copyPackage(dest) {
       throw new Error("插件包内容与构建清单不一致，已中止安装并保留现有插件。");
     }
     if (await entryExists(target)) backup = await backupDirectory(target);
-    await fsp.rename(stage, target);
+    await moveDirectory(stage, target);
     return true;
   } catch (error) {
     await fsp.rm(stage, { recursive: true, force: true }).catch(() => {});
-    if (backup && !(await entryExists(target))) {
-      await fsp.rename(backup, target).catch(() => {});
+    if (backup) {
+      try {
+        await moveDirectory(backup, target);
+      } catch (restoreError) {
+        throw new AggregateError([error, restoreError],
+          `插件安装失败：${error.message}；旧版恢复未完成：${restoreError.message}。备份已保留在 ${backup}`);
+      }
     }
     throw error;
   }

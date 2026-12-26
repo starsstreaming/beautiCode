@@ -139,6 +139,57 @@ test("installer backs up and deduplicates its own duplicate loader entries", asy
   }
 });
 
+for (const scenario of ["EPERM", "EBUSY", "persistent", "restore blocked"]) {
+  test("DSH directory handoff: " + scenario, async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "bc-handoff-"));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const args = ["--dsh-home", home];
+    const profile = path.join(home, "profiles", "web");
+    const link = path.join(profile, "node_modules", "beauticode-dsh");
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.writeFile(path.join(profile, "package.json"), '{"dependencies":{}}');
+    const { dest } = await runCli(args);
+    const config = path.join(profile, "package.json");
+    const before = await fs.readFile(config, "utf8");
+    const theme = path.join(home, "theme.json");
+    await fs.writeFile(theme, "custom");
+    await fs.writeFile(path.join(dest, "old.txt"), "old");
+    const rename = fs.rename.bind(fs);
+    let installs = 0, restores = 0, backup;
+    const transient = scenario.startsWith("E");
+    t.mock.method(fs, "rename", async (from, to) => {
+      if (from === dest) backup = to;
+      if (to === dest) {
+        const rollback = from === backup;
+        if (rollback) restores++; else installs++;
+        if (rollback ? scenario === "restore blocked" : !transient || installs === 1) {
+          throw Object.assign(new Error("occupied"), { code: transient ? scenario : "EBUSY" });
+        }
+      }
+      return rename(from, to);
+    });
+    if (transient) {
+      assert.equal((await runCli(args)).dest, dest);
+      assert.equal(installs, 2);
+      assert.equal(restores, 0);
+    } else {
+      const blocked = scenario === "restore blocked";
+      await assert.rejects(runCli(args), err => blocked
+        ? err.message.includes("恢复未完成") && err.message.includes(backup)
+        : err.message.includes("occupied"));
+      assert.equal(installs, 4);
+      assert.equal(restores, blocked ? 4 : 1);
+      assert.equal(await fs.readFile(path.join(blocked ? backup : dest, "old.txt"), "utf8"), "old");
+    }
+    if (scenario !== "restore blocked") {
+      assert.equal(await fs.realpath(link), await fs.realpath(dest));
+      await fs.access(path.join(link, "index.mjs"));
+    }
+    assert.equal(await fs.readFile(theme, "utf8"), "custom");
+    assert.equal(await fs.readFile(config, "utf8"), before);
+  });
+}
+
 test("installer follows the selected DSH home junction and reuses its existing plugin link", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-dsh-relocated-home-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
