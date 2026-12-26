@@ -771,6 +771,9 @@ test("A10: Windows titlebar shell flattening keeps top-level dialogs and global 
     "--disable-gpu",
     ...(process.platform === "linux"
       ? [
+          // Only isolated Linux CI fixtures need the runner-specific Chrome flags.
+          ...(process.env.GITHUB_ACTIONS === "true"
+            ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
           "--disable-dev-shm-usage",
           "--disable-extensions",
           "--disable-background-networking",
