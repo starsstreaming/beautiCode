@@ -479,3 +479,19 @@ browserTest('Desktop CDP refuses to silently trim an oversized legacy library an
   const alert = page.locator('#beauticode-cursor-background-panel [role="alert"]').first();
   assert.match(await alert.textContent(), /200|容量|上限/);
 });
+
+for (const workBuddy of [true, false]) {
+  browserTest((workBuddy ? 'WorkBuddy' : 'Desktop CDP') + ' refuses partial legacy rows before mutating live settings', async t => {
+    const page = workBuddy ? (await workBuddyFixture(t)).page : await fixture(t);
+    const result = await page.evaluate(wb => {
+      const restore = wb ? window.__bcRestoreState : window.__bcDesktopRestoreState;
+      const get = wb ? window.__bcPersistGet : window.__bcDesktopPersistGet;
+      const before = get();
+      const row = {id: 'good', name: 'Wallpaper', path: 'wallpaper.png', type: 'image'};
+      const damaged = wb ? {...row, id: 'bad', path: null} : {...row, id: 'bad', type: undefined};
+      const accepted = restore({dim: 38, cleared: true, themes: [row, damaged]});
+      return {accepted, unchanged: before === get()};
+    }, workBuddy);
+    assert.deepEqual(result, {accepted: false, unchanged: true});
+  });
+}

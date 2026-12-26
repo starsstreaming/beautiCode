@@ -855,9 +855,15 @@ window.__bcRestoreState = function (stRaw) {
       return false;
     }
     var rawThemes = Array.isArray(st.themes) ? st.themes : [];
+    if (rawThemes.some(function (item) {
+      return !item || typeof item.path !== 'string' || !item.path.trim() ||
+        (item.type != null && item.type !== 'image' && item.type !== 'video');
+    })) {
+      window.__bcStateReadOnly();
+      return false;
+    }
     var seenThemeIds = Object.create(null);
     PERSIST.themes = rawThemes.map(function (t, index) {
-      if (!t || typeof t.path !== 'string' || !t.path) return null;
       var kind = t.type === 'video' || isVideo(t.path) ? 'video' : 'image';
       var id = typeof t.id === 'string' && t.id ? t.id : 'legacy-' + index + '-' + String(t.path).length;
       if (seenThemeIds[id]) id += '-' + index;
@@ -877,7 +883,7 @@ window.__bcRestoreState = function (stRaw) {
       if (typeof t.savedAt === 'string') theme.savedAt = t.savedAt;
       if (provenance) theme.provenance = provenance;
       return theme;
-    }).filter(Boolean);
+    });
     PERSIST.activeThemeId = typeof st.activeThemeId === 'string' && PERSIST.themes.some(function (t) { return t.id === st.activeThemeId; })
       ? st.activeThemeId : null;
     if (!PERSIST.activeThemeId && st.wallpaper) {

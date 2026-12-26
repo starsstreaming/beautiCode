@@ -5,6 +5,25 @@ import { buildPreviewMedia, stopPreviews } from './manager-preview.js';
 const detail = byId('detail-panel');
 const detailDrafts = new Map();
 let draftHost = '';
+const submitting = new Map();
+
+// Snapshot what was on screen when the write began. Input events can still
+// arrive while the server is saving, including edits back to the old value.
+export function beginDetailWrite(ids, themes) {
+  for (const theme of themes) {
+    if (!ids.includes(theme.id)) continue;
+    const d = detailDrafts.get(theme.id);
+    submitting.set(theme.id, {
+      name: d?.name ?? theme.name,
+      tagsText: d?.tagsText ?? formatTags(theme.tags),
+      favorite: d?.favorite ?? !!theme.favorite,
+    });
+  }
+}
+
+export function endDetailWrite() {
+  submitting.clear();
+}
 
 export function reconcileDetailDrafts(host, themes) {
   if (draftHost !== host) {
@@ -39,11 +58,24 @@ export function reconcileDetailDrafts(host, themes) {
   }
 }
 
-export function clearDetailDrafts(ids, fields = ['name', 'tags', 'favorite']) {
+export function clearDetailDrafts(ids, fields = ['name', 'tags', 'favorite'], themes = []) {
+  const updated = new Map(themes.map(t => [t.id, t]));
   for (const id of ids) {
     const draft = detailDrafts.get(id);
     if (!draft) continue;
-    for (const field of fields) draft.dirty[field] = false;
+    const sent = submitting.get(id);
+    const saved = updated.get(id);
+    for (const field of fields) {
+      const key = field === 'tags' ? 'tagsText' : field;
+      if (sent && saved && draft[key] !== sent[key]) {
+        if (field === 'tags') {
+          draft.baseTagsKey = JSON.stringify(saved.tags);
+          draft.baseTagsText = formatTags(saved.tags);
+        } else if (field === 'favorite') draft.baseFavorite = Boolean(saved.favorite);
+        else draft.baseName = saved.name;
+        draft.dirty[field] = draft[key] !== (field === 'tags' ? draft.baseTagsText : saved[field]);
+      } else draft.dirty[field] = false;
+    }
     if (!draft.dirty.name && !draft.dirty.tags && !draft.dirty.favorite) {
       detailDrafts.delete(id);
     } else {
@@ -68,7 +100,7 @@ function updateDetailDraft(theme, baseTagsText, baseTagsKey) {
   const tagsText = tagsEl.value;
   const favorite = favEl.checked;
   const dirty = { name: name !== baseName, tags: tagsText !== baseTags, favorite: favorite !== baseFavorite };
-  if (!dirty.name && !dirty.tags && !dirty.favorite) {
+  if (!dirty.name && !dirty.tags && !dirty.favorite && !submitting.has(theme.id)) {
     detailDrafts.delete(theme.id);
     return;
   }

@@ -139,6 +139,13 @@ function parsePersistState(raw) {
       (value.themes != null && (!Array.isArray(value.themes) || value.themes.length > 200))) {
     throw new Error('背景状态格式无效。');
   }
+  // The renderer cannot round-trip an unrecognised row. Block the entire
+  // write, including settings-only updates, rather than dropping that row.
+  if (value.themes?.some(item => !item || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' ||
+    typeof item.path !== 'string' || !item.path.trim() ||
+    (item.type !== 'image' && item.type !== 'video' && !(item.type === 'scene' && args.host === 'doubaowork')))) {
+    throw new Error('背景主题记录不完整。');
+  }
   return value;
 }
 
