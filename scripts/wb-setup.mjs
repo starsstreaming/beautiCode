@@ -34,6 +34,7 @@ export { findWindowsRunnerPids, startDaemon, stopManagedDaemon } from './workbud
 import { workbuddyWindowsWiring } from './workbuddy-windows-wiring.mjs';
 import { commitWorkbuddyInstall, parseWorkBuddyPort } from './workbuddy-install-transaction.mjs';
 import { workbuddyLinuxPaths, workbuddyLinuxWiring } from './workbuddy-linux-wiring.mjs';
+import { resolveRegisteredExecutable } from '../packages/beauticode-desktop/src/windows-host-install.mjs';
 
 import net from 'node:net';
 import os from 'node:os';
@@ -145,6 +146,7 @@ const WB_RUNTIME_PREFIXES = [
   'scripts/wb-startup-media.mjs',
   'scripts/wb-runner-log.mjs',
   'scripts/wb-theme-name-diagnostic.mjs',
+  'packages/beauticode-desktop/src/windows-host-install.mjs',
   'packages/core/dist/',
   'packages/adapter-workbuddy/dist/',
   'assets/themes/internal-beyond/',
@@ -414,6 +416,10 @@ async function runCli() {
     await installWorkBuddy({
       platform: PLAT,
       runtime: stableRuntime,
+      executableRecord: PLAT === 'win32' ? {
+        file: path.join(beautiCodeLocalRoot(), 'hosts', 'workbuddy', 'executable.json'),
+        resolve: () => resolveRegisteredExecutable('workbuddy'),
+      } : undefined,
       expectedLauncher: stableRuntime
         ? () => (PLAT === 'linux'
           ? renderRuntimeLauncherSh({ host: 'workbuddy', startupLogPath: LINUX_LOG, nodePath: stableRuntime.node.path })

@@ -264,10 +264,13 @@ export function stopManagedDaemon(deps = {}) {
       const kill = spawnSyncFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
         stdio: 'ignore', windowsHide: true, timeout: 8_000,
       });
-      if (!kill || kill.error || kill.signal || kill.status !== 0) {
+      if (!kill || kill.error || kill.signal || (kill.status !== 0 && kill.status !== 128)) {
         throw new Error(`无法停止 WorkBuddy 守护进程 ${pid}（${spawnFailureDetail(kill)}）。`);
       }
       remaining = new Set(queryAllManaged());
+      if (kill.status === 128 && remaining.has(pid)) {
+        throw new Error(`无法停止 WorkBuddy 守护进程 ${pid}（${spawnFailureDetail(kill)}）。`);
+      }
       if (remaining.size === 0) break;
     }
     if (remaining.size > 0) {

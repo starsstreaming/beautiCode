@@ -23,9 +23,24 @@ const SAFE_FAILURE_CODES = new Set([
 ]);
 
 export function quickLaunchFailureCode(error) {
+  const code = error && typeof error === 'object' ? error.code : null;
+  if (typeof code === 'string' && SAFE_FAILURE_CODES.has(code)) return code;
   return error instanceof Error && SAFE_FAILURE_CODES.has(error.message)
     ? error.message
     : 'unexpected-error';
+}
+
+export function mapWorkBuddyQuickLaunchError(error) {
+  const code = error && typeof error === 'object' ? error.code : null;
+  if (typeof code === 'string' && SAFE_FAILURE_CODES.has(code)) {
+    return new Error(code);
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  if (msg.includes('找不到 WorkBuddy')) return new Error('executable-not-found');
+  if (msg.includes('多个 WorkBuddy') || msg.includes('多个主进程')) return new Error('multiple-main-processes');
+  if (msg.includes('未开启 CDP') || msg.includes('没有开启 CDP')) return new Error('already-running-without-cdp');
+  if (msg.includes('CDP')) return new Error('cdp-target-unavailable');
+  return error instanceof Error ? error : new Error(msg);
 }
 
 async function load(relative) {
@@ -61,21 +76,30 @@ async function launchDesktop(host) {
   return 'connected';
 }
 
-export async function runQuickLaunch(host) {
-  if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('unsupported-platform');
-  if (process.platform === 'linux' && (host === 'doubao' || host === 'doubaowork')) throw new Error('unsupported-host');
+export async function runQuickLaunch(host, deps = {}) {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== 'win32' && platform !== 'linux') throw new Error('unsupported-platform');
+  if (platform === 'linux' && (host === 'doubao' || host === 'doubaowork')) throw new Error('unsupported-host');
   if (host === 'codex-plugin') {
     const packed = path.join(runtimeRoot, 'vendor', 'adapter-codex', 'index.js');
-    const { ensureCodexCdp } = await load(fs.existsSync(packed)
-      ? 'vendor/adapter-codex/index.js'
-      : 'packages/adapter-codex/dist/index.js');
+    const { ensureCodexCdp } = deps.ensureCodexCdp
+      ? { ensureCodexCdp: deps.ensureCodexCdp }
+      : await load(fs.existsSync(packed)
+        ? 'vendor/adapter-codex/index.js'
+        : 'packages/adapter-codex/dist/index.js');
     const ready = await ensureCodexCdp({ restartIfBlind: false, timeoutMs: 20_000 });
     return ready.launched ? 'connected' : 'already-connected';
   }
   if (host === 'workbuddy') {
-    const { ensureWorkBuddyCdp } = await load('packages/adapter-workbuddy/dist/index.js');
-    const ready = await ensureWorkBuddyCdp({ restartIfBlind: false, timeoutMs: 20_000 });
-    return ready.launched ? 'connected' : 'already-connected';
+    const { ensureWorkBuddyCdp } = deps.ensureWorkBuddyCdp
+      ? { ensureWorkBuddyCdp: deps.ensureWorkBuddyCdp }
+      : await load('packages/adapter-workbuddy/dist/index.js');
+    try {
+      const ready = await ensureWorkBuddyCdp({ restartIfBlind: false, timeoutMs: 20_000 });
+      return ready.launched ? 'connected' : 'already-connected';
+    } catch (error) {
+      throw mapWorkBuddyQuickLaunchError(error);
+    }
   }
   if (Object.hasOwn(DESKTOP_SPEC_EXPORT, host)) return launchDesktop(host);
   throw new Error('unsupported-host');
