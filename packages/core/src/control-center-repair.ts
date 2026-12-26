@@ -4,7 +4,8 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ControlCenterHostId } from "./control-center-modal.js";
-import { ALL_HOSTS, type ControlCenterHostAdapter, isHostId, stateFileForHost, type DesktopModules } from "./control-center-contract.js";
+import { ALL_HOSTS, type ControlCenterHostAdapter, isHostId, localBeautiCodeRoot, type DesktopModules } from "./control-center-contract.js";
+import { acquireFileLock } from "./file-lock.js";
 import { resolveDesktopCliBin, resolveDesktopPackageSrcDir } from "./control-center-desktop.js";
 
 function awaitDetachedChildSpawn(
@@ -37,15 +38,24 @@ function awaitDetachedChildSpawn(
 export function createRepairHandler(adapter: ControlCenterHostAdapter,
   getDesktopModules: () => Promise<DesktopModules | null>,
   profileDependencies: (desktop: DesktopModules, targetHost?: ControlCenterHostId) => Record<string, unknown>) {
-  const repairFile = path.join(adapter.dataRoot ?? path.dirname(stateFileForHost(adapter.host)),
-    ".control-repair-" + adapter.host + ".jsonl");
+  const root = adapter.repairRoot ?? path.join(localBeautiCodeRoot(), "control-repairs");
+  const receiptFor = (host: ControlCenterHostId) => path.join(root, ".control-repair-" + host + ".jsonl");
+  const repairFile = receiptFor(adapter.host);
+  // A competing window may still be publishing its receipt. Do not ask
+  // this client to reconnect to a job that has no visible receipt yet.
+  const busy = { ok: false, error: "后台修复仍在执行，请先等待体检结果。" };
 
-  async function readRepairReceipt() {
-    const stat = await fsp.lstat(repairFile).catch(() => null);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
-    const [start, final] = (await fsp.readFile(repairFile, "utf8")).split("\n");
+  async function readRepairReceipt(host = adapter.host) {
+    const file = receiptFor(host);
+    const stat = await fsp.lstat(file).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (!stat) return null;
+    if (!stat.isFile() || stat.size > 4096) throw new Error("无法核实修复回执。");
+    const [start, final] = (await fsp.readFile(file, "utf8")).split("\n");
     const { at, target } = JSON.parse(start || "{}");
-    if (!Number.isSafeInteger(at) || (target !== "all" && target !== adapter.host)) return null;
+    if (!Number.isSafeInteger(at) || (target !== "all" && target !== host)) throw new Error("修复回执无效。");
     const result = JSON.parse(final || "{}");
     const state = ["ready", "partial-failed", "failed", "installed-pending-verify", "guardian-not-ready",
       "client-blocked", "all-skipped"].includes(result.state) ? result.state
@@ -62,11 +72,43 @@ export function createRepairHandler(adapter: ControlCenterHostAdapter,
   }
 
 
+  async function reserve(name = "install.lock") {
+    try {
+      return await acquireFileLock(path.join(root, name), { purpose: "control center install" });
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Another ")) return null;
+      throw error;
+    }
+  }
+
   return async (action: string, payload: Record<string, unknown>) => {
     if (action === "repair-status") {
       return { ok: true, receipt: adapter.host === "dsh" ? null : await readRepairReceipt() };
     }
-    if (action === "repair") {
+    if (action !== "repair") return {ok:false, error:"未知修复操作。"};
+    if (payload.action !== "install-all" && payload.action !== "install-host") return execute(payload);
+    if (payload.action === "install-host" && !isHostId(payload.host)) return {ok:false, error:"请选择修复目标。"};
+    // All hosts share the installer. Hold the lease through receipt publication
+    // and spawn confirmation, or through completion for in-process installs.
+    const lease = await reserve();
+    if (!lease) return busy;
+    try {
+      for (const host of ALL_HOSTS) {
+        if ((await readRepairReceipt(host))?.state === "pending") {
+          return host === adapter.host ? { ...busy, reconnecting: true } : busy;
+        }
+      }
+      // A slow worker may still be executing even after its receipt expires.
+      const worker = await reserve("worker.lock");
+      if (!worker) return busy;
+      await worker.release();
+      return await execute(payload);
+    } finally {
+      await lease.release();
+    }
+  };
+
+  async function execute(payload: Record<string, unknown>) {
       const repairAct = String(payload.action || "");
       if (!["install-all", "install-host", "quick-launch", "backup", "backup-config"].includes(repairAct)) {
         return { ok: false, error: "不支持的修复动作。" };
@@ -84,9 +126,6 @@ export function createRepairHandler(adapter: ControlCenterHostAdapter,
         if (!cliPath) {
           const pkgName = process.platform === "linux" ? "beauticode-linux" : "beauticode-desktop";
           return { ok: false, error: `未检测到 ${pkgName} 命令行入口。` };
-        }
-        if ((await readRepairReceipt())?.state === "pending") {
-          return { ok: false, reconnecting: true, error: "后台修复仍在执行，请先等待体检结果。" };
         }
         const target = normalizedAct === "install-all" ? "all" : adapter.host;
         const worker = fileURLToPath(new URL("./control-repair-worker.js", import.meta.url));
@@ -113,7 +152,7 @@ export function createRepairHandler(adapter: ControlCenterHostAdapter,
             }
           }
           published = true;
-          const child = spawnFn(process.execPath, [worker, actions, target], {
+          const child = spawnFn(process.execPath, [worker, actions, target, repairFile], {
             cwd: path.dirname(cliPath),
             env: { ...process.env, BEAUTICODE_PACKAGED_RUNTIME: "1" },
             detached: true,
@@ -141,7 +180,5 @@ export function createRepairHandler(adapter: ControlCenterHostAdapter,
         action: normalizedAct,
         ...(targetHost ? { host: targetHost } : {}),
       }, profileDependencies(desktop, targetHost));
-    }
-    return {ok:false, error:"未知修复操作。"};
-  };
+  }
 }

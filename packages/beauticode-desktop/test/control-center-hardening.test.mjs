@@ -74,7 +74,7 @@ test("Review-1: backup & backup-config unify and detached spawn failures never r
 
   const failBackend = createControlCenterBackend({
     host: "codex",
-    dataRoot: root,
+    dataRoot: root, repairRoot: root,
     desktopSrcDir,
     applyCurrentHostTheme: async () => ({ ok: true }),
     clearBackground: async () => ({ ok: true }),
@@ -93,7 +93,7 @@ test("Review-1: backup & backup-config unify and detached spawn failures never r
 
   const okBackend = createControlCenterBackend({
     host: "codex",
-    dataRoot: root,
+    dataRoot: root, repairRoot: root,
     desktopSrcDir,
     applyCurrentHostTheme: async () => ({ ok: true }),
     clearBackground: async () => ({ ok: true }),
@@ -413,7 +413,7 @@ test("detached repair results survive backend replacement and report only host o
         {host:"codex",code:"OK",reason:"personal path"}, {host:"cursor",code:"GUARDIAN_FAILED"}]} };
     }`);
   const make = () => createControlCenterBackend({
-    host:"codex", desktopSrcDir:src, dataRoot:root,
+    host:"codex", desktopSrcDir:src, dataRoot:root, repairRoot:root,
     spawnDetached: (exe, args, options) => {
       assert.equal(args[1], pathToFileURL(fixture).href);
       assert.equal(options.cwd, path.join(root, "bin"));

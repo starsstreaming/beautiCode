@@ -139,6 +139,8 @@ export interface ControlCenterHostAdapter {
   store?: BackgroundStore;
   /** Optional host data root override for testing or custom data roots (e.g. DSH --data-root). */
   dataRoot?: string;
+  /** Shared across all hosts in one installation. Override only for isolated tests. */
+  repairRoot?: string;
   applyCurrentHostTheme: (
     input: ControlCenterApplyInput,
   ) => Promise<{ ok: boolean; message?: string; error?: string; starInvitation?: boolean }>;
