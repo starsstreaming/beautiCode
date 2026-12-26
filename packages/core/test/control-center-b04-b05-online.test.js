@@ -687,10 +687,12 @@ test("B04 v5n: cleanup EBUSY never claims rollback, back-to-back same-skinId lat
     });
     assert.equal(secondRes.ok, true);
 
+    assert.notEqual(secondRes.file, targetFile);
+    assert.deepEqual(await fsp.readFile(targetFile), VALID_PNG, "late first reader still sees the first version");
     // Now release #1's late promise -> #2's file MUST remain intact!
     releaseFirst();
     await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.deepEqual(await fsp.readFile(targetFile), VALID_PNG_V2, "late #1 must NOT delete or overwrite #2 target");
+    assert.deepEqual(await fsp.readFile(secondRes.file), VALID_PNG_V2, "late #1 must NOT delete or overwrite #2 target");
 
     // Reconcile even when activeWallpaper is null: #1's stale journal has V1 sha256 != V2 sha256,
     // so it MUST NOT delete #2's V2 file!
@@ -701,7 +703,7 @@ test("B04 v5n: cleanup EBUSY never claims rollback, back-to-back same-skinId lat
       stateReadable: true,
     });
     assert.equal(rec.removed, 0);
-    assert.deepEqual(await fsp.readFile(targetFile), VALID_PNG_V2, "reconcile must not delete newer install with different sha256");
+    assert.deepEqual(await fsp.readFile(secondRes.file), VALID_PNG_V2, "reconcile must not delete newer install with different sha256");
   }
 
   // 3. The same path can still be selected from the previous version.
@@ -1197,6 +1199,8 @@ test("audit185: journal-write error reports manual recovery and releases the ins
   assert.match(err.message, /无法保存.*手动核对/);
   assert.deepEqual(await fsp.readFile(err.backupPath), VALID_PNG_V2);
   assert.equal(fs.existsSync(journal), false);
+  assert.equal(fs.existsSync(path.join(dataDir, ".online-install-move.json")), true);
+  t.mock.restoreAll();
   assert.equal((await installApprovedSkinToStateHost({ dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
     apply: async () => {} })).ok, true);
 });
@@ -1233,4 +1237,34 @@ test("a later equal-byte installation cannot authorize deleting the previous own
   await fsp.rename(file + ".new", file);
   assert.equal((await reconcilePendingOnlineInstalls({dataDir, activeWallpaper: file})).preserved, 1);
   assert.deepEqual(await fsp.readFile(result.backupPath), VALID_PNG_V2);
+});
+
+test("a crashed installer restores a missing destination but never replaces newer bytes", async t => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-move-recovery-"));
+  t.after(() => fsp.rm(dataDir, {recursive: true, force: true}));
+  const themes = path.join(dataDir, "themes");
+  await fsp.mkdir(themes);
+  const skinId = "skin-12345678", file = path.join(themes, skinId + ".png");
+  const marker = path.join(dataDir, ".online-install-move.json");
+  const lock = path.join(dataDir, ".online-install.lock");
+  for (const replaced of [false, true]) {
+    const backupPath = file + ".previous-1-1-abcdef";
+    await fsp.writeFile(backupPath, VALID_PNG_V2);
+    if (replaced) await fsp.writeFile(file, VALID_PNG);
+    await fsp.writeFile(marker, JSON.stringify({
+      schema: "beauticode.online-install-journal/v1", requestId: "paused", skinId,
+      file, backupPath, state: "unknown-pending", createdAt: new Date().toISOString(),
+    }));
+    await fsp.writeFile(lock, JSON.stringify({
+      pid: 4242424, purpose: "online install", nonce: "12345678-1234-1234-1234-123456789abc",
+      startedAt: "2000-01-01T00:00:00.000Z",
+    }));
+    await fsp.utimes(lock, new Date(0), new Date(0));
+    const report = await reconcilePendingOnlineInstalls({dataDir});
+    assert.equal(report.preserved, replaced ? 1 : 0);
+    assert.deepEqual(await fsp.readFile(file), replaced ? VALID_PNG : VALID_PNG_V2);
+    if (replaced) assert.deepEqual(await fsp.readFile(backupPath), VALID_PNG_V2);
+    assert.equal(fs.existsSync(marker), false);
+    assert.equal(fs.existsSync(lock), false);
+  }
 });

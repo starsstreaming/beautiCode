@@ -582,12 +582,21 @@ function withInstallDiskLease<T>(dataDir: string, fn: () => Promise<T>): Promise
   diskQueues.set(key, slot);
   slot.count++;
   return slot.run(async () => {
-    // Don't steal a stale-looking lease: ensure a crashed runner's incomplete
-    // transaction receives manual review before another writer mutates files.
-    const lease = await acquireFileLock(path.join(dataDir, ".online-install.lock"), {
-      purpose: "online install", staleMs: Number.POSITIVE_INFINITY,
-    });
-    try { return await fn(); }
+    // Only a complete, recognised record can age out. The core still checks
+    // PID liveness and takes its kernel reservation before any stale takeover.
+    const file = path.join(dataDir, ".online-install.lock");
+    let staleMs = Number.POSITIVE_INFINITY;
+    try {
+      const owner = JSON.parse(await fsp.readFile(file, "utf8"));
+      if (owner?.purpose === "online install" && Number.isSafeInteger(owner.pid) && owner.pid > 0 &&
+          typeof owner.nonce === "string" && /^[a-f0-9-]{36}$/i.test(owner.nonce) &&
+          Number.isFinite(Date.parse(owner.startedAt))) staleMs = 30_000;
+    } catch { /* Missing or ambiguous leases get no automatic takeover. */ }
+    const lease = await acquireFileLock(file, { purpose: "online install", staleMs });
+    try {
+      await recoverInterruptedMove(dataDir);
+      return await fn();
+    }
     finally { await lease.release(); }
   }).finally(() => {
     if (--slot.count === 0) diskQueues.delete(key);
@@ -703,13 +712,60 @@ function isJournalTarget(themesDir: string, record: PendingOnlineInstallRecord):
   if (!isSafeSkinId(record.skinId)) return false;
   const ext = path.extname(record.file);
   if (!/^\.(png|jpg|avif|webp|mov|mp4)$/.test(ext)) return false;
-  const expected = path.join(themesDir, record.skinId + ext);
+  const suffix = path.basename(record.file, ext).slice(record.skinId.length);
+  if (suffix && !/^\.install-[a-f0-9]{16}$/.test(suffix)) return false;
+  const expected = path.join(themesDir, record.skinId + suffix + ext);
   if (normalizeOwnershipKey(record.file) !== normalizeOwnershipKey(expected)) return false;
   if (record.backupPath === null) return true;
   if (typeof record.backupPath !== "string") return false;
   const backup = normalizeOwnershipKey(record.backupPath);
   const prefix = normalizeOwnershipKey(expected) + ".previous-";
   return backup.startsWith(prefix) && /^\d+-\d+-[a-f0-9]{6}$/.test(backup.slice(prefix.length));
+}
+
+// Persist intent before moving the only copy of a wallpaper. There is at
+// most one such move per data directory while the disk lease is held.
+function moveIntent(dataDir: string) {
+  return path.join(dataDir, ".online-install-move.json");
+}
+
+async function recoverInterruptedMove(dataDir: string): Promise<void> {
+  const marker = moveIntent(dataDir);
+  const raw = await fsp.readFile(marker, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (raw === null) return;
+  const record: PendingOnlineInstallRecord = JSON.parse(raw);
+  if (record?.schema !== "beauticode.online-install-journal/v1" ||
+      typeof record.requestId !== "string" || typeof record.file !== "string" ||
+      typeof record.skinId !== "string" || !record.backupPath ||
+      !isJournalTarget(path.join(dataDir, "themes"), record)) {
+    throw new SkinCatalogError("在线安装中断记录无效，请先检查备份。");
+  }
+  const backup = await fsp.lstat(record.backupPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (backup) {
+    if (!backup.isFile()) throw new SkinCatalogError("在线安装备份无法核对。");
+    const known = await readPendingJournal(dataDir);
+    if (!known.some(item => item.requestId === record.requestId && item.backupPath === record.backupPath)) {
+      if (!fs.existsSync(record.file)) {
+        // Never replace a file recreated between the check and the restore.
+        await fsp.link(record.backupPath, record.file);
+        await fsp.unlink(record.backupPath);
+      } else {
+        // The process may have reached the renderer. Keep both versions.
+        if (known.some(item => item.requestId === record.requestId)) throw new SkinCatalogError("恢复记录冲突。");
+        await upsertPendingJournalRecord(dataDir, {
+          ...record, state: "unknown-pending", fileIdentity: await installedFileIdentity(record.file),
+          fileSha256: await sha256FileIfPresent(record.file),
+        });
+      }
+    }
+  }
+  await fsp.unlink(marker);
 }
 
 /**
@@ -940,9 +996,10 @@ async function installWithLease(options: InstallApprovedSkinToStateHostOptions) 
   }
 
   const persistentDir = path.join(options.dataDir, "themes");
-  const persistent = path.join(persistentDir, `${skin.sourceSkinId}${path.extname(download.filePath)}`);
-  const persistentKey = normalizeOwnershipKey(persistent);
-  const backup = `${persistent}.previous-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+  let persistent = path.join(persistentDir, `${skin.sourceSkinId}${path.extname(download.filePath)}`);
+  let persistentKey = normalizeOwnershipKey(persistent);
+  let moveRecorded = false;
+  let backup = `${persistent}.previous-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
 
   // Explicit lifecycle & ownership flags:
   // - claimedOwnership: activeTargetOwners registered this requestId for `persistent`
@@ -1109,10 +1166,25 @@ async function installWithLease(options: InstallApprovedSkinToStateHostOptions) 
       if (pending.some(item => item.requestId === requestId)) {
         throw new SkinCatalogError("该请求已有待核对的恢复记录，请先完成核对。");
       }
+      if (pending.some(item => item.state === "unknown-pending" &&
+          normalizeOwnershipKey(item.file) === persistentKey)) {
+        // A late renderer may still open the prior path. Give this request its
+        // own immutable target rather than changing the bytes under that path.
+        const ext = path.extname(persistent);
+        persistent = persistent.slice(0, -ext.length) + ".install-" + crypto.randomBytes(8).toString("hex") + ext;
+        persistentKey = normalizeOwnershipKey(persistent);
+        backup = persistent + ".previous-" + process.pid + "-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex");
+      }
       activeTargetOwners.set(persistentKey, requestId);
     });
     claimedOwnership = true;
     if (existsSyncFn(persistent)) {
+      const intent: PendingOnlineInstallRecord = {
+        schema: "beauticode.online-install-journal/v1", requestId, skinId,
+        file: persistent, backupPath: backup, createdAt: new Date().toISOString(), state: "unknown-pending",
+      };
+      await fsp.writeFile(moveIntent(options.dataDir), JSON.stringify(intent), { flag: "wx", mode: 0o600, flush: true });
+      moveRecorded = true;
       await renameFn(persistent, backup);
       movedPreviousToBackup = true;
     }
@@ -1342,6 +1414,12 @@ async function installWithLease(options: InstallApprovedSkinToStateHostOptions) 
       }
     } finally {
       if (ownsTarget()) activeTargetOwners.delete(persistentKey);
+      // A failed journal publication must leave the intent for the next run.
+      if (moveRecorded) {
+        const persisted = !existsSyncFn(backup) || await readPendingJournal(options.dataDir)
+          .then(rows => rows.some(row => row.backupPath === backup && row.requestId === requestId), () => false);
+        if (persisted) await fsp.unlink(moveIntent(options.dataDir)).catch(() => {});
+      }
     }
   }
 }
