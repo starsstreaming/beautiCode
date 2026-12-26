@@ -34,7 +34,7 @@ export { findWindowsRunnerPids, startDaemon, stopManagedDaemon } from './workbud
 import { workbuddyWindowsWiring } from './workbuddy-windows-wiring.mjs';
 import { commitWorkbuddyInstall, parseWorkBuddyPort } from './workbuddy-install-transaction.mjs';
 import { workbuddyLinuxPaths, workbuddyLinuxWiring } from './workbuddy-linux-wiring.mjs';
-import { writeVerifiedExecutableRecord } from '../packages/beauticode-desktop/src/windows-host-install.mjs';
+import { resolveRegisteredExecutable } from '../packages/beauticode-desktop/src/windows-host-install.mjs';
 
 import net from 'node:net';
 import os from 'node:os';
@@ -412,13 +412,14 @@ async function runCli() {
     // install — resolve and stage first; startup wiring is only replaced after
     // the stable runtime and verified Node are ready.
     log(`安装 beautiCode × WorkBuddy（${PLAT}，端口 ${port}）：`);
-    if (PLAT === 'win32') {
-      await writeVerifiedExecutableRecord('workbuddy', path.join(beautiCodeLocalRoot(), 'hosts', 'workbuddy'));
-    }
     const stableRuntime = PLAT === 'win32' || PLAT === 'linux' ? await prepareStableRuntime() : null;
     await installWorkBuddy({
       platform: PLAT,
       runtime: stableRuntime,
+      executableRecord: PLAT === 'win32' ? {
+        file: path.join(beautiCodeLocalRoot(), 'hosts', 'workbuddy', 'executable.json'),
+        resolve: () => resolveRegisteredExecutable('workbuddy'),
+      } : undefined,
       expectedLauncher: stableRuntime
         ? () => (PLAT === 'linux'
           ? renderRuntimeLauncherSh({ host: 'workbuddy', startupLogPath: LINUX_LOG, nodePath: stableRuntime.node.path })

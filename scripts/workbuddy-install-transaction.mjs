@@ -66,7 +66,8 @@ async function restartPreviousGuardian(deps, before, previous) {
 export async function commitWorkbuddyInstall(options) {
   const { runtime, portFile, portText, install, activate, discard } = options;
   let { expectedLauncher } = options;
-  let before;
+  const record = options.platform === 'win32' ? options.executableRecord : undefined;
+  let before, recordText;
   try {
     if (typeof expectedLauncher === 'function') expectedLauncher = expectedLauncher();
     const launcher = readOwnedFile(runtime.launcher);
@@ -75,15 +76,28 @@ export async function commitWorkbuddyInstall(options) {
       launcherMode: launcher === null ? undefined : fs.statSync(runtime.launcher).mode & 0o777,
       pointer: readOwnedFile(runtime.pointerPath),
       port: readOwnedFile(portFile),
+      executable: record ? readOwnedFile(record.file) : null,
     };
+    if (record) {
+      const executable = record.resolve();
+      recordText = executable ? JSON.stringify({
+        schema: "beauticode.host-executable/v1", host: "workbuddy", path: executable,
+      }) + '\n' : null;
+    }
   } catch (error) {
     await discard();
     throw error;
   }
   const deps = { ...options, pidFile: options.pidFile ?? path.join(path.dirname(portFile), 'wb-runner.pid') };
   let wiring, previous, startedAt;
-  let portAttempted = false, activationAttempted = false;
+  let portAttempted = false, activationAttempted = false, recordAttempted = false;
   try {
+    if (record && before.executable !== recordText) {
+      // Use the same compare-and-replace protocol as other owned files.
+      // Include registry detection in the rollback of a failed install.
+      recordAttempted = true;
+      replaceOwnedFile(record.file, before.executable, recordText);
+    }
     wiring = await install();
     portAttempted = true;
     replaceOwnedFile(portFile, before.port, portText);
@@ -102,6 +116,7 @@ export async function commitWorkbuddyInstall(options) {
       () => activationAttempted && restoreLauncher(runtime, before, expectedLauncher),
       () => portAttempted && undoFileChange(portFile, before.port, portText),
       () => wiring?.rollback(),
+      () => recordAttempted && undoFileChange(record.file, before.executable, recordText),
     ]) {
       try { await undo(); } catch (restoreError) { errors.push(restoreError); }
     }

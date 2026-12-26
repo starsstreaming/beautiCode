@@ -442,10 +442,12 @@ export async function ensureWorkBuddyCdp(
 function parseExecutableFromCommand(commandLine: string): string | null {
   if (!commandLine) return null;
   const quoted = commandLine.match(/^"([^"]+\.(?:exe|app\/Contents\/MacOS\/[^"]+))"/i);
-  if (quoted?.[1] && fs.existsSync(quoted[1])) return quoted[1];
-  const first = commandLine.split(/\s+/)[0];
-  if (first && fs.existsSync(first)) return first;
-  return null;
+  const candidate = quoted?.[1] ?? commandLine.split(/\s+/)[0];
+  // WorkBuddy-app.exe is evidence of a running desktop, not the user
+  // launcher. Never stop a healthy process if we cannot relaunch it safely.
+  if (!candidate || path.win32.basename(candidate).toLowerCase() === "workbuddy-app.exe") return null;
+  try { return fs.statSync(candidate).isFile() ? candidate : null; }
+  catch { return null; }
 }
 
 function delay(ms: number): Promise<void> {
