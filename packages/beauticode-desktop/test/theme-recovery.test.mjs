@@ -45,6 +45,18 @@ async function snapshotAfter(store, change) {
   return snapshot;
 }
 
+test("snapshot list ignores unrelated files and redirected entries without losing the healthy theme", async t => {
+  const { root, store, save } = await fixture(t);
+  const { id } = await save("Available");
+  const snapshot = await legacySnapshot(store);
+  const dir = path.join(store.paths.snapshotsDir, snapshot);
+  await fs.writeFile(path.join(dir, "notes.txt"), "not a theme");
+  const other = await fs.mkdtemp(path.join(root, "other-"));
+  await fs.symlink(other, path.join(dir, "redirect"), process.platform === "win32" ? "junction" : "dir");
+  const rows = await listRecoverySnapshots(store);
+  assert.deepEqual(rows.find(row => row.snapshot === snapshot).themes.map(theme => theme.id), [id]);
+});
+
 test("all-keep confirmation creates no new snapshot and preserves newer existing items", async t => {
   const { store, save } = await fixture(t);
   const { id: idA } = await save("Original A", { bytes: pngA });
@@ -447,16 +459,4 @@ test("rejects zero-byte referenced managed media in snapshots and tolerates conc
     lstatMock.mock.restore();
     await fs.rm(ghostDir, { recursive: true, force: true });
   }
-});
-
-test("snapshot list ignores unrelated files and redirected entries without losing the healthy theme", async t => {
-  const { root, store, save } = await fixture(t);
-  const { id } = await save("Available");
-  const snapshot = await legacySnapshot(store);
-  const dir = path.join(store.paths.snapshotsDir, snapshot);
-  await fs.writeFile(path.join(dir, "notes.txt"), "not a theme");
-  const other = await fs.mkdtemp(path.join(root, "other-"));
-  await fs.symlink(other, path.join(dir, "redirect"), process.platform === "win32" ? "junction" : "dir");
-  const rows = await listRecoverySnapshots(store);
-  assert.deepEqual(rows.find(row => row.snapshot === snapshot).themes.map(theme => theme.id), [id]);
 });
