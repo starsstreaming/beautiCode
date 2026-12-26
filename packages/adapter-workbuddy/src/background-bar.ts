@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.15';
+export const BACKGROUND_BAR_VERSION = 'v10.16';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -755,16 +755,25 @@ function readThemeProvenance(value) {
 }
 function rememberImportedTheme(name, path, kind, source) {
   var rows = themeRows();
-  var index = rows.findIndex(function (t) { return t.path === path; });
+  var provenance = readThemeProvenance(source);
+  // Each download owns a new file. Keep older files valid for other windows,
+  // and update the saved row (including user edits) by catalog identity.
+  var index = provenance ? rows.findIndex(function (t) {
+    var prior = readThemeProvenance(t.provenance);
+    return prior && prior.source === provenance.source && prior.sourceSkinId === provenance.sourceSkinId;
+  }) : -1;
+  var sameSkin = index >= 0;
+  if (!sameSkin) index = rows.findIndex(function (t) { return t.path === path; });
   var theme;
   if (index >= 0) {
-    theme = rows[index] = Object.assign({}, rows[index], { name: name, type: kind });
+    theme = rows[index] = Object.assign({}, rows[index], {
+      name: sameSkin ? rows[index].name : name, path: path, type: kind,
+    });
   } else {
     if (rows.length >= 200) return null;
     theme = { id: newThemeId(), name: name, path: path, type: kind, savedAt: new Date().toISOString() };
     rows.push(theme);
   }
-  var provenance = readThemeProvenance(source);
   if (provenance) theme.provenance = provenance;
   return rows;
 }
