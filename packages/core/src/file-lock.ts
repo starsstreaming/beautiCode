@@ -95,6 +95,27 @@ async function reserve(file: string, purpose: string) {
   const name = path.join(parent, path.basename(file)).normalize("NFC");
   const key = crypto.createHash("sha256")
     .update(process.platform === "linux" ? name : name.toLowerCase()).digest("hex");
+  if (process.platform === "darwin") {
+    // Darwin open(2) supports atomic, nonblocking flock acquisition. Keep
+    // the inode stable across close/reopen; the kernel drops locks on exit.
+    const guardDir = path.join("/tmp", "beauticode-leases-" + process.getuid!());
+    await fs.mkdir(guardDir, {recursive:true, mode:0o700});
+    const info = await fs.lstat(guardDir);
+    if (!info.isDirectory() || info.uid !== process.getuid!() || (info.mode & 0o077) !== 0) {
+      throw new Error("Invalid lease directory.");
+    }
+    const O_EXLOCK = 0x20; // Darwin xnu/bsd/sys/fcntl.h
+    const flags = fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW |
+      fs.constants.O_NONBLOCK | O_EXLOCK;
+    try {
+      const handle = await fs.open(path.join(guardDir, key), flags, 0o600);
+      return () => handle.close();
+    } catch (error) {
+      if (!["EAGAIN", "EWOULDBLOCK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      const pid = await fs.readFile(file, "utf8").then(parseOwnerPid, () => null);
+      throw new Error("Another " + purpose + " is running" + (pid ? " (pid " + pid + ")" : "") + ".");
+    }
+  }
   const server = net.createServer(socket => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     const failed = (error: NodeJS.ErrnoException) => {
@@ -115,7 +136,7 @@ async function reserve(file: string, purpose: string) {
     if (process.platform === "win32") server.listen("\\\\.\\pipe\\beauticode-lock-" + key, ready);
     else if (process.platform === "linux") server.listen("\0beauticode-lock-" + key, ready);
     else {
-      // No abstract sockets on macOS. A port collision only blocks the operation.
+      // Fallback for other platforms without abstract sockets.
       const port = 20000 + Number.parseInt(key.slice(0, 8), 16) % 20000;
       server.listen({ host: "127.0.0.1", port, exclusive: true }, ready);
     }
@@ -132,9 +153,16 @@ async function retireObserved(file: string, observed: string): Promise<boolean> 
   await fs.rename(file, moved);
   const bytes = await fs.readFile(moved, "utf8").catch(() => null);
   if (bytes !== observed) {
-    // link is exclusive. On collision or an unsupported volume, keep both
-    // records for recovery instead of overwriting either owner's record.
-    await fs.link(moved, file).then(() => fs.unlink(moved)).catch(() => {});
+    // Both restoration paths are exclusive. If neither is available the
+    // retired marker must still block subsequent acquisitions.
+    try {
+      try { await fs.link(moved, file); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+        await fs.copyFile(moved, file, fs.constants.COPYFILE_EXCL);
+      }
+      await fs.unlink(moved);
+    } catch { /* Preserve the displaced owner's record for inspection. */ }
     return false;
   }
   await fs.unlink(moved);
@@ -163,6 +191,15 @@ export async function acquireFileLock(
   await fs.mkdir(path.dirname(resolved), { recursive: true });
   const close = await reserve(resolved, opts.purpose ?? "operation");
   try {
+    const prefix = path.basename(resolved) + ".retired-";
+    for (const name of await fs.readdir(path.dirname(resolved))) {
+      if (!name.startsWith(prefix) || !/^[a-f0-9-]{36}$/i.test(name.slice(prefix.length))) continue;
+      const retired = path.join(path.dirname(resolved), name);
+      const info = await fs.lstat(retired);
+      if (!info.isFile() || info.size > 64 * 1024) throw new Error("Unverified retired lock.");
+      const pid = parseOwnerPid(await fs.readFile(retired, "utf8"));
+      if (!pid || isPidAlive(pid)) throw new Error("Another operation may be running (retired lock).");
+    }
     const lease = await openLease(resolved, opts);
     let releasing: Promise<void> | undefined;
     return {

@@ -214,3 +214,38 @@ test("an older writer swapping the stale file at the retirement boundary keeps i
   assert.equal(swapped, true);
   assert.equal(await fs.readFile(file, "utf8"), active);
 });
+
+for (const copyFails of [false, true]) {
+  test("an unsupported hard link never loses a live legacy owner (copy fails: " + copyFails + ")", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-retired-"));
+    t.after(() => fs.rm(root, {recursive:true,force:true}));
+    const file = path.join(root, "store.lock");
+    await writeStaleOwner(file, "stale");
+    const active = existingOwner(process.pid);
+    const move = fs.rename.bind(fs);
+    t.mock.method(fs, "rename", async (from, to) => {
+      if (from === file) {
+        await fs.unlink(file);
+        await fs.writeFile(file, active, {flag: "wx"});
+      }
+      return move(from, to);
+    });
+    t.mock.method(fs, "link", async () => { throw Object.assign(new Error("unsupported"), {code:"ENOTSUP"}); });
+    if (copyFails) t.mock.method(fs, "copyFile", async () => { throw Object.assign(new Error("busy"), {code:"EBUSY"}); });
+    await assert.rejects(acquireFileLock(file, {staleMs:1000}), /running/);
+    if (!copyFails) assert.equal(await fs.readFile(file, "utf8"), active);
+    await assert.rejects(acquireFileLock(file, {staleMs:1000}), /running|retired/);
+    assert.equal((await fs.readdir(root)).length, 1);
+  });
+}
+
+test("macOS lock acquisition does not depend on a TCP listener", {skip:process.platform !== "darwin"}, async t => {
+  const {default: net} = await import("node:net");
+  t.mock.method(net, "createServer", () => assert.fail("unexpected TCP listener"));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-mac-lease-"));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const file = path.join(root, "store.lock");
+  const first = await acquireFileLock(file);
+  try { await assert.rejects(acquireFileLock(file), /running/); }
+  finally { await first.release(); }
+});
