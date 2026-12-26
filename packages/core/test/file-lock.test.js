@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -137,4 +139,78 @@ test("does not reclaim a lock when PID probing returns an unknown error", async 
     /Another test is running \(pid 4242425\)\./,
   );
   assert.equal(await fs.readFile(file, "utf8"), raw);
+});
+
+for (const name of ["store.lock", ".manager.lock"]) {
+  test(name + " refuses a second writer during stale recovery and while a held record is missing", async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-contenders-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, name);
+    await writeStaleOwner(file, "incomplete");
+    const leases = await Promise.allSettled(Array.from({ length: 8 }, () => acquireFileLock(file, { staleMs: 1000 })));
+    const owners = leases.filter(r => r.status === "fulfilled").map(r => r.value);
+    try {
+      assert.equal(owners.length, 1);
+      assert.equal(JSON.parse(await fs.readFile(file, "utf8")).nonce, owners[0].owner.nonce);
+      await assert.rejects(acquireFileLock(file, {purpose: "beautiCode store mutation"}),
+        {message: "Another beautiCode store mutation is running (pid " + process.pid + ")."});
+      await fs.unlink(file);
+      await assert.rejects(acquireFileLock(file), /running/);
+      await fs.writeFile(file, "external replacement");
+    } finally {
+      await Promise.all(owners.map(lease => lease.release()));
+    }
+    assert.equal(await fs.readFile(file, "utf8"), "external replacement");
+  });
+}
+
+test("the kernel guard spans processes and is released on abrupt owner exit", { timeout: 20000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-lease-ipc-"));
+  const file = path.join(dir, "store.lock");
+  const url = new URL("../dist/file-lock.js", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", [
+    "import {acquireFileLock} from " + JSON.stringify(url) + ";",
+    "const lease = await acquireFileLock(process.argv[1]);",
+    "process.on('message', () => process.exit(0));",
+    "process.send(lease.owner);",
+  ].join("\n"), file], { stdio: ["ignore", "ignore", "inherit", "ipc"], windowsHide: true });
+  t.after(async () => {
+    if (child.exitCode == null && child.signalCode == null) child.kill();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const exit = once(child, "exit");
+  const [owner] = await once(child, "message");
+  await fs.unlink(file);
+  let duplicate;
+  try {
+    await assert.rejects(async () => { duplicate = await acquireFileLock(file); }, /running/);
+  } finally {
+    await duplicate?.release();
+    child.send("exit");
+    await exit;
+  }
+  await writeStaleOwner(file, existingOwner(owner.pid, "2000-01-01T00:00:00Z"));
+  const next = await acquireFileLock(file, { staleMs: 1000 });
+  await next.release();
+});
+
+test("an older writer swapping the stale file at the retirement boundary keeps its lease", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-legacy-race-"));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const file = path.join(root, "store.lock");
+  await writeStaleOwner(file, "stale");
+  const active = existingOwner(process.pid);
+  const move = fs.rename.bind(fs);
+  let swapped = false;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (from === file && !swapped) {
+      swapped = true;
+      await fs.unlink(file);
+      await fs.writeFile(file, active, {flag: "wx"});
+    }
+    return move(from, to);
+  });
+  await assert.rejects(acquireFileLock(file, {staleMs: 1000}), /running/);
+  assert.equal(swapped, true);
+  assert.equal(await fs.readFile(file, "utf8"), active);
 });
