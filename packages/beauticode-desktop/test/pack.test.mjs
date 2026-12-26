@@ -15,6 +15,8 @@ test("packed Codex and WorkBuddy runtimes include new recovery modules", async (
     await stageDesktopAggregate(dest, { build: false });
     for (const relative of [
       "codex/task-wiring.mjs", "codex/health.mjs",
+      "codex/guardian-command.mjs", "codex/guardian-process.mjs",
+      "codex/guardian-lock.mjs", "codex/guardian-handoff.mjs", "codex/windows-upgrade.mjs",
       "desktop/packages/beauticode-desktop/src/windows-host-install.mjs",
       "desktop/scripts/desktop-runner-identity.mjs",
       "workbuddy/scripts/wb-startup-media.mjs",

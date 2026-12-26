@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { codexAutostartPath, createCodexRunKeyAdapter, createCodexTaskAdapter, isOwnedCodexAutostart } from "./task-wiring.mjs";
-import { parseCodexLockOwner, processCommandLine } from "./lifecycle.mjs";
+import { isCodexGuardianCommand, parseCodexLockOwner, processCommandLine } from "./lifecycle.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const localBase = () => process.env.LOCALAPPDATA || (process.platform === "linux"
@@ -128,11 +128,14 @@ async function guardianState() {
   catch (error) { return error?.code === "ENOENT" ? "stopped" : "unknown"; }
   const owner = parseCodexLockOwner(raw);
   if (!owner) return "unknown";
-  const command = processCommandLine(owner.pid).replaceAll("\\", "/").toLowerCase();
-  return command.includes("/codex-watchdog.mjs") &&
-    (command.includes(path.join(base(), "codex-plugin").replaceAll("\\", "/").toLowerCase()) ||
-     command.includes(path.join(base(), "runtime", "codex-plugin").replaceAll("\\", "/").toLowerCase()))
-    ? "running" : "unknown";
+  const command = processCommandLine(owner.pid);
+  if (!command) return "unknown";
+  return isCodexGuardianCommand(command, [
+    path.join(base(), "codex-plugin"),
+    path.join(base(), "runtime", "codex-plugin"),
+  ])
+    ? "running"
+    : "unknown";
 }
 
 const ENTRY_EXPRESSION = `(() => {

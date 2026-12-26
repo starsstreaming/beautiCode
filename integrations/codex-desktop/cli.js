@@ -9,8 +9,15 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { recoverStaleCodexLock, stopInstalledCodexGuardians } from "./lifecycle.mjs";
+import {
+  handoffCodexGuardian,
+  recoverStaleCodexGuardianLock,
+  recoverStaleCodexLock,
+  stopInstalledCodexGuardians,
+  stopInstalledCodexGuardiansVerified,
+} from "./lifecycle.mjs";
 import { createCodexAutostartAdapter, createCodexRunKeyAdapter, createCodexTaskAdapter, uninstallCodexWiring } from "./task-wiring.mjs";
+import { installWindowsRuntime } from "./windows-upgrade.mjs";
 import { probeLocalCodexHealth } from "./health.mjs";
 
 function findPackageRoot(startDir) {
@@ -70,7 +77,7 @@ async function loadPortableRuntime() {
 
 function codexRuntimeFilter(relative, entry) {
   const normalized = relative.replaceAll("\\", "/");
-  const prefixes = ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json", "vendor/"];
+  const prefixes = ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "guardian-command.mjs", "guardian-process.mjs", "guardian-lock.mjs", "guardian-handoff.mjs", "windows-upgrade.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json", "vendor/"];
   return entry.isDirectory()
     ? prefixes.some((prefix) => prefix.startsWith(normalized) || normalized.startsWith(prefix))
     : prefixes.some((prefix) => prefix.endsWith("/") ? normalized.startsWith(prefix) : normalized === prefix);
@@ -149,12 +156,9 @@ function startIndependentWindows(starter) {
   );
 }
 
-/** Stop the previous guardian and wait until it released its lease. */
-async function stopLinuxGuardians(home, timeoutMs = 6_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (stopInstalledCodexGuardians(home, home) > 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+/** Stop the previous guardian and verify that every matched process exited. */
+async function stopManagedGuardians(home, timeoutMs = 6_000) {
+  return stopInstalledCodexGuardiansVerified(home, home, { timeoutMs });
 }
 
 // Same teardown the renderer runs on a host handoff: background stage, rail
@@ -228,11 +232,19 @@ export async function runCli(argv = process.argv.slice(2)) {
       await uninstallCodexWiring({
         task: createCodexTaskAdapter(path.join(home, "start-watch.ps1")),
         runKey: createCodexRunKeyAdapter(path.join(home, "start-watch.ps1")),
-        stopOwned: async () => { stopInstalledCodexGuardians(home, home); },
+        stopOwned: async () => {
+          const stopped = await stopManagedGuardians(home, 4_000);
+          if (stopped.status !== "stopped") {
+            throw new Error(`无法确认已停止旧 Codex 守护进程（${stopped.reason}）。`);
+          }
+        },
       });
     } else if (process.platform === "linux") {
       createCodexAutostartAdapter(path.join(home, "launcher.sh")).removeOwned();
-      await stopLinuxGuardians(home);
+      const stopped = await stopManagedGuardians(home);
+      if (stopped.status !== "stopped") {
+        throw new Error(`已移除开机自启，但无法确认旧 Codex 守护进程已退出（${stopped.reason}）。`);
+      }
       const restored = await restoreLinuxCodexPages(home).catch(() => 0);
       if (restored) console.log(`已还原 ${restored} 个打开的 Codex 页面（保存的主题保留）。`);
     }
@@ -240,7 +252,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     return;
   }
   await fsp.mkdir(home, { recursive: true });
-  for (const name of ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json"]) {
+  for (const name of ["watch-host.mjs", "codex-watchdog.mjs", "lifecycle.mjs", "guardian-command.mjs", "guardian-process.mjs", "guardian-lock.mjs", "guardian-handoff.mjs", "windows-upgrade.mjs", "task-wiring.mjs", "health.mjs", "quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs", "package.json"]) {
     const source = ["quick-launch.mjs", "portable-runtime.mjs", "xdg-autostart.mjs"].includes(name) && !fs.existsSync(path.join(here, name))
       ? path.resolve(here, "../../scripts", name)
       : path.join(here, name);
@@ -258,41 +270,59 @@ export async function runCli(argv = process.argv.slice(2)) {
   });
   try {
     await portable.resolveNodeExecutable({ stableRoot: runtime.hostRoot });
-    await portable.activateStableRuntime(runtime);
   } catch (error) {
     await portable.discardStableRuntime(runtime);
     throw error;
   }
   const watch = path.join(home, "codex-watchdog.mjs");
   const starter = path.join(home, "start-watch.ps1");
-  if (process.platform === "win32") {
-    await portable.writeTextAtomic(starter, portable.renderCodexStarter({ launcher: runtime.launcher }));
-  }
   const namespaceLock = path.join(home, "..", "hosts", "codex", "injector.lock");
-  await recoverStaleCodexLock(namespaceLock, home).catch(() => false);
+  const guardianLock = path.join(home, "..", "hosts", "codex", "guardian.lock");
+  let activated = false;
   if (process.platform === "win32") {
-    const runKey = createCodexRunKeyAdapter(starter);
-    await runKey.read();
-    await runKey.restore(`powershell.exe -NoProfile -WindowStyle Hidden -File "${starter}"`);
-    try {
-      startIndependentWindows(starter);
-    } catch (error) {
-      console.warn(
-        `本次未能立即启动后台监视器：${error instanceof Error ? error.message : String(error)}。下次登录时会自动启动。`,
+    await installWindowsRuntime({
+      runtime, starter, portable, runKey: createCodexRunKeyAdapter(starter),
+      helperHome: home, stableHostRoot: home, namespaceLock, guardianLock,
+      timeoutMs: 4_000, startGuardian: () => startIndependentWindows(starter),
+    });
+  } else if (process.platform === "linux") {
+    // XDG autostart replaces the scheduled task / Run key; activation and
+    // autostart updates stay inside upgrade.lock so rejected concurrent
+    // installers never overwrite current.json.
+    const autostart = createCodexAutostartAdapter(runtime.launcher);
+    const handoff = await handoffCodexGuardian({
+      helperHome: home,
+      stableHostRoot: home,
+      namespaceLock,
+      guardianLock,
+      timeoutMs: 6_000,
+      activateRuntime: async () => {
+        await portable.activateStableRuntime(runtime);
+        autostart.write(portable.renderXdgDesktopEntry({
+          name: "beautiCode Codex background guardian",
+          comment: "Re-applies beautiCode backgrounds to Codex through loopback CDP",
+          launcher: runtime.launcher,
+        }));
+        activated = true;
+      },
+      startGuardian: () => portable.startDetachedLauncher(runtime.launcher),
+    });
+    if (!handoff.started) {
+      if (!activated) await portable.discardStableRuntime(runtime).catch(() => {});
+      throw new Error(
+        `旧 Codex 守护状态未确认退出或租约仍被持有（${handoff.reason}），本次跳过启动新实例以避免重复接管。`,
       );
     }
-  } else if (process.platform === "linux") {
-    // XDG autostart replaces the scheduled task / Run key; the guardian is
-    // also started now, detached from this terminal.
-    const autostart = createCodexAutostartAdapter(runtime.launcher);
-    autostart.write(portable.renderXdgDesktopEntry({
-      name: "beautiCode Codex background guardian",
-      comment: "Re-applies beautiCode backgrounds to Codex through loopback CDP",
-      launcher: runtime.launcher,
-    }));
-    await stopLinuxGuardians(home);
-    portable.startDetachedLauncher(runtime.launcher);
   } else {
+    try {
+      await portable.activateStableRuntime(runtime);
+      activated = true;
+    } catch (error) {
+      await portable.discardStableRuntime(runtime);
+      throw error;
+    }
+    await recoverStaleCodexLock(namespaceLock, home).catch(() => false);
+    await recoverStaleCodexGuardianLock(guardianLock, [home]).catch(() => false);
     const node = await portable.resolveNodeExecutable({ stableRoot: runtime.hostRoot });
     startHidden(node.path, watch);
   }
