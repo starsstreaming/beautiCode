@@ -5,7 +5,7 @@ import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { acquireFileLock } from "../dist/file-lock.js";
+import { acquireFileLock, removeStaleLockIfUnchanged } from "../dist/file-lock.js";
 
 const NONCE = "01234567-89ab-cdef-0123-456789abcdef";
 
@@ -42,6 +42,35 @@ for (const boundary of ["unlink", "rename"]) {
     assert.deepEqual(await fs.readdir(root), []);
   });
 }
+
+for (const [label, raw] of [["reused PID", existingOwner(process.pid)], ["large record", "x".repeat(65537)]]) {
+  test("host-confirmed stale retirement survives failed unlink: " + label, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-confirmed-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, "store.lock");
+    await writeStaleOwner(file, raw);
+    const mock = t.mock.method(fs, "unlink", async () => { throw new Error("busy"); });
+    assert.equal(await removeStaleLockIfUnchanged(file, raw), false);
+    mock.mock.restore();
+    const lease = await acquireFileLock(file);
+    await lease.release();
+    assert.deepEqual(await fs.readdir(root), []);
+  });
+}
+
+test("never discard a modified retirement, even with the original key", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-retired-edit-"));
+  t.after(() => fs.rm(root, {recursive:true,force:true}));
+  const file = path.join(root, "store.lock");
+  await writeStaleOwner(file, "{");
+  const mock = t.mock.method(fs, "unlink", async () => { throw new Error("busy"); });
+  await assert.rejects(acquireFileLock(file,{staleMs:1000}), /busy/);
+  mock.mock.restore();
+  const marker = path.join(root,(await fs.readdir(root))[0]);
+  await fs.writeFile(marker,existingOwner(process.pid));
+  await assert.rejects(acquireFileLock(file), /retired/);
+  await fs.access(marker);
+});
 
 test("unknown or live retired records block even after aging", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-unverified-"));
