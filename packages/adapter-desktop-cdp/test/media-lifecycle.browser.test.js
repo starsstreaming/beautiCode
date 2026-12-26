@@ -1,4 +1,3 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -10,27 +9,7 @@ import { BACKDROP_SELECTORS, buildContractCss } from '../../adapter-workbuddy/di
 import { BACKGROUND_BAR_INJECTION } from '../../adapter-workbuddy/dist/background-bar.js';
 import { buildMediaHealthProbe, mediaHealthState, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '../../core/dist/index.js';
 
-const browserTest=process.env.BEAUTICODE_PLAYWRIGHT_MODULE?test:test.skip;
-const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
-async function fixture(t,label='Customize') {
-  const {chromium}=await import(process.env.BEAUTICODE_PLAYWRIGHT_MODULE);
-  const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());
-  const page=await browser.newPage();
-  await page.setContent(`<button data-action-id="marketplace" data-sidebar-primary-action><span class="ui-sidebar-menu-button-label">${label}</span></button>`);
-  assert.equal(await page.evaluate(buildDesktopBackgroundInjection(CURSOR_CDP_SPEC)),'ok');
-  await page.evaluate(()=>{
-    const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);
-    window.liveUrls=new Set();window.urlNames={};
-    URL.createObjectURL=file=>{const url=create(file);liveUrls.add(url);urlNames[url]=file.name;return url};
-    URL.revokeObjectURL=url=>{liveUrls.delete(url);revoke(url)};
-    const add=HTMLImageElement.prototype.addEventListener;
-    HTMLImageElement.prototype.addEventListener=function(type,fn,options){
-      if(type==='load'){const el=this;return add.call(this,type,function(e){if(urlNames[el.src]==='slow.png')setTimeout(()=>fn.call(el,e),160);else fn.call(el,e)},options)}
-      return add.call(this,type,fn,options);
-    };
-  });
-  return page;
-}
+import { browserTest, fixture, png, workBuddyFixture } from './media-fixtures.js';
 async function apply(page,name,id,mode='gallery',buffer=png) {
   await page.evaluate(({name,id,mode})=>window.__bcDesktopPrepareFile({mode,path:name,name,requestId:id,save:mode==='gallery'}),{name,id,mode});
   await page.locator('[data-id="fileInput"]').setInputFiles({name,mimeType:'image/png',buffer});
@@ -162,37 +141,6 @@ browserTest('media health distinguishes empty, broken, hidden, and known occlude
     Object.defineProperty(video, 'readyState', { value: HTMLMediaElement.HAVE_CURRENT_DATA }));
   assert.equal((await page.evaluate(probe)).media, true);
 });
-async function workBuddyFixture(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-workbuddy-wallpaper-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const html = path.join(dir, 'index.html');
-  await fs.writeFile(html, '<main class="teams-container"><div class="cr-tool-diff"></div><div class="conversation-list"><div class="conversation-list-tabs"></div></div></main>');
-  await fs.writeFile(path.join(dir, 'skin.png'), png);
-  await fs.writeFile(path.join(dir, 'wallpaper.png'), png);
-  const { chromium } = await import(process.env.BEAUTICODE_PLAYWRIGHT_MODULE);
-  const browser = await chromium.launch({ channel: 'msedge', headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.goto(pathToFileURL(html).href);
-  await page.addStyleTag({ content: buildContractCss({ theme: 'light' }) });
-  await page.addStyleTag({ content: `
-    :root .teams-container, body .teams-container {
-      background-image: url("skin.png") !important;
-      background-size: cover !important;
-    }
-    .cr-tool-diff { background-image: linear-gradient(red, blue) !important; }
-  ` });
-  const injection = BACKGROUND_BAR_INJECTION
-    .replaceAll('__BC_GALLERY_PORT__', '9337')
-    .replaceAll('__BC_GALLERY_TOKEN__', '""')
-    .replaceAll('__BC_CENTER_URL__', '""');
-  assert.equal(await page.evaluate(injection), 'ok');
-  const shell = page.locator('.teams-container');
-  const skinImage = () => shell.evaluate(node => getComputedStyle(node).backgroundImage);
-  const stage = page.locator('#beauticode-bg-stage');
-  return { dir, page, shell, skinImage, stage, injection };
-}
-
 browserTest('WorkBuddy restores legacy theme sources with the saved wallpaper after reinjection', async t => {
   const { dir, page, stage, injection } = await workBuddyFixture(t);
   const wallpaper = path.join(dir, 'wallpaper~legacy.png');
@@ -322,17 +270,6 @@ browserTest('WorkBuddy keeps multibyte themes under 256KiB and preserves existin
   assert.equal(fileURLToPath(await stage.locator('img[data-bc-wallpaper-ready]').getAttribute('src')), imported);
 });
 
-browserTest('WorkBuddy replaces a live v10.10 bar before restoring legacy state', async t => {
-  const { page, injection } = await workBuddyFixture(t);
-  await page.evaluate(() => {
-    document.documentElement.setAttribute('data-bc-bg-ver', 'v10.10');
-    delete window.__bcStateReadOnly;
-  });
-  assert.equal(await page.evaluate(injection), 'ok');
-  assert.equal(await page.evaluate(() => typeof window.__bcStateReadOnly), 'function');
-  assert.equal(await page.evaluate(injection), 'already-installed');
-});
-
 browserTest('WorkBuddy records real imports and user selections, not restore or failed media', async t => {
   const { dir, page } = await workBuddyFixture(t);
   const wallpaper = path.join(dir, 'wallpaper.png');
@@ -440,76 +377,6 @@ browserTest('atmosphere respects reduced motion and resumes when preference chan
   await page.waitForFunction(before=>window.draws>before,before);
   await page.evaluate(()=>window.BeauticodeAtmosphere.setWindowMode('closed'));
 });
-
-browserTest('WorkBuddy refuses to silently trim an oversized legacy theme library', async t => {
-  const { dir, page } = await workBuddyFixture(t);
-  const themes = Array.from({ length: 201 }, (_, i) => ({
-    id: 'legacy-' + i, type: 'image', name: 'theme ' + i,
-    path: path.join(dir, i === 200 ? 'wallpaper.png' : i + '.png'),
-  }));
-  const saved = { themes, wallpaper: themes[200].path, activeThemeId: themes[200].id };
-  const before = await page.evaluate(() => window.__bcPersistGet());
-  await page.evaluate(value => window.__bcRestoreState(value), saved);
-  const restored = await page.evaluate(() => window.__bcPersistGet());
-  assert.equal(restored, before, 'do not publish a truncated state to the watcher');
-  const warning = page.locator('#beauticode-workbuddy-bg-panel [role="alert"]').first();
-  assert.equal(await warning.evaluate(el => el.hidden), false);
-  assert.match(await warning.textContent(), /200|容量|上限/);
-});
-
-browserTest('Desktop CDP refuses to silently trim an oversized legacy library and upgrades live v1.23 payloads', async t => {
-  const page = await fixture(t);
-  await page.evaluate(() => {
-    document.documentElement.setAttribute('data-bc-desktop-build', 'v1.23');
-    delete window.__bcDesktopStateReadOnly;
-  });
-  assert.equal(await page.evaluate(buildDesktopBackgroundInjection(CURSOR_CDP_SPEC)), 'ok');
-  assert.equal(await page.evaluate(() => typeof window.__bcDesktopStateReadOnly), 'function');
-  assert.equal(await page.evaluate(buildDesktopBackgroundInjection(CURSOR_CDP_SPEC)), 'already-installed');
-
-  const themes = Array.from({ length: 201 }, (_, i) => ({
-    id: 'legacy-' + i, type: 'image', name: 'theme ' + i, path: i + '.png',
-  }));
-  const before = await page.evaluate(() => window.__bcDesktopPersistGet());
-  const ok = await page.evaluate(value => window.__bcDesktopRestoreState(value), {
-    themes, wallpaper: '200.png', activeThemeId: 'legacy-200',
-  });
-  assert.equal(ok, false);
-  assert.equal(await page.evaluate(() => window.__bcDesktopPersistGet()), before);
-  const alert = page.locator('#beauticode-cursor-background-panel [role="alert"]').first();
-  assert.match(await alert.textContent(), /200|容量|上限/);
-});
-
-for (const workBuddy of [true, false]) {
-  browserTest((workBuddy ? 'WorkBuddy' : 'Desktop CDP') + ' refuses partial legacy rows before mutating live settings', async t => {
-    const wb = workBuddy ? await workBuddyFixture(t) : null;
-    const page = wb ? wb.page : await fixture(t);
-    const script = wb ? wb.injection : buildDesktopBackgroundInjection(CURSOR_CDP_SPEC);
-    // Model an already mounted pre-validation payload with a stale restore closure.
-    await page.evaluate(isWorkBuddy => {
-      if (isWorkBuddy) {
-        document.documentElement.setAttribute('data-bc-bg-ver', 'v10.11');
-        window.__bcRestoreState = () => true;
-      } else {
-        document.documentElement.setAttribute('data-bc-desktop-build', 'v1.24');
-        window.__bcDesktopRestoreState = () => true;
-      }
-    }, workBuddy);
-    assert.equal(await page.evaluate(script), 'ok');
-    assert.equal(await page.evaluate(script), 'already-installed');
-    const result = await page.evaluate(wb => {
-      const restore = wb ? window.__bcRestoreState : window.__bcDesktopRestoreState;
-      const get = wb ? window.__bcPersistGet : window.__bcDesktopPersistGet;
-      const before = get();
-      const row = {id: 'good', name: 'Wallpaper', path: 'wallpaper.png', type: 'image'};
-      const damaged = wb ? {...row, id: 'bad', path: null} : {...row, id: 'bad', type: undefined};
-      const accepted = restore({dim: 38, cleared: true, themes: [row, damaged]});
-      return {accepted, unchanged: before === get()};
-    }, workBuddy);
-    assert.deepEqual(result, {accepted: false, unchanged: true});
-  });
-}
-
 for(const wb of [true,false]) browserTest((wb?'WorkBuddy':'Desktop')+' rejects overflowing metadata, wrong-type relinks and oversized paths atomically',async t=>{
   const page=wb?(await workBuddyFixture(t)).page:await fixture(t);
   const out=await page.evaluate(wb=>{
