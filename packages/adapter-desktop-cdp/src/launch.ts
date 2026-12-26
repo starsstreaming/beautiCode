@@ -57,8 +57,8 @@ export function isLinuxDesktopMainProcess(
 }
 
 /** Linux snapshot from /proc; helper and ELECTRON_RUN_AS_NODE children are excluded by parent image. */
-export function listLinuxDesktopProcesses(spec: DesktopCdpHostSpec): DesktopProcess[] {
-  const rows = listLinuxProcesses();
+export function listLinuxDesktopProcesses(spec: DesktopCdpHostSpec, strict = false): DesktopProcess[] {
+  const rows = listLinuxProcesses(undefined, "/proc", strict);
   return selectLinuxMainProcesses(rows, (row) =>
     isLinuxDesktopMainProcess(spec, row.commandLine, row.executablePath),
   ).map((row) => {
@@ -68,6 +68,7 @@ export function listLinuxDesktopProcesses(spec: DesktopCdpHostSpec): DesktopProc
       name: row.name,
       executablePath: row.executablePath,
       commandLine: row.commandLine,
+      argv: row.argv,
       port: flags.safe ? flags.port : null,
       createdAtMs: row.createdAtMs,
     };
@@ -109,12 +110,13 @@ export function selectDesktopMainProcesses(
 
 export async function listDesktopProcesses(
   spec: DesktopCdpHostSpec,
+  strict = false,
 ): Promise<DesktopProcess[]> {
-  if (process.platform === "linux") return listLinuxDesktopProcesses(spec);
+  if (process.platform === "linux") return listLinuxDesktopProcesses(spec, strict);
   if (process.platform !== "win32") return [];
   const escapedName = spec.processName.replace(/'/g, "''");
   const script = [
-    "$ErrorActionPreference='SilentlyContinue';",
+    "$ErrorActionPreference='Stop';",
     WINDOWS_CIM_UTF8,
     `Get-CimInstance Win32_Process -Filter \"Name='${escapedName}'\" | ForEach-Object {`,
     "$cmd=[string]$_.CommandLine;",
@@ -133,12 +135,20 @@ export async function listDesktopProcesses(
     );
     const rows: DesktopProcessSnapshotRow[] = [];
     for (const line of String(stdout ?? "").split(/\r?\n/)) {
-      if (!line.trim().startsWith("{")) continue;
+      if (!line.trim()) continue;
       let raw: Record<string, unknown>;
       try {
         raw = JSON.parse(line) as Record<string, unknown>;
-      } catch {
+      } catch (error) {
+        if (strict) throw error;
         continue;
+      }
+      if (strict && (!raw || typeof raw.cmd !== "string" || !raw.cmd.trim() ||
+          typeof raw.exe !== "string" || !raw.exe.trim() ||
+          String(raw.name).toLowerCase() !== spec.processName.toLowerCase() ||
+          raw.cmd.includes("\uFFFD") || raw.exe.includes("\uFFFD") ||
+          !Number.isInteger(raw.pid) || Number(raw.pid) <= 0 || !(Number(raw.created) > 0))) {
+        throw new Error("Incomplete desktop process snapshot");
       }
       rows.push({
         pid: Number(raw.pid) || 0,
@@ -150,7 +160,8 @@ export async function listDesktopProcesses(
       });
     }
     return selectDesktopMainProcesses(spec, rows);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
@@ -256,10 +267,12 @@ export function tokenizeCommandArguments(remainder: string): { valid: boolean; t
 
 export function buildDesktopLaunchCommand(
   executable: string,
-  port: number,
-  originalArguments = "",
+  port: number | null,
+  originalArguments: string | readonly string[] = "",
 ): { file: string; args: string[] } {
-  const { valid, tokens } = tokenizeCommandArguments(originalArguments);
+  const { valid, tokens } = typeof originalArguments === "string"
+    ? tokenizeCommandArguments(originalArguments)
+    : { valid: true, tokens: originalArguments };
   if (!valid) throw new Error("Invalid desktop launch arguments");
   const preserved: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -284,8 +297,7 @@ export function buildDesktopLaunchCommand(
     file: executable,
     args: [
       ...preserved,
-      "--remote-debugging-address=127.0.0.1",
-      `--remote-debugging-port=${port}`,
+      ...(port === null ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]),
     ],
   };
 }
@@ -314,8 +326,8 @@ export function originalDesktopArguments(
 
 export async function launchDesktopWithCdp(
   executable: string,
-  port: number,
-  originalArguments = "",
+  port: number | null,
+  originalArguments: string | readonly string[] = "",
 ): Promise<void> {
   const command = buildDesktopLaunchCommand(executable, port, originalArguments);
   if (process.platform === "win32") {

@@ -1,42 +1,16 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import fs from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
-import { promisify } from "node:util";
-import { StartupRepairChain, signalLinuxProcess } from "@beauticode/core";
-import { discoverDesktopCdp, parseRemoteDebuggingFlags } from "./cdp.js";
-import { buildDesktopLaunchCommand, buildWindowsDesktopProcessStartScript, isDesktopMainProcess, launchDesktopWithCdp, listDesktopProcesses, originalDesktopArguments, pickAvailableDesktopPort } from "./launch.js";
-import type { DesktopCdpEndpoint, DesktopCdpHostSpec, DesktopEnsureLog, DesktopProcess } from "./types.js";
+import { StartupRepairChain } from "@beauticode/core";
+import { parseRemoteDebuggingFlags } from "./cdp.js";
+import { buildWindowsDesktopProcessStartScript, isDesktopMainProcess, listDesktopProcesses } from "./launch.js";
+import type { DesktopCdpHostSpec, DesktopEnsureLog, DesktopProcess } from "./types.js";
+import { DEFAULT_DESKTOP_REPAIR_WINDOW_MS, classifyDesktopStartupProcess, type DesktopStartupDecision, type DesktopRepairResult } from "./repair-snapshot.js";
+import { repairDesktopProcess } from "./repair-restart.js";
+export { DEFAULT_DESKTOP_REPAIR_WINDOW_MS, DEFAULT_DESKTOP_CDP_POLL_INTERVAL_MS, classifyDesktopStartupProcess, extractDesktopProfileIdentity, type DesktopStartupDecision, type DesktopRepairOperations, type DesktopRepairResult } from "./repair-snapshot.js";
+export { repairDesktopProcess, waitForDesktopCdp } from "./repair-restart.js";
 
-const execFileAsync = promisify(execFile);
-
-export const DEFAULT_DESKTOP_REPAIR_WINDOW_MS = 10_000;
-export const DEFAULT_DESKTOP_CDP_POLL_INTERVAL_MS = 150;
-
-export type DesktopStartupDecision =
-  | "repair-now"
-  | "repair-suppressed"
-  | "repair-failed"
-  | "wait-for-cdp"
-  | "ignore-stale";
-
-export type DesktopRepairResult = "verified" | "launched" | "failed" | "deferred";
-
-export function classifyDesktopStartupProcess(
-  processInfo: DesktopProcess,
-  nowMs = Date.now(),
-  repairWindowMs = DEFAULT_DESKTOP_REPAIR_WINDOW_MS,
-): DesktopStartupDecision {
-  if (processInfo.port != null) return "wait-for-cdp";
-  if (
-    processInfo.createdAtMs == null ||
-    !Number.isFinite(processInfo.createdAtMs)
-  ) {
-    return "ignore-stale";
-  }
-  const ageMs = nowMs - processInfo.createdAtMs;
-  return ageMs >= 0 && ageMs < repairWindowMs
-    ? "repair-now"
-    : "ignore-stale";
+export interface DesktopRepairContext {
+  attemptToken: number;
 }
 
 export class DesktopStartupRepairController {
@@ -49,6 +23,7 @@ export class DesktopStartupRepairController {
   constructor(
     private readonly repair: (
       processInfo: DesktopProcess,
+      context: DesktopRepairContext,
     ) => Promise<DesktopRepairResult | void>,
     private readonly now: () => number = Date.now,
     private readonly repairWindowMs = DEFAULT_DESKTOP_REPAIR_WINDOW_MS,
@@ -61,9 +36,19 @@ export class DesktopStartupRepairController {
     this.repairChain.observeSnapshot(rows);
   }
 
-  markVerified(): void {
+  markVerified(attemptToken?: number): boolean {
+    if (attemptToken != null) {
+      if (!this.repairChain.markVerified(attemptToken)) return false;
+      this.lastVerifiedAt = this.now();
+      return true;
+    }
     this.repairChain.markVerified();
     this.lastVerifiedAt = this.now();
+    return true;
+  }
+
+  markVerificationFailed(attemptToken?: number): boolean {
+    return this.repairChain.markVerificationFailed(attemptToken);
   }
 
   observe(processInfo: DesktopProcess): Promise<DesktopStartupDecision | "repaired" | "already-handled"> {
@@ -80,6 +65,7 @@ export class DesktopStartupRepairController {
     const run = async () => {
       this.inFlight.add(key);
       this.handled.add(key);
+      let attemptToken: number | undefined;
       try {
         if (
           this.repairSuppressionMs > 0 &&
@@ -90,16 +76,17 @@ export class DesktopStartupRepairController {
         if (!this.repairChain.claim(processInfo)) {
           return "repair-suppressed" as const;
         }
-        const result = (await this.repair(processInfo)) ?? "verified";
+        attemptToken = this.repairChain.currentToken() ?? undefined;
+        const result = (await this.repair(processInfo, { attemptToken: attemptToken ?? 0 })) ?? "verified";
         if (result !== "verified" && result !== "launched") {
-          this.repairChain.markFailed();
+          this.repairChain.markFailed(attemptToken);
           return "repair-failed" as const;
         }
-        if (result === "verified") this.markVerified();
-        else this.repairChain.markLaunched();
+        if (result === "verified") this.markVerified(attemptToken);
+        else this.repairChain.markLaunched(attemptToken);
         return "repaired" as const;
       } catch (error) {
-        this.repairChain.markFailed();
+        this.repairChain.markFailed(attemptToken);
         throw error;
       } finally {
         this.inFlight.delete(key);
@@ -184,212 +171,6 @@ export interface DesktopRepairMonitor {
   close(): void;
 }
 
-export interface DesktopRepairOperations {
-  signal?: AbortSignal;
-  listProcesses: () => Promise<DesktopProcess[]>;
-  terminate: (processInfo: DesktopProcess) => Promise<boolean>;
-  forceTerminate: (processInfo: DesktopProcess) => Promise<boolean>;
-  pickPort: () => Promise<number>;
-  launch: (
-    executable: string,
-    port: number,
-    originalArguments?: string,
-  ) => Promise<void>;
-  waitForCdp: (
-    spec: DesktopCdpHostSpec,
-    ports: readonly number[],
-    timeoutMs: number,
-  ) => Promise<DesktopCdpEndpoint | null>;
-  sleep: (ms: number) => Promise<void>;
-  now: () => number;
-  exists: (file: string) => boolean;
-  onVerification?: (endpoint: DesktopCdpEndpoint | null) => void;
-}
-
-function processIdentity(processInfo: DesktopProcess): string {
-  return `${processInfo.pid}:${processInfo.createdAtMs ?? "unknown"}`;
-}
-
-function defaultRepairOperations(
-  spec: DesktopCdpHostSpec,
-): DesktopRepairOperations {
-  const runPowerShellForProcess = async (
-    processInfo: DesktopProcess,
-    action: "close" | "force",
-  ): Promise<boolean> => {
-    const pid = Math.trunc(processInfo.pid);
-    const createdAtMs = Math.trunc(processInfo.createdAtMs ?? 0);
-    if (pid < 1 || createdAtMs < 1) return false;
-    const script = [
-      "$ErrorActionPreference='SilentlyContinue';",
-      `$p=Get-CimInstance Win32_Process -Filter \"ProcessId=${pid}\";`,
-      `if(-not $p){exit 1};$created=0;try{$created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}catch{};`,
-      `if($created -ne ${createdAtMs}){exit 2};`,
-      action === "close"
-        ? "$proc=Get-Process -Id " + pid + " -ErrorAction SilentlyContinue;if($proc -and $proc.MainWindowHandle -ne 0){[void]$proc.CloseMainWindow();exit 0};exit 3;"
-        : `taskkill.exe /PID ${pid} /T /F | Out-Null;if($LASTEXITCODE -eq 0){exit 0};exit 4;`,
-    ].join("");
-    try {
-      await execFileAsync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-EncodedCommand",
-          Buffer.from(script, "utf16le").toString("base64"),
-        ],
-        { windowsHide: true, timeout: action === "close" ? 2_000 : 3_000 },
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  // Linux: SIGTERM is Electron's graceful quit; SIGKILL is the force path.
-  // Both re-check the creation time so a recycled PID is never signalled.
-  const signalForProcess = async (
-    processInfo: DesktopProcess,
-    action: "close" | "force",
-  ): Promise<boolean> =>
-    processInfo.createdAtMs != null &&
-    signalLinuxProcess(
-      Math.trunc(processInfo.pid),
-      action === "close" ? "SIGTERM" : "SIGKILL",
-      processInfo.createdAtMs,
-    );
-  const stop = process.platform === "linux" ? signalForProcess : runPowerShellForProcess;
-  return {
-    listProcesses: () => listDesktopProcesses(spec),
-    terminate: (processInfo) => stop(processInfo, "close"),
-    forceTerminate: (processInfo) => stop(processInfo, "force"),
-    pickPort: () => pickAvailableDesktopPort(spec),
-    launch: (executable, port, originalArguments) =>
-      launchDesktopWithCdp(executable, port, originalArguments),
-    waitForCdp: (hostSpec, ports, timeoutMs) =>
-      waitForDesktopCdp(hostSpec, ports, timeoutMs),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    now: Date.now,
-    exists: (file) => fs.existsSync(file),
-  };
-}
-
-/**
- * Repair one stable host process as a transaction. The transaction owns all
- * fresh no-CDP generations that appear while the old process is being torn
- * down. It returns after launching the verified executable; CDP verification
- * continues asynchronously so a slow renderer cannot block later start events.
- */
-export async function repairDesktopProcess(
-  spec: DesktopCdpHostSpec,
-  observed: DesktopProcess,
-  log?: DesktopEnsureLog,
-  injected?: Partial<DesktopRepairOperations>,
-): Promise<DesktopRepairResult> {
-  if (spec.startupRepair === false) return "deferred";
-  const operations = { ...defaultRepairOperations(spec), ...injected };
-  const startedAt = operations.now();
-  const reportElapsed = (stage: string, result: string) => {
-    log?.info(`${spec.displayName} 启动诊断 stage=${stage} elapsedMs=${Math.max(0, operations.now() - startedAt)} result=${result}`);
-  };
-  if (operations.signal?.aborted) return "deferred";
-  const live = await operations.listProcesses();
-  const exact = live.find((row) => row.pid === observed.pid);
-  if (!exact || processIdentity(exact) !== processIdentity(observed)) {
-    return "deferred";
-  }
-  if (classifyDesktopStartupProcess(exact, operations.now()) !== "repair-now") {
-    return "deferred";
-  }
-  if (live.some((row) => processIdentity(row) !== processIdentity(exact))) {
-    log?.warn(`${spec.displayName} 已有主进程，跳过自动重启。`);
-    return "deferred";
-  }
-  const executable = exact.executablePath;
-  const originalArgs = originalDesktopArguments(exact.commandLine, executable);
-  try {
-    buildDesktopLaunchCommand(executable, spec.defaultPort, originalArgs);
-  } catch {
-    return "deferred";
-  }
-  if (!operations.exists(executable)) return "failed";
-  const port = await operations.pickPort();
-  if (operations.signal?.aborted) return "deferred";
-  reportElapsed("fresh-process-validated", "repair-started");
-  log?.warn(
-    `${spec.displayName} 新主进程 ${exact.pid} 未带 CDP，立即使用 :${port} 修复性重启。`,
-  );
-  const killed = new Set<string>();
-  const gracefulAt = new Map<string, number>();
-  const forceAttempted = new Set<string>();
-  let current = exact;
-  const deadline = operations.now() + 10_000;
-  let emptySnapshots = 0;
-  while (operations.now() < deadline) {
-    const currentKey = processIdentity(current);
-    if (!killed.has(currentKey)) {
-      await operations.terminate(current);
-      killed.add(currentKey);
-      gracefulAt.set(currentKey, operations.now());
-    }
-    const rows = await operations.listProcesses();
-    const replacement = rows.find(
-      (row) => row.port == null && !killed.has(processIdentity(row)),
-    );
-    if (replacement) {
-      current = replacement;
-      emptySnapshots = 0;
-      continue;
-    }
-    if (rows.length > 0) {
-      emptySnapshots = 0;
-      const sameGeneration = rows.find(
-        (row) => processIdentity(row) === currentKey,
-      );
-      const closedAt = gracefulAt.get(currentKey);
-      if (
-        sameGeneration &&
-        closedAt != null &&
-        operations.now() - closedAt >= 500 &&
-        !forceAttempted.has(currentKey)
-      ) {
-        await operations.forceTerminate(sameGeneration);
-        forceAttempted.add(currentKey);
-        reportElapsed("force-terminate", "attempted");
-      }
-      await operations.sleep(50);
-      continue;
-    }
-    emptySnapshots += 1;
-    if (emptySnapshots < 2) {
-      await operations.sleep(100);
-      continue;
-    }
-    // No fixed host-specific delay: launch only after two consecutive snapshots
-    // confirm the old process tree is gone, then verify CDP without holding the
-    // startup-event controller queue.
-    await operations.launch(
-      executable,
-      port,
-      originalArgs,
-    );
-    reportElapsed("client-relaunched", "awaiting-cdp");
-    void operations.waitForCdp(spec, [port], 30_000).then(
-      (endpoint) => {
-        reportElapsed("cdp-verification", endpoint ? "ready" : "timeout");
-        operations.onVerification?.(endpoint);
-      },
-      () => {
-        reportElapsed("cdp-verification", "probe-failed");
-        operations.onVerification?.(null);
-      },
-    );
-    return "launched";
-  }
-  return "failed";
-}
-
 export function startDesktopStartupRepairMonitor(
   spec: DesktopCdpHostSpec,
   log?: DesktopEnsureLog,
@@ -459,7 +240,7 @@ export function startDesktopStartupRepairMonitor(
     };
     monitor.once("error", finish);
     monitor.once("exit", finish);
-    void listDesktopProcesses(spec).then((rows) => {
+    void listDesktopProcesses(spec, true).then((rows) => {
       return observe(rows);
     }).catch((error) => {
       log?.warn(`${spec.displayName} 快照扫描失败：${String(error)}`);
@@ -477,19 +258,41 @@ export function startDesktopStartupRepairMonitor(
   };
 }
 
-function createStartupRepairPipeline(
+export function createStartupRepairPipeline(
   spec: DesktopCdpHostSpec,
   log?: DesktopEnsureLog,
-  options: { signal?: AbortSignal } = {},
+  options: {
+    now?: () => number;
+    signal?: AbortSignal;
+    repair?: (
+      row: DesktopProcess,
+      context: DesktopRepairContext,
+      controls: {
+        markVerified: () => boolean;
+        markVerificationFailed: () => boolean;
+      },
+    ) => Promise<DesktopRepairResult | void>;
+    minStableSamples?: number;
+  } = {},
 ): (rows: DesktopProcess[]) => Promise<void> {
-  const controller = new DesktopStartupRepairController((row) =>
-    repairDesktopProcess(spec, row, log, {
+  const now = options.now ?? Date.now;
+  const controller: DesktopStartupRepairController = new DesktopStartupRepairController((row, context): Promise<DesktopRepairResult | void> => {
+    const controls = {
+      markVerified: (): boolean => controller.markVerified(context.attemptToken),
+      markVerificationFailed: (): boolean =>
+        controller.markVerificationFailed(context.attemptToken),
+    };
+    if (options.signal?.aborted) return Promise.resolve("deferred");
+    if (options.repair) return options.repair(row, context, controls);
+    return repairDesktopProcess(spec, row, log, {
       ...(options.signal ? { signal: options.signal } : {}),
       onVerification: (endpoint) => {
-        if (endpoint) controller.markVerified();
+        if (endpoint) controls.markVerified();
+        else controls.markVerificationFailed();
       },
-    }),
-    Date.now,
+    });
+  },
+    now,
     DEFAULT_DESKTOP_REPAIR_WINDOW_MS,
     spec.repairSuppressionMs ?? 0,
   );
@@ -501,7 +304,7 @@ function createStartupRepairPipeline(
     } else if (result === "repair-failed") {
       log?.warn(`${spec.displayName} CDP 修复未通过端口和目标页验证；本次进程不再自动重启。`);
     }
-  }, { minStableSamples: 1 });
+  }, { minStableSamples: options.minStableSamples ?? 1, now });
   return async (rows) => {
     if (options.signal?.aborted) return;
     controller.observeSnapshot(rows);
@@ -526,7 +329,7 @@ function startLinuxDesktopStartupRepairMonitor(
   const tick = () => {
     if (closed || busy) return;
     busy = true;
-    void listDesktopProcesses(spec)
+    void listDesktopProcesses(spec, true)
       .then((rows) => {
         // Like the Windows monitor, a repair transaction must not block sampling.
         void observe(rows).catch((error) => {
@@ -545,27 +348,4 @@ function startLinuxDesktopStartupRepairMonitor(
       clearInterval(timer);
     },
   };
-}
-
-export async function waitForDesktopCdp(
-  spec: DesktopCdpHostSpec,
-  ports: readonly number[],
-  timeoutMs: number,
-  options: {
-    discover?: typeof discoverDesktopCdp;
-    sleep?: (ms: number) => Promise<void>;
-    now?: () => number;
-  } = {},
-): Promise<DesktopCdpEndpoint | null> {
-  const discover = options.discover ?? discoverDesktopCdp;
-  const sleep =
-    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const now = options.now ?? Date.now;
-  const deadline = now() + Math.max(1_000, timeoutMs);
-  while (now() < deadline) {
-    const found = await discover(spec, ports);
-    if (found) return found;
-    await sleep(DEFAULT_DESKTOP_CDP_POLL_INTERVAL_MS);
-  }
-  return null;
 }
