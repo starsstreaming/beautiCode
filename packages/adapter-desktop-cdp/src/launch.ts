@@ -300,8 +300,14 @@ export function originalDesktopArguments(
   if (raw.startsWith('"') || raw.startsWith("'")) {
     const end = raw.indexOf(raw.charAt(0), 1);
     remainder = end >= 0 ? raw.slice(end + 1) : "";
-  } else if (raw.toLowerCase().startsWith(executable.toLowerCase())) {
+  } else if (raw.toLowerCase().startsWith(executable.toLowerCase()) &&
+      (raw.length === executable.length || /\s/.test(raw.charAt(executable.length)))) {
     remainder = raw.slice(executable.length);
+  } else {
+    // argv[0] may be a launcher symlink or the basename of the resolved image.
+    // Only take its arguments. The executable still comes from the verified row.
+    const space = raw.search(/\s/);
+    if (space >= 0) remainder = raw.slice(space);
   }
   return remainder.trim();
 }

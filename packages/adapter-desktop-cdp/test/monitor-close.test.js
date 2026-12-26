@@ -23,7 +23,16 @@ test('late initial snapshot is discarded by actual monitor.close()',async ()=>{
   ctrl.close();
   pending.resolve([{pid:42, name:'Cursor.exe', executablePath:'C:\\Apps\\Cursor\\Cursor.exe',commandLine:'"C:\\Apps\\Cursor\\Cursor.exe"',port:null,createdAtMs:Date.now()-100}]);
   await new Promise(setImmediate);
-  console.log({seen,errors});
   assert.deepEqual(errors,[]);
   assert.deepEqual(seen,['monitor.close']);
+});
+
+test('launcher aliases keep the validated profile on the resolved executable', async () => {
+  const {originalDesktopArguments, buildDesktopLaunchCommand} = await import('../dist/launch.js');
+  for (const [argv0, exe] of [['/usr/bin/cursor','/opt/cursor/cursor'], ['Cursor.exe','C:/Apps/Cursor.exe']]) {
+    const flags = originalDesktopArguments(argv0 + ' --profile-directory "Profile 2"', exe);
+    const command = buildDesktopLaunchCommand(exe, 9341, flags);
+    assert.equal(command.file, exe);
+    assert.equal(command.args[0], '--profile-directory=Profile 2');
+  }
 });
