@@ -38,23 +38,33 @@ function displayIconExecutable(raw) {
   return match ? (match[1] || match[2]).trim() : "";
 }
 
-/** Return one canonical executable only when a trusted product record proves it. */
-export function resolveRegisteredExecutable(host, options = {}) {
+/** Diagnosis needs every verified candidate, even when automatic selection is unsafe. */
+export function registeredExecutables(host, options = {}) {
   const config = HOSTS[host];
-  if (!config) return null;
+  if (!config) return [];
   const query = options.query || queryWindowsInstallRecords;
   const exists = options.exists || fs.existsSync;
   const realpath = options.realpath || fs.realpathSync.native;
   const found = new Map();
+  function accept(candidate) {
+    if (!/^[a-z]:[\\/]/i.test(candidate) || path.win32.basename(candidate).toLowerCase() !== config.executable.toLowerCase()) return false;
+    try {
+      if (!exists(candidate)) return false;
+      const canonical = path.win32.normalize(realpath(candidate));
+      if (!/^[a-z]:[\\/]/i.test(canonical) || path.win32.basename(canonical).toLowerCase() !== config.executable.toLowerCase()) return false;
+      found.set(canonical.toLowerCase(), canonical);
+      return true;
+    } catch { return false; }
+  }
   for (const row of query()) {
     const displayName = String(row?.DisplayName || "").trim();
     const matchedName = config.names.has(displayName) ||
       (Array.isArray(config.prefixes) && config.prefixes.some((prefix) => displayName.startsWith(prefix)));
     if (!row || !matchedName) continue;
     const candidates = [];
-    if (host === "doubaowork") {
-      // Doubao Work registers an .ico beside its launcher, while its main
-      // process runs from app/. Prefer that process when both files exist.
+    if (host === "doubaowork" || host === "doubao") {
+      // Doubao / Doubao Work register an .ico beside their launcher, while the
+      // main process can run from app/. Prefer that process when both exist.
       const icon = displayIconExecutable(row.DisplayIcon);
       const roots = [String(row.InstallLocation || "")];
       if (["icon.ico", config.executable.toLowerCase()].includes(path.win32.basename(icon).toLowerCase())) {
@@ -65,7 +75,7 @@ export function resolveRegisteredExecutable(host, options = {}) {
         if (!/^[a-z]:[\\/]/i.test(root)) continue;
         const nested = path.win32.join(root, "app", config.executable);
         const direct = path.win32.join(root, config.executable);
-        candidates.push(exists(nested) ? nested : direct);
+        if (!accept(nested)) candidates.push(direct);
       }
     } else {
       if (row.InstallLocation && path.win32.isAbsolute(String(row.InstallLocation))) {
@@ -73,23 +83,26 @@ export function resolveRegisteredExecutable(host, options = {}) {
       }
       candidates.push(displayIconExecutable(row.DisplayIcon));
     }
-    for (const candidate of candidates) {
-      if (!/^[a-z]:[\\/]/i.test(candidate) || path.win32.basename(candidate).toLowerCase() !== config.executable.toLowerCase()) continue;
-      if (!exists(candidate)) continue;
-      try {
-        const canonical = path.win32.normalize(realpath(candidate));
-        if (!/^[a-z]:[\\/]/i.test(canonical) || path.win32.basename(canonical).toLowerCase() !== config.executable.toLowerCase()) continue;
-        found.set(canonical.toLowerCase(), canonical);
-      } catch { /* Broken or inaccessible registration is not evidence. */ }
-    }
+    for (const candidate of candidates) accept(candidate);
   }
-  return found.size === 1 ? [...found.values()][0] : null;
+  return [...found.values()];
+}
+
+/** Installation must never guess between registrations. */
+export function resolveRegisteredExecutable(host, options = {}) {
+  const candidates = registeredExecutables(host, options);
+  return candidates.length === 1 ? candidates[0] : null;
 }
 
 /** The host adapter accepts this record only after rechecking the file. */
 export async function writeVerifiedExecutableRecord(host, dataDir, options = {}) {
   const file = path.join(dataDir, "executable.json");
-  const executable = resolveRegisteredExecutable(host, options);
+  const candidates = registeredExecutables(host, options);
+  if (candidates.length > 1) {
+    throw Object.assign(new Error("检测到多个客户端安装位置，已保留原接线。请先核对安装路径。"),
+      { code: "AMBIGUOUS_HOST_INSTALL" });
+  }
+  const [executable] = candidates;
   if (!executable) {
     await fsp.rm(file, { force: true });
     return null;

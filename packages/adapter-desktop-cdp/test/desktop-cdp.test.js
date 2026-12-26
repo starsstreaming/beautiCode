@@ -539,3 +539,69 @@ test('desktop runner preserves oversized, >200-theme, or corrupt state.json inst
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).activeThemeId, 'id-199');
   assert.deepEqual(fs.readdirSync(root), ['state.json']);
 });
+
+test('closing the monitor while enumeration is pending starts no new restart transaction', async () => {
+  const abort = new AbortController();
+  const row = processRow(10_000);
+  const actions = [];
+  let clock = 10_005, calls = 0;
+  const result = await repairDesktopProcess(spec, row, undefined, {
+    signal: abort.signal,
+    listProcesses: async () => { if (++calls === 1) { abort.abort(); return [row]; } return []; },
+    exists: () => true, now: () => clock, sleep: async (ms) => { clock += ms; },
+    pickPort: async () => 9341,
+    terminate: async () => { actions.push('terminate'); return true; },
+    forceTerminate: async () => { actions.push('force'); return true; },
+    launch: async () => { actions.push('launch'); },
+    waitForCdp: async () => null,
+  });
+  assert.deepEqual(actions, []);
+  assert.equal(result, 'deferred');
+});
+
+test('shutdown after the first termination still restores the original client', async () => {
+  const abort = new AbortController();
+  const row = processRow(10_000);
+  const actions = [];
+  let clock = 10_005, calls = 0;
+  const result = await repairDesktopProcess(spec, row, undefined, {
+    signal: abort.signal,
+    listProcesses: async () => ++calls === 1 ? [row] : [],
+    exists: () => true, now: () => clock, sleep: async (ms) => { clock += ms; },
+    pickPort: async () => 9341,
+    terminate: async () => { actions.push('terminate'); abort.abort(); return true; },
+    forceTerminate: async () => { throw new Error('no force needed'); },
+    launch: async () => { actions.push('launch'); }, waitForCdp: async () => null,
+  });
+  assert.deepEqual(actions, ['terminate','launch']);
+  assert.equal(result, 'launched');
+});
+
+test('controlled launch actually delivers the selected profile to a Linux child', {skip: process.platform !== 'linux'}, async (t) => {
+  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {launchDesktopWithCdp} = await import('../dist/launch.js');
+  const home = await mkdtemp(join(tmpdir(), 'bc-profile-cli-'));
+  t.after(() => rm(home, {force:true, recursive:true}));
+  const app = join(home, 'fixture.cjs'), record = join(home, 'receipt.json');
+  await writeFile(app, "#!/usr/bin/env node\nrequire('node:fs').writeFileSync(" + JSON.stringify(record) + ",JSON.stringify(process.argv.slice(2)));", {mode:0o700});
+  await launchDesktopWithCdp(app, 9341, '--user-data-dir "/tmp/Team Space" --profile-directory="Profile 2" --data-dir=/tmp/数据');
+  let args;
+  for (let n=0; n<200; n++) {
+    try {args = JSON.parse(await readFile(record, 'utf8')); break;} catch {await new Promise(r => setTimeout(r,10));}
+  }
+  assert.deepEqual(args, ['--user-data-dir=/tmp/Team Space', '--profile-directory=Profile 2', '--data-dir=/tmp/数据', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9341']);
+});
+
+test('separate profile flags preserve spaces, Unicode and apostrophes as logical argv', () => {
+  const exe = 'C:\\Apps\\Cursor.exe';
+  const args = '--user-data-dir "D:\\Team Space\\小李" --profile-directory "Alice\'s Work" --remote-debugging-port=9010';
+  const result = buildDesktopLaunchCommand(exe, 9341, args);
+  assert.deepEqual(result.args, [
+    '--user-data-dir=D:\\Team Space\\小李', "--profile-directory=Alice's Work",
+    '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9341',
+  ]);
+  assert.throws(() => buildDesktopLaunchCommand(exe, 9341, '--profile-directory --flag'));
+  assert.throws(() => buildDesktopLaunchCommand(exe, 9341, '--user-data-dir "broken'));
+});
