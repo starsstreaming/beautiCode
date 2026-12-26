@@ -203,6 +203,8 @@ export interface DesktopRepairMonitor {
 
 export interface DesktopRepairOperations {
   signal?: AbortSignal;
+  executableIdentity?: (file: string) => string | null;
+  restore?: (file: string, args: string | readonly string[]) => Promise<void>;
   listProcesses: () => Promise<DesktopProcess[]>;
   terminate: (processInfo: DesktopProcess) => Promise<boolean>;
   forceTerminate: (processInfo: DesktopProcess) => Promise<boolean>;
@@ -210,7 +212,7 @@ export interface DesktopRepairOperations {
   launch: (
     executable: string,
     port: number,
-    originalArguments?: string,
+    originalArguments?: string | readonly string[],
   ) => Promise<void>;
   waitForCdp: (
     spec: DesktopCdpHostSpec,
@@ -304,12 +306,13 @@ export function extractDesktopProfileIdentity(
   commandLine: string,
   executablePath: string,
   caseInsensitive = true,
+  argv?: readonly string[],
 ): DesktopProfileIdentity {
   const stripped = stripCommandExecutable(commandLine, executablePath);
   if (!stripped.valid) {
     return { valid: false, isChildType: false, userDataDir: null, profileDirectory: null, dataDir: null };
   }
-  const tokenized = tokenizeCommandArguments(stripped.remainder);
+  const tokenized = argv ? { valid: true, tokens: argv.slice(1) } : tokenizeCommandArguments(stripped.remainder);
   if (!tokenized.valid) {
     return { valid: false, isChildType: false, userDataDir: null, profileDirectory: null, dataDir: null };
   }
@@ -417,17 +420,18 @@ function isValidFreshReplacement(
   if (!allowedExes.has(candidateExe)) return false;
 
   const caseInsensitive =
-    spec.processName.toLowerCase().endsWith(".exe") ||
-    /^[a-z]:\//i.test(candidateExe);
+    /^[a-z]:\//i.test(candidateExe) || (!previous.argv && spec.processName.toLowerCase().endsWith(".exe"));
   const prevProfile = extractDesktopProfileIdentity(
     previous.commandLine,
     previous.executablePath,
     caseInsensitive,
+    previous.argv,
   );
   const candProfile = extractDesktopProfileIdentity(
     candidate.commandLine,
     candidate.executablePath,
     caseInsensitive,
+    candidate.argv,
   );
   if (!prevProfile.valid || !candProfile.valid || candProfile.isChildType) {
     return false;
@@ -494,6 +498,13 @@ function defaultRepairOperations(
   const stop = process.platform === "linux" ? signalForProcess : runPowerShellForProcess;
   return {
     listProcesses: () => listDesktopProcesses(spec, true),
+    executableIdentity: file => {
+      try {
+        const stat = fs.statSync(file, { bigint: true });
+        return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(":") : null;
+      } catch { return null; }
+    },
+    restore: (file, args) => launchDesktopWithCdp(file, null, args),
     terminate: (processInfo) => stop(processInfo, "close"),
     forceTerminate: (processInfo) => stop(processInfo, "force"),
     pickPort: () => pickAvailableDesktopPort(spec),
@@ -540,10 +551,10 @@ export async function repairDesktopProcess(
     log?.warn(`${spec.displayName} 已有主进程，跳过自动重启。`);
     return "deferred";
   }
-  const profile = extractDesktopProfileIdentity(exact.commandLine, exact.executablePath);
+  const profile = extractDesktopProfileIdentity(exact.commandLine, exact.executablePath, !exact.argv, exact.argv);
   if (!profile.valid || profile.isChildType) return "deferred";
   const executable = exact.executablePath;
-  const originalArgs = originalDesktopArguments(exact.commandLine, executable);
+  const originalArgs = exact.argv?.slice(1) ?? originalDesktopArguments(exact.commandLine, executable);
   // A source profile we cannot re-serialize is a preflight refusal, not
   // a launch error after we have already terminated the user's client.
   try {
@@ -552,6 +563,8 @@ export async function repairDesktopProcess(
     return "deferred";
   }
   if (!operations.exists(executable)) return "failed";
+  const image = operations.executableIdentity?.(executable);
+  if (!image && !injected?.exists) return "deferred";
   const port = await operations.pickPort();
   // Do not begin a restart after shutdown. Once the original was terminated,
   // finish that transaction so the user is not left without their client.
@@ -569,12 +582,31 @@ export async function repairDesktopProcess(
     Math.max(0, Math.trunc(spec.restartDelayMs ?? 0)),
   );
   const deadline = startedAt + 10_000 + restartDelayMs;
+  // Only compensate a confirmed stop. Never extend the repair budget,
+  // signal another process or add a debugging port during compensation.
+  let stopped = false;
+  const expired = async (): Promise<DesktopRepairResult> => {
+    if (!stopped || !image || !operations.restore || !operations.executableIdentity) return "failed";
+    const until = operations.now() + restartDelayMs + 6000;
+    try {
+      const before = await readRepairSnapshot(operations);
+      if (!before || before.length || operations.now() >= until) return "failed";
+      await operations.sleep(Math.max(100, restartDelayMs));
+      if (operations.now() >= until) return "failed";
+      const after = await readRepairSnapshot(operations);
+      if (!after || after.length || operations.executableIdentity(executable) !== image ||
+          operations.now() >= until) return "failed";
+      await operations.restore(executable, originalArgs);
+      reportElapsed("restore-original", "started-without-cdp");
+    } catch { reportElapsed("restore-original", "failed"); }
+    return "failed";
+  };
   const isOverBudget = () => operations.now() >= deadline;
   const canStartAction = () => operations.now() < deadline;
   if (!canStartAction()) {
     log?.warn(`${spec.displayName} 启动修复前置检测已超出总预算，中止自动重启。`);
     reportElapsed("budget-exceeded", "aborted");
-    return "failed";
+    return expired();
   }
   let emptySnapshots = 0;
   let delayApplied = false;
@@ -584,15 +616,15 @@ export async function repairDesktopProcess(
       if (!canStartAction()) {
         log?.warn(`${spec.displayName} 超出启动修复总预算，停止继续终止进程。`);
         reportElapsed("terminate-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
-      await operations.terminate(current);
+      stopped = (await operations.terminate(current)) || stopped;
       killed.add(currentKey);
       gracefulAt.set(currentKey, operations.now());
       if (isOverBudget()) {
         log?.warn(`${spec.displayName} 终止旧进程耗时超出总预算，中止自动重启。`);
         reportElapsed("post-terminate-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
     }
     const rows = await readRepairSnapshot(operations);
@@ -600,7 +632,7 @@ export async function repairDesktopProcess(
     if (isOverBudget()) {
       log?.warn(`${spec.displayName} 枚举进程耗时超出总预算，中止自动重启。`);
       reportElapsed("list-budget-exceeded", "aborted");
-      return "failed";
+      return expired();
     }
     if (rows.some((row) => row.port != null)) {
       log?.warn(`${spec.displayName} 已检测到带 CDP 的主进程，中止自动重启。`);
@@ -648,21 +680,21 @@ export async function repairDesktopProcess(
           if (!canStartAction()) {
             log?.warn(`${spec.displayName} 超出总预算，跳过强制结束进程并中止重启。`);
             reportElapsed("force-terminate-budget-exceeded", "aborted");
-            return "failed";
+            return expired();
           }
-          await operations.forceTerminate(row);
+          stopped = (await operations.forceTerminate(row)) || stopped;
           forceAttempted.add(key);
           reportElapsed("force-terminate", "attempted");
           if (isOverBudget()) {
             log?.warn(`${spec.displayName} 强制结束进程耗时超出总预算，中止自动重启。`);
             reportElapsed("post-force-terminate-budget-exceeded", "aborted");
-            return "failed";
+            return expired();
           }
         }
       }
       if (operations.now() + 50 > deadline) {
         reportElapsed("poll-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
       await operations.sleep(50);
       continue;
@@ -671,7 +703,7 @@ export async function repairDesktopProcess(
     if (emptySnapshots < 2) {
       if (operations.now() + 100 > deadline) {
         reportElapsed("empty-wait-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
       await operations.sleep(100);
       continue;
@@ -685,21 +717,21 @@ export async function repairDesktopProcess(
       if (operations.now() + restartDelayMs > deadline) {
         log?.warn(`${spec.displayName} 剩余重启预算不足以完成单实例锁释放等待，中止自动重启。`);
         reportElapsed("restart-delay-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
       delayApplied = true;
       await operations.sleep(restartDelayMs);
       if (isOverBudget()) {
         log?.warn(`${spec.displayName} 重启等待超时并超出总预算，中止自动重启。`);
         reportElapsed("post-sleep-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
       const afterDelay = await readRepairSnapshot(operations);
       if (!afterDelay) return "failed";
       if (isOverBudget()) {
         log?.warn(`${spec.displayName} 延迟复查耗时超出总预算，中止自动重启。`);
         reportElapsed("post-delay-list-budget-exceeded", "aborted");
-        return "failed";
+        return expired();
       }
       if (afterDelay.length > 0) {
         emptySnapshots = 0;
@@ -744,7 +776,7 @@ export async function repairDesktopProcess(
     if (isOverBudget()) {
       log?.warn(`${spec.displayName} 准备重启前已超出总预算，取消自动重启。`);
       reportElapsed("launch-budget-exceeded", "aborted");
-      return "failed";
+      return expired();
     }
     await operations.launch(
       executable,
@@ -764,7 +796,7 @@ export async function repairDesktopProcess(
     );
     return "launched";
   }
-  return "failed";
+  return expired();
 }
 
 export function startDesktopStartupRepairMonitor(
@@ -836,7 +868,7 @@ export function startDesktopStartupRepairMonitor(
     };
     monitor.once("error", finish);
     monitor.once("exit", finish);
-    void listDesktopProcesses(spec).then((rows) => {
+    void listDesktopProcesses(spec, true).then((rows) => {
       return observe(rows);
     }).catch((error) => {
       log?.warn(`${spec.displayName} 快照扫描失败：${String(error)}`);
@@ -925,7 +957,7 @@ function startLinuxDesktopStartupRepairMonitor(
   const tick = () => {
     if (closed || busy) return;
     busy = true;
-    void listDesktopProcesses(spec)
+    void listDesktopProcesses(spec, true)
       .then((rows) => {
         // Like the Windows monitor, a repair transaction must not block sampling.
         void observe(rows).catch((error) => {

@@ -164,6 +164,8 @@ export interface DesktopTarget {
 }
 
 export interface DesktopProcess {
+  /** Kernel argv is authoritative on Linux. */
+  argv?: readonly string[];
   pid: number;
   name: string;
   executablePath: string;

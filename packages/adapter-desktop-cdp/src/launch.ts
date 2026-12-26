@@ -57,8 +57,8 @@ export function isLinuxDesktopMainProcess(
 }
 
 /** Linux snapshot from /proc; helper and ELECTRON_RUN_AS_NODE children are excluded by parent image. */
-export function listLinuxDesktopProcesses(spec: DesktopCdpHostSpec): DesktopProcess[] {
-  const rows = listLinuxProcesses();
+export function listLinuxDesktopProcesses(spec: DesktopCdpHostSpec, strict = false): DesktopProcess[] {
+  const rows = listLinuxProcesses(undefined, "/proc", strict);
   return selectLinuxMainProcesses(rows, (row) =>
     isLinuxDesktopMainProcess(spec, row.commandLine, row.executablePath),
   ).map((row) => {
@@ -68,6 +68,7 @@ export function listLinuxDesktopProcesses(spec: DesktopCdpHostSpec): DesktopProc
       name: row.name,
       executablePath: row.executablePath,
       commandLine: row.commandLine,
+      argv: row.argv,
       port: flags.safe ? flags.port : null,
       createdAtMs: row.createdAtMs,
     };
@@ -111,7 +112,7 @@ export async function listDesktopProcesses(
   spec: DesktopCdpHostSpec,
   strict = false,
 ): Promise<DesktopProcess[]> {
-  if (process.platform === "linux") return listLinuxDesktopProcesses(spec);
+  if (process.platform === "linux") return listLinuxDesktopProcesses(spec, strict);
   if (process.platform !== "win32") return [];
   const escapedName = spec.processName.replace(/'/g, "''");
   const script = [
@@ -266,10 +267,12 @@ export function tokenizeCommandArguments(remainder: string): { valid: boolean; t
 
 export function buildDesktopLaunchCommand(
   executable: string,
-  port: number,
-  originalArguments = "",
+  port: number | null,
+  originalArguments: string | readonly string[] = "",
 ): { file: string; args: string[] } {
-  const { valid, tokens } = tokenizeCommandArguments(originalArguments);
+  const { valid, tokens } = typeof originalArguments === "string"
+    ? tokenizeCommandArguments(originalArguments)
+    : { valid: true, tokens: originalArguments };
   if (!valid) throw new Error("Invalid desktop launch arguments");
   const preserved: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -294,8 +297,7 @@ export function buildDesktopLaunchCommand(
     file: executable,
     args: [
       ...preserved,
-      "--remote-debugging-address=127.0.0.1",
-      `--remote-debugging-port=${port}`,
+      ...(port === null ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]),
     ],
   };
 }
@@ -324,8 +326,8 @@ export function originalDesktopArguments(
 
 export async function launchDesktopWithCdp(
   executable: string,
-  port: number,
-  originalArguments = "",
+  port: number | null,
+  originalArguments: string | readonly string[] = "",
 ): Promise<void> {
   const command = buildDesktopLaunchCommand(executable, port, originalArguments);
   if (process.platform === "win32") {
