@@ -75,7 +75,7 @@ test("Doubao Work keeps background controls in settings and plates native until 
   assert.equal(DOUBAOWORK_HOST_DESCRIPTOR.kind, "doubaowork");
   assert.equal(DOUBAOWORK_HOST_DESCRIPTOR.displayName, "豆包工作");
   assert.equal(DOUBAOWORK_CDP_SPEC.defaultPort, 9346);
-  assert.notEqual(DOUBAOWORK_CDP_SPEC.startupRepair, false);
+  assert.equal(DOUBAOWORK_CDP_SPEC.startupRepair, false);
   assert.equal(DOUBAOWORK_CDP_SPEC.strings.saveTheme, "给主题取个名字");
   assert.equal(DOUBAOWORK_CDP_SPEC.strings.wallpaperLibrary, "Wallpaper Engine 本地壁纸库");
   assert.deepEqual(DOUBAOWORK_CDP_SPEC.candidatePorts, [9356, 9366, 9376]);
@@ -150,4 +150,20 @@ test("Doubao Work keeps background controls in settings and plates native until 
   assert.match(source, /CFG\.surfaceBaseVariable\+',#fff\)/);
   assert.match(source, /CFG\.surfaceBaseVariable\+',#1f1f1f\)/);
   assert.doesNotMatch(source, /skill-page-item-more/);
+});
+
+test("the actual Doubao Work spec leaves an already-open non-CDP client untouched", async () => {
+  const {repairDesktopProcess} = await import("@beauticode/adapter-desktop-cdp");
+  const row = {pid: 42, name: "DoubaoWork.exe", executablePath: customPath,
+    commandLine: '"' + customPath + '"', port: null, createdAtMs: 1000};
+  const actions = [];
+  const result = await repairDesktopProcess(DOUBAOWORK_CDP_SPEC, row, undefined, {
+    now: () => 1001,
+    listProcesses: async () => { actions.push("enumerate"); return []; },
+    terminate: async () => { throw new Error("unexpected stop"); },
+    forceTerminate: async () => { throw new Error("unexpected force stop"); },
+    launch: async () => { throw new Error("unexpected launch"); },
+  });
+  assert.equal(result, "deferred");
+  assert.deepEqual(actions, []);
 });

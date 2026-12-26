@@ -97,3 +97,32 @@ test('compensating launch never carries old debugging flags or creates a new por
   ]);
   assert.deepEqual(cmd.args,['--user-data-dir=/tmp/Team"One"','--profile-directory=Profile 2']);
 });
+
+test("the Linux snapshot producer carries literal quotes all the way to the launch arguments", async t => {
+  const {default: fs} = await import("node:fs");
+  const {default: path} = await import("node:path");
+  const {listLinuxDesktopProcesses, buildDesktopLaunchCommand} = await import("../dist/launch.js");
+  const {row, spec, ops, actions} = repairHarness();
+  const image = "/opt/cursor/cursor";
+  spec.linux = {executableCandidates: [image]};
+  const pidDir = path.join("/proc", String(row.pid));
+  const read = fs.readFileSync, list = fs.readdirSync, link = fs.readlinkSync;
+  t.mock.method(fs, "readdirSync", (p, ...rest) => p === "/proc" ? [String(row.pid)] : list(p, ...rest));
+  t.mock.method(fs, "readFileSync", (p, ...rest) => {
+    if (p === path.join(pidDir, "cmdline")) return row.argv.join("\0") + "\0";
+    if (p === path.join(pidDir, "stat")) return "45 (cursor) " + ["S", "1", ...Array(17).fill("0"), "100"].join(" ");
+    if (p === path.join("/proc", "stat")) return "btime 1000\n";
+    return read(p, ...rest);
+  });
+  t.mock.method(fs, "readlinkSync", (p, ...rest) => p === path.join(pidDir, "exe") ? image : link(p, ...rest));
+  const [snapshot] = listLinuxDesktopProcesses(spec, true);
+  assert.deepEqual(snapshot.argv, row.argv);
+  let clock = snapshot.createdAtMs + 1;
+  let first = true;
+  ops.now = () => clock;
+  ops.sleep = async ms => { clock += ms; };
+  ops.listProcesses = async () => { if (!first) return []; first = false; return [snapshot]; };
+  assert.equal(await api.repairDesktopProcess(spec, snapshot, undefined, ops), "launched");
+  const [, file, port, args] = actions.at(-1);
+  assert.equal(buildDesktopLaunchCommand(file, port, args).args[0], '--user-data-dir=/tmp/Team"One"');
+});

@@ -56,8 +56,9 @@ export const DOUBAOWORK_CDP_SPEC: DesktopCdpHostSpec = Object.freeze({
   defaultPort: 9346,
   candidatePorts: Object.freeze([9356, 9366, 9376]),
   popupTopInset: 12,
-  repairSuppressionMs: 0,
-  restartDelayMs: 1_200,
+  // The host can replace its original process and strip the CDP flags. Leave
+  // process ownership with the user and attach only after explicit launch.
+  startupRepair: false,
   targetUrl: "doubaowork://doubaowork-chat/chat",
   targetRuntimeUrl: "doubaowork://doubaowork-chat/",
   // The window the user is looking at can be the launcher host while
