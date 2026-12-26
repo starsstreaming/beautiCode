@@ -30,13 +30,6 @@ function log(message) {
 }
 
 const { BeautiSession, startCodexStartupRepairMonitor } = await import(adapterHref());
-const startupMonitor = startCodexStartupRepairMonitor({
-  repairWindowMs: 10_000,
-  log: {
-    info: (...messages) => log(messages.join(" ")),
-    warn: (...messages) => log(messages.join(" ")),
-  },
-});
 const session = new BeautiSession({
   autoDiscover: true,
   autoLaunchHost: false,
@@ -44,6 +37,27 @@ const session = new BeautiSession({
   onStatus: (message) => log(message),
   onError: (error) => log(`session error: ${error.message}`),
 });
+
+let stopping = false;
+let startupMonitor;
+async function shutdown() {
+  try {
+    startupMonitor?.close();
+    await session.stop();
+    process.exit(0);
+  } catch (error) {
+    log("watch stop failed: " + (error?.message || String(error)));
+    process.exit(1);
+  }
+}
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    // If start is still acquiring the lease, drain it before releasing it.
+    if (startupMonitor) void shutdown();
+  });
+}
 
 try {
   await session.start();
@@ -57,10 +71,19 @@ try {
   throw error;
 }
 
-setInterval(() => {}, 60_000);
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => {
-    startupMonitor.close();
-    void session.stop().finally(() => process.exit(0));
+if (stopping) await shutdown();
+// Starting the monitor immediately reconciles live processes. Only the
+// session that acquired the injector lease may initiate startup repair.
+try {
+  startupMonitor = startCodexStartupRepairMonitor({
+    repairWindowMs: 10_000,
+    log: {
+      info: (...messages) => log(messages.join(" ")),
+      warn: (...messages) => log(messages.join(" ")),
+    },
   });
+} catch (error) {
+  await session.stop().catch(() => {});
+  throw error;
 }
+setInterval(() => {}, 60_000);
