@@ -98,8 +98,13 @@ async function reserve(file: string, purpose: string) {
   const server = net.createServer(socket => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     const failed = (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE") reject(new Error("Another " + purpose + " is running."));
-      else reject(error);
+      if (error.code !== "EADDRINUSE") return reject(error);
+      // Read-only diagnostics preserve the existing PID-bearing conflict
+      // contract. Never use this snapshot to decide whether to take over.
+      void fs.readFile(file, "utf8").then(parseOwnerPid, () => null).then(pid => {
+        const detail = pid != null && isPidAlive(pid) ? " (pid " + pid + ")" : "";
+        reject(new Error("Another " + purpose + " is running" + detail + "."));
+      });
     };
     server.once("error", failed);
     const ready = () => {
