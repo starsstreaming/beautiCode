@@ -18,6 +18,8 @@ export interface FileLockLease {
 export interface AcquireFileLockOptions {
   purpose?: string;
   staleMs?: number;
+  /** Published with the nonce, never by truncating a live lease. */
+  metadata?: Readonly<Record<string, string | number | boolean>>;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -211,13 +213,18 @@ export async function acquireFileLock(
       if (!name.startsWith(prefix) || !/^[a-f0-9-]{36}$/i.test(name.slice(prefix.length))) continue;
       const retired = path.join(path.dirname(resolved), name);
       const info = await fs.lstat(retired);
-      if (!info.isFile() || info.size > 64 * 1024) throw new Error("Unverified retired lock.");
+      if (!info.isFile()) throw new Error("Unverified retired lock.");
+      const key = name.slice(prefix.length);
+      if (info.size > 64 * 1024 && !/^[a-f0-9]{36}$/.test(key)) throw new Error("Unverified retired lock.");
       const raw = await fs.readFile(retired, "utf8");
-      const pid = parseOwnerPid(raw);
-      if (pid && isPidAlive(pid)) throw new Error("Another operation may be running (retired lock).");
-      if (name.slice(prefix.length) === await retirementKey(retired, raw)) {
+      // Only retireObserved issues a key after a stale decision. Host probes
+      // may already have ruled out ownership despite a reused, live PID.
+      if (key === await retirementKey(retired, raw)) {
         await fs.unlink(retired);
-      } else if (!pid) {
+        continue;
+      }
+      const pid = parseOwnerPid(raw);
+      if (!pid || isPidAlive(pid) || info.size > 64 * 1024) {
         throw new Error("Another operation may be running (retired lock).");
       }
     }
@@ -246,11 +253,16 @@ async function openLease(resolved: string, opts: AcquireFileLockOptions): Promis
     try {
       const handle = await fs.open(resolved, "wx", 0o600);
       try {
-        await handle.writeFile(`${JSON.stringify(owner, null, 2)}\n`, "utf8");
+        const record = { ...opts.metadata, ...owner };
+        await handle.writeFile(`${JSON.stringify(record, null, 2)}\n`, "utf8");
         await handle.sync();
       } catch (error) {
+        const original = await handle.stat({bigint:true}).catch(() => null);
         await handle.close().catch(() => {});
-        await fs.rm(resolved, { force: true }).catch(() => {});
+        const current = await fs.lstat(resolved, {bigint:true}).catch(() => null);
+        if (original?.ino && current?.ino === original.ino && current.dev === original.dev) {
+          await fs.rm(resolved, { force: true }).catch(() => {});
+        }
         throw error;
       }
 
