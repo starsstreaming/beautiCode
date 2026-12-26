@@ -150,7 +150,12 @@ export async function stageDshPlugin(destRoot = defaultStageDir(), opts = {}) {
     }
     const dest = path.join(destRoot, name);
     await fsp.mkdir(path.dirname(dest), { recursive: true });
-    if (name === "gallery-host.mjs" || name === "control-client.mjs" || name === "host-apply.mjs") {
+    if (name === "bin/beauticode-dsh") {
+      // npm normalizes a CRLF shebang when it links the executable. Hash the
+      // same bytes consumers will receive, even from a Windows checkout.
+      const script = await fsp.readFile(source, "utf8");
+      await fsp.writeFile(dest, script.replace(/\r\n/g, "\n"), "utf8");
+    } else if (name === "gallery-host.mjs" || name === "control-client.mjs" || name === "host-apply.mjs") {
       await fsp.writeFile(dest, rewritePluginCoreImports(await fsp.readFile(source, "utf8")), "utf8");
     } else {
       await fsp.copyFile(source, dest);
