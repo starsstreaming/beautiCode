@@ -502,7 +502,7 @@ test('desktop runners fail closed on stale identities and preserve video skin ty
   // The gallery and in-app flows must delegate rather than duplicate the
   // downloaded-media transaction. Core's B04 suite exercises actual MP4 data.
   assert.match(source, /installOnlineSkinDesktop\(id, \{ connection, signal:/);
-  const installer = fs.readFileSync(new URL('../../core/src/skin-catalog.ts', import.meta.url), 'utf8');
+  const installer = fs.readFileSync(new URL('../../core/src/skin-install.ts', import.meta.url), 'utf8');
   assert.match(installer, /downloadApprovedAsset\(skin, skin\.type/);
   assert.match(source, /document\.createElement\('img'\)/);
   assert.match(source, /downloadApprovedAsset\(skin, 'image'/);
