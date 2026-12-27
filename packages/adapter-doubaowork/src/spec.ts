@@ -132,6 +132,8 @@ export const DOUBAOWORK_CDP_SPEC: DesktopCdpHostSpec = Object.freeze({
     ]),
     surfaceSelectors: Object.freeze([]),
     flattenSelectors: Object.freeze([
+      // The greeting reveal slides a solid chat-colored mask beside the title.
+      '#flow-chat-guidance-page [class*="greeting-text-"]::after',
       ".guidance-input-surface > *",
     ]),
     opaqueSelectors: Object.freeze([

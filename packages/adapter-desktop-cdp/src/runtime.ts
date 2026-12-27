@@ -40,7 +40,11 @@ var root=document.documentElement;
 var existing=document.getElementById(ENTRY);
 var existingStyle=document.getElementById(STYLE);
 var existingStage=document.getElementById('beauticode-bg-stage');
-if(root.getAttribute('data-bc-desktop-build')===CFG.build&&existing&&document.getElementById(PANEL)&&existingStyle&&existingStage)return 'already-installed';
+// A host contract can add a selector without changing the shared renderer version.
+if(root.getAttribute('data-bc-desktop-build')===CFG.build&&existing&&document.getElementById(PANEL)&&existingStyle&&existingStage){
+  var installedCss=existingStyle.textContent||'';
+  if(CFG.contract.flattenSelectors.every(function(s){return installedCss.includes(s)}))return 'already-installed';
+}
 if(window.__bcDesktopDispose){try{window.__bcDesktopDispose()}catch(e){}}
 if(window.__bcDesktopAbort){try{window.__bcDesktopAbort.abort()}catch(e){}}
 var aborter=new AbortController();window.__bcDesktopAbort=aborter;
