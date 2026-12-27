@@ -15,6 +15,7 @@ const messages = {
   NOT_RUNNING: ["客户端尚未启动。", "打开客户端，等主窗口加载完成后复查。"],
   GUARDIAN_FAILED: ["未确认守护进程正常运行。", "检查启动项和权限，必要时重新执行该宿主的 install。"],
   STARTING: ["客户端已运行，尚未连接调试端口。", "等待启动完成，仍未连接时检查背景版启动方式。"],
+  HOST_STARTUP_FAILED: ["WorkBuddy 显示启动失败，主界面暂时无法操作。", "确认没有进行中的任务后，使用 WorkBuddy 窗口中的重启按钮，启动完成后复查。"],
   UI_CHANGED: ["界面锚点与适配规则不符。", "检查客户端版本和适配更新，持续异常时附上诊断报告。"],
   INJECTION_FAILED: ["未检测到完整的背景组件。", "等待页面恢复后重试，检查守护和版本兼容性。"],
   RESTORE_FAILED: ["已保存壁纸，但页面尚未恢复媒体。", "等待恢复完成，必要时在背景面板重新选择。"],
@@ -26,7 +27,7 @@ const messages = {
 };
 
 const states = ["not-installed", "waiting-for-launch", "guardian-not-ready", "host-ambiguous",
-  "cdp-missing", "entry-missing", "partial-injection", "host-ui-updated", "anchor-text-mismatch",
+  "cdp-missing", "entry-missing", "partial-injection", "host-ui-updated", "host-startup-failed", "anchor-text-mismatch",
   "ready", "no-background", "media-not-ready", "presentation-unverified", "injected-but-occluded",
   "probe-failed", "probe-invalid-response", "probe-timeout", "not-checked", "plugin-wired", "conflict"];
 const allowed = (value, values) => values.includes(value) ? value : "unknown";
@@ -66,6 +67,7 @@ export function classifyDoctor(e) {
   if (e.cdp === "wrong-host") return "UNVERIFIED";
   if (e.state === "cdp-missing" || e.cdp === "missing") return "STARTING";
   if (e.cdp !== "connected") return "UNVERIFIED";
+  if (e.state === "host-startup-failed") return "HOST_STARTUP_FAILED";
   if (["host-ui-updated", "anchor-text-mismatch"].includes(e.state) || e.anchor === false) return "UI_CHANGED";
   if (["entry-missing", "partial-injection"].includes(e.state) || ["not-mounted", "offscreen"].includes(e.entry) ||
       e.entry === false) return "INJECTION_FAILED";

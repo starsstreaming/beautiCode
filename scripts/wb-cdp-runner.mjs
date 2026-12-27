@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
-import { shouldApplyDefaultWallpaper } from './wb-startup-media.mjs';
+import { shouldApplyDefaultWallpaper, waitForWorkBuddyWorkspace } from './wb-startup-media.mjs';
 import { createWorkBuddyLogger } from './wb-runner-log.mjs';
 import { compareThemeNameStages } from './wb-theme-name-diagnostic.mjs';
 import { readGuardianProcess } from './guardian-process.mjs';
@@ -1065,6 +1065,13 @@ async function session() {
   const c = await openWs(wsUrl);
 
   if (args.clean) { await cleanupAll(c); c.close(); process.exit(0); }
+
+  try {
+    await waitForWorkBuddyWorkspace(expression => evaluate(c, expression, 2_000));
+  } catch (error) {
+    c.close();
+    throw error;
+  }
 
   const state = { lastThemeFp: '', panelOpen: false, lastCompatibilityFp: '' };
   galleryConn = c;
