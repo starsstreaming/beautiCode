@@ -73,6 +73,7 @@ export const HOST_RUNTIME = Object.freeze({
       "workbuddy/scripts/wb-theme-name-diagnostic.mjs",
       "workbuddy/scripts/wb-setup.mjs",
       "workbuddy/scripts/portable-runtime.mjs",
+      "workbuddy/packages/beauticode-desktop/src/windows-host-install.mjs",
       "workbuddy/packages/core/dist/index.js",
       "workbuddy/packages/core/dist/skin-catalog.js",
       "workbuddy/packages/adapter-workbuddy/dist/index.js",
@@ -295,7 +296,7 @@ export function detectHostAvailability(host, options = {}) {
   } else {
     const installed = getHostStatus(host, resolved).installed;
     if (installed || windowsExecutableCandidates(host, resolved.env, resolved.home).some(resolved.exists) ||
-      ((host === "cursor" || host === "doubao" || host === "doubaowork") && resolveRegisteredExecutable(host, {
+      ((host === "workbuddy" || host === "cursor" || host === "doubao" || host === "doubaowork") && resolveRegisteredExecutable(host, {
         query: resolved.queryRegistered, exists: resolved.exists, realpath: resolved.realpath,
       })) ||
       (host === "codex" && resolved.probeAppxCodex(resolved))) {
