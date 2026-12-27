@@ -654,10 +654,17 @@ export class DshSession implements HostSession {
     if (this.closed || !this.host || this.watchTask || this.userBusy) return;
     const task = (async () => {
       try {
-        const [status, manifest] = await Promise.all([
+        // Reading an absent manifest can initialize active/background.json.
+        // Keep both operations inside watchTask even if one rejects, so stop
+        // and user transactions cannot release the lock ahead of a late write.
+        const [statusResult, manifestResult] = await Promise.allSettled([
           this.host!.status(),
           this.store.readActiveManifest(),
         ]);
+        if (statusResult.status === "rejected") throw statusResult.reason;
+        if (manifestResult.status === "rejected") throw manifestResult.reason;
+        const status = statusResult.value;
+        const manifest = manifestResult.value;
         this.lastWatchError = "";
         const media = manifest.background?.type ?? "clear";
         // Media URLs are process-local. After the tray/session host restarts,
