@@ -78,8 +78,9 @@ function enqueuePreview(theme, imgEl) {
     return;
   }
   const targets = new Set([imgEl]);
-  inFlightPreviews.set(key, { promise: null, targets, controller: null });
-  previewQueue.push({ theme, key, targets, epoch: previewEpoch });
+  const controller = new AbortController();
+  inFlightPreviews.set(key, { promise: null, targets, controller });
+  previewQueue.push({ theme, key, targets, epoch: previewEpoch, signal: controller.signal });
   void drainPreviewQueue();
 }
 
@@ -109,7 +110,7 @@ async function drainPreviewQueue() {
         delivery.hidden = true;
         document.body.appendChild(delivery);
         activePreviewInput = delivery;
-        const res = await callRpc("preview", { host: job.theme.host, themeId: job.theme.id, deliveryId }, 12000);
+        const res = await callRpc("preview", { host: job.theme.host, themeId: job.theme.id, deliveryId }, 12000, job.signal);
         if (disposed || job.epoch !== previewEpoch) continue;
         let url = null;
         if (res?.mode === "data-url" && typeof res.dataUrl === "string") {

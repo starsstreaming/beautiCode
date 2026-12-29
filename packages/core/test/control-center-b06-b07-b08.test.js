@@ -153,6 +153,35 @@ test("B06: backend force doctor bypasses pre-repair in-flight doctor and rejects
   assert.equal(cached.report.hosts[0].code, "OK");
 });
 
+test("a refiltered binding preview dispatches without waiting for the stale RPC", async t => {
+  const script = buildControlCenterModalScript({ host: "codex", transport: "binding" });
+  const result = await runInHeadlessBrowser(t, `(async () => {
+    const previews = [];
+    const themes = ["Alpha", "Beta"].map(id => ({
+      id, name: id, host: "codex", type: "image", hasPreview: true, tags: [],
+    }));
+    window.__beauticodeControlCenter = raw => {
+      const { action, id, payload } = JSON.parse(raw);
+      if (action === "preview") return previews.push({ id, name: payload.themeId });
+      window.__beauticodeControlCenterReply(id, true, { ok: true, themes });
+    };
+    ${script}
+    window.BeauticodeControlCenter.open();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const search = document.querySelector("[data-bcc-search]");
+    search.value = "Beta";
+    search.dispatchEvent(new Event("input"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const dispatched = previews.map(row => row.name);
+    window.__beauticodeControlCenterReply(previews[0].id, true, { mode: "data-url", dataUrl: "data:,stale" });
+    await Promise.resolve();
+    const stale = !!document.querySelector('img[src="data:,stale"]');
+    window.__beauticodeControlCenterDispose();
+    return { dispatched, stale };
+  })()`);
+  if (result) assert.deepEqual(result, { dispatched: ["Alpha", "Beta"], stale: false });
+});
+
 test("B06 & B07: headless browser verifies out-of-order search/doctor/close and distinct previews + full blob URL revocation", async (t) => {
   const modalScript = buildControlCenterModalScript({ host: "dsh", transport: "fetch", fetchUrl: "/cc", previewBaseUrl: "/preview" });
   const out = await runInHeadlessBrowser(
