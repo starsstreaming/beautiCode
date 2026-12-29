@@ -202,6 +202,7 @@ export async function repairDesktopProcess(
       if (!killed.size && (operations.signal?.aborted ||
           classifyDesktopStartupProcess(current, operations.now()) !== "repair-now")) return "deferred";
       if (image && operations.executableIdentity?.(executable) !== image) return "deferred";
+      if (spec.canRepairExecutable?.(current.executablePath) === false) return "deferred";
       stopped = (await operations.terminate(current)) || stopped;
       killed.add(currentKey);
       gracefulAt.set(currentKey, operations.now());
@@ -266,6 +267,7 @@ export async function repairDesktopProcess(
             reportElapsed("force-terminate-budget-exceeded", "aborted");
             return expired();
           }
+          if (spec.canRepairExecutable?.(row.executablePath) === false) return "deferred";
           stopped = (await operations.forceTerminate(row)) || stopped;
           forceAttempted.add(key);
           reportElapsed("force-terminate", "attempted");
@@ -366,6 +368,7 @@ export async function repairDesktopProcess(
       log?.warn(`${spec.displayName} 程序文件已变更或无法核实，取消启动，请手动打开客户端。`);
       return "failed";
     }
+    if (spec.canRepairExecutable?.(executable) === false) return expired();
     await operations.launch(
       executable,
       port,
