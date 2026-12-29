@@ -103,6 +103,42 @@ test("B04: DSH gallery.installSkin and Codex online-install succeed with offline
   assert.equal(codexImported.length, 1);
 });
 
+test("DSH control center cancels an outstanding install download on disconnect or disposal", async t => {
+  const { createBeauticodeUi } = await import("../../../integrations/deepseek-harness/ui-host.mjs");
+  const { EventEmitter } = await import("node:events");
+  const dataRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-ui-install-"));
+  t.after(() => fsp.rm(dataRoot, { recursive: true, force: true }));
+  const ui = createBeauticodeUi({
+    dataRoot, baseUrl: "http://127.0.0.1:1", isSameOrigin: () => true,
+    readJson: async () => ({ action: "online-install", payload: { id: "skin-12345678" } }),
+    sendJson: res => { res.sent = true; },
+  });
+  t.after(() => ui.dispose());
+  let started, release;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    started.resolve(init.signal);
+    await release.promise;
+    throw new Error("offline fixture");
+  });
+  for (const event of ["close", "dispose"]) {
+    started = Promise.withResolvers();
+    release = Promise.withResolvers();
+    const res = new EventEmitter();
+    const task = ui.controlCenter({ method: "POST" }, res);
+    const signal = await Promise.race([started.promise, task.then(() => null)]);
+    assert.ok(signal);
+    assert.equal(signal.aborted, false);
+    if (event === "close") { res.destroyed = true; res.emit("close"); }
+    else await ui.dispose();
+    const aborted = signal.aborted;
+    release.resolve();
+    await task;
+    assert.equal(aborted, true);
+    assert.equal(res.sent, undefined);
+    assert.equal(res.listenerCount("close"), 0);
+  }
+});
+
 test("DSH control center releases the active picker on response close and on disposal", async t => {
   const { createBeauticodeUi } = await import("../../../integrations/deepseek-harness/ui-host.mjs");
   const { EventEmitter } = await import("node:events");

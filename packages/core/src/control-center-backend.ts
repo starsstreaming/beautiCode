@@ -99,7 +99,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
 
   async function handle(
     rawRequest: Record<string, unknown>,
-    callCtx?: { pickMedia?: ControlCenterHostAdapter["pickMedia"]; attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean> },
+    callCtx?: { signal?: AbortSignal; pickMedia?: ControlCenterHostAdapter["pickMedia"]; attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean> },
   ): Promise<Record<string, unknown>> {
     const pickMedia = callCtx?.pickMedia ?? adapter.pickMedia;
     const action = String(rawRequest.action || "");
@@ -410,7 +410,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
 
       if (action === "repair" || action === "repair-status") return await repair(action, payload);
       if (action === "online-catalog" || action === "online-install") {
-        return await runOnlineAction(adapter, action, payload, invalidatePreviewIndex);
+        return await runOnlineAction(adapter, action, payload, invalidatePreviewIndex, callCtx?.signal);
       }
       return { ok: false, error: "未知的控制中心操作。" };
     } catch (error) {

@@ -2,7 +2,7 @@ import { isSafeSkinId } from "./skin-catalog.js";
 import { ONLINE_TIMEOUT_MS, ONLINE_INSTALL_TIMEOUT_MS, sanitizeControlCenterError, type ControlCenterHostAdapter } from "./control-center-contract.js";
 
 export async function runOnlineAction(adapter: ControlCenterHostAdapter, action: string,
-  payload: Record<string, unknown>, invalidatePreviewIndex: () => void): Promise<Record<string, unknown>> {
+  payload: Record<string, unknown>, invalidatePreviewIndex: () => void, requestSignal?: AbortSignal): Promise<Record<string, unknown>> {
   if (action === "online-catalog") {
     if (!adapter.onlineCatalog) {
       return { ok: false, error: "外部皮肤站当前未启用，不影响本地「我的主题库」使用。" };
@@ -45,9 +45,10 @@ export async function runOnlineAction(adapter: ControlCenterHostAdapter, action:
       ? Number(adapter.onlineInstallTimeoutMs)
       : ONLINE_INSTALL_TIMEOUT_MS;
     const controller = new AbortController();
+    const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(new Error("操作超时。")), timeoutMs);
     try {
-      return await adapter.onlineInstall(id, controller.signal);
+      return await adapter.onlineInstall(id, signal);
     } catch (error) {
       const structured = error && typeof error === "object"
         ? (error as {

@@ -441,6 +441,7 @@ export function createBeauticodeUi({
   let pickerBusy = false;
   let activePickerAbort = null;
   let activePickerResponse = null;
+  const installs = new Set();
   let disposed = false;
 
   async function selectMedia(kind, res) {
@@ -527,6 +528,8 @@ export function createBeauticodeUi({
       activePickerAbort = null;
       activePickerResponse = null;
       pickerBusy = false;
+      for (const install of installs) install.abort();
+      installs.clear();
       pendingSelections.clear();
       return stopInProcessSession(dataRoot);
     },
@@ -901,8 +904,23 @@ export function createBeauticodeUi({
         const body = await readJson(req);
         const backend = await getControlCenterBackend();
         if (disposed || res.destroyed) return;
-        const result = await backend.handle(body, { pickMedia: kind => selectMedia(kind, res) });
-        if (!disposed && !res.destroyed) sendJson(res, 200, result);
+        const install = body?.action === "online-install" ? new AbortController() : null;
+        const disconnect = () => { if (!res.writableEnded) install.abort(); };
+        if (install) {
+          installs.add(install);
+          res.once("close", disconnect);
+        }
+        try {
+          const result = await backend.handle(body, {
+            pickMedia: kind => selectMedia(kind, res), signal: install?.signal,
+          });
+          if (!disposed && !res.destroyed && !install?.signal.aborted) sendJson(res, 200, result);
+        } finally {
+          if (install) {
+            res.off("close", disconnect);
+            installs.delete(install);
+          }
+        }
       } catch {
         if (disposed || res.destroyed) return;
         sendJson(res, 422, {
