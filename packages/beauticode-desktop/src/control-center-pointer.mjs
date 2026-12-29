@@ -7,6 +7,79 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const CONTROL_CENTER_POINTER_SCHEMA = "beauticode.control-center-package/v1";
 
+// Multiple CLI invocations can share a Windows profile but use distinct
+// DSH_HOME roots. Persist identities, never follow paths read from the pointer.
+function dshOwner(options) {
+  const home = options.env?.DSH_HOME || path.join(options.home || os.homedir(), ".dsh");
+  let dir = path.resolve(home);
+  try { dir = fs.realpathSync.native(dir); } catch { /* a removed home is identified by its path */ }
+  return crypto.createHash("sha256").update(process.platform === "win32" ? dir.toLowerCase() : dir).digest("hex");
+}
+
+function owners({ dshOwners = [] }) {
+  if (!Array.isArray(dshOwners) || !dshOwners.every(id => typeof id === "string" && /^[0-9a-f]{64}$/.test(id))) {
+    return null;
+  }
+  return new Set(dshOwners);
+}
+
+function publishPointer(file, payload) {
+  const bytes = JSON.stringify(payload, null, 2) + "\n";
+  if (Buffer.byteLength(bytes) > 65_536) throw new Error("Control Center pointer exceeds the reader limit");
+  const tmp = file + "." + process.pid + "." + crypto.randomBytes(8).toString("hex") + ".tmp";
+  const fd = fs.openSync(tmp, "wx", 0o600);
+  try {
+    try { fs.writeFileSync(fd, bytes); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch { /* keep the original error */ }
+    throw error;
+  }
+}
+
+/** Capture ownership before the child runs. Only its successful caller may retire this exact record. */
+export function preparePointerRemoval(options) {
+  const root = beauticodeLocalRoot(options);
+  const dir = path.join(root, "control-center");
+  const file = path.join(dir, "package.json");
+  const src = path.resolve(options.srcDir || here);
+  const ready = () => [root, dir].every(d => fs.lstatSync(d).isDirectory());
+  try {
+    const cli = resolveDesktopCliBin(src, options.platform);
+    if (!cli || !ready()) return null;
+    const st = fs.lstatSync(file, { bigint: true });
+    if (!st.isFile() || st.size > 65_536n || st.nlink !== 1n) return null;
+    const raw = fs.readFileSync(file, "utf8");
+    const p = JSON.parse(raw);
+    if (p?.srcDir !== src || p.cliPath !== cli ||
+        typeof p.updatedAt !== "string" || !Number.isFinite(Date.parse(p.updatedAt))) return null;
+    const current = p.schema === CONTROL_CENTER_POINTER_SCHEMA && p.packageRoot === path.dirname(src);
+    const legacy = !Object.hasOwn(p, "schema") && !Object.hasOwn(p, "packageRoot") && p.nodePath === process.execPath;
+    const active = owners(p);
+    if ((!current && !legacy) || !active) return null;
+    const owner = options.host === "dsh" && dshOwner(options);
+    return ({ dshStillUsed, stillUsed }) => {
+      if (dshStillUsed) return false;
+      try {
+        if (!ready()) return false;
+        const latest = fs.lstatSync(file, { bigint: true });
+        if (!latest.isFile() || latest.dev !== st.dev || latest.ino !== st.ino ||
+            latest.nlink !== 1n || latest.size !== st.size || fs.readFileSync(file, "utf8") !== raw) return false;
+        const dropped = owner && active.delete(owner);
+        if (stillUsed || active.size) {
+          if (dropped) publishPointer(file, { ...p, dshOwners: [...active] });
+          return false;
+        }
+        fs.unlinkSync(file);
+        // Leave user state and repair receipts alone.
+        try { fs.rmdirSync(dir); } catch { /* keep nonempty or locked directories */ }
+        return true;
+      } catch { return false; }
+    };
+  } catch { return null; }
+}
+
 export function beauticodeLocalRoot(options = {}) {
   const platform = options.platform || process.platform;
   const env = options.env || process.env;
@@ -69,37 +142,33 @@ export function writeControlCenterPackagePointer(options = {}) {
     const pointerFile = path.join(dir, "package.json");
 
     fs.mkdirSync(path.dirname(root), { recursive: true });
-    for (const directory of [root, dir]) {
+    const ensureDir = directory => {
       try {
         fs.mkdirSync(directory, { mode: 0o700 });
       } catch (error) {
         if (error?.code !== "EEXIST") throw error;
       }
-      const st = fs.lstatSync(directory);
-      if (!st.isDirectory() || st.isSymbolicLink()) return null;
+      return fs.lstatSync(directory).isDirectory();
+    };
+    if (!ensureDir(root)) return null;
+    if (!ensureDir(dir)) return null;
+    const existing = fs.lstatSync(pointerFile, { throwIfNoEntry: false });
+    let active = new Set();
+    if (existing) {
+      if (!existing.isFile() || existing.nlink !== 1 || existing.size > 65_536) return null;
+      const previous = JSON.parse(fs.readFileSync(pointerFile, "utf8"));
+      if (previous?.schema === CONTROL_CENTER_POINTER_SCHEMA) active = owners(previous);
+      if (!active) return null;
     }
-    try {
-      const existing = fs.lstatSync(pointerFile);
-      if (existing.isSymbolicLink() || !existing.isFile()) return null;
-    } catch (error) {
-      if (error?.code !== "ENOENT") return null;
-    }
-
-    const payload = {
+    if (options.host === "dsh") active.add(dshOwner(options));
+    publishPointer(pointerFile, {
       schema: CONTROL_CENTER_POINTER_SCHEMA,
+      ...(active.size ? { dshOwners: [...active] } : {}),
       packageRoot: path.resolve(srcDir, ".."),
       srcDir,
       cliPath,
       updatedAt: new Date().toISOString(),
-    };
-    const tmp = `${pointerFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-    try {
-      fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-      fs.renameSync(tmp, pointerFile);
-    } catch (error) {
-      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-      throw error;
-    }
+    });
     return pointerFile;
   } catch {
     return null;

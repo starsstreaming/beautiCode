@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { runHostCommand, getHostStatus } from "../src/index.mjs";
+import { writeControlCenterPackagePointer } from "../src/control-center-pointer.mjs";
+
+const json = file => JSON.parse(fs.readFileSync(file, "utf8"));
+const dsh = json(new URL("../../../integrations/deepseek-harness/package.json", import.meta.url));
+
+function fixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc host-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { USERPROFILE: home, HOME: home, LOCALAPPDATA: home, APPDATA: home,
+    DSH_HOME: path.join(home, ".dsh"), XDG_DATA_HOME: home, XDG_CONFIG_HOME: home };
+  const options = { home, platform: "win32", env, spawnSync: () => ({ status: 0 }),
+    writeControlCenterPointer: true, removeShortcut: () => true };
+  const pointer = path.join(home, "beautiCode", "control-center", "package.json");
+  const act = (host, command) => runHostCommand(host, command, options);
+  return { home, env, options, pointer, act };
+}
+
+test("only the last successful host uninstall removes its own pointer, preserving themes and receipts", t => {
+  const { home, options, pointer, act } = fixture(t);
+  act("dsh", "install");
+  const note = path.join(path.dirname(pointer), "repair.json");
+  fs.writeFileSync(note, "keep");
+  const startup = path.join(home, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+  fs.mkdirSync(startup, { recursive: true });
+  const launcher = path.join(startup, "beauticode-wb-runner.vbs");
+  fs.writeFileSync(launcher, "owned");
+  assert.equal(getHostStatus("workbuddy", options).installed, true);
+  act("dsh", "uninstall");
+  assert.ok(fs.existsSync(pointer));
+  fs.unlinkSync(launcher);
+  assert.throws(() => runHostCommand("workbuddy", "uninstall", {
+    ...options, spawnSync: () => ({ status: 1 }),
+  }), /failed/);
+  assert.ok(fs.existsSync(pointer));
+  act("workbuddy", "uninstall");
+  assert.ok(!fs.existsSync(pointer));
+  act("workbuddy", "uninstall");
+  assert.equal(fs.readFileSync(note, "utf8"), "keep");
+});
+
+test("uninstall keeps an active DSH pointer until DSH itself has been unwired", t => {
+  const { home, env, options, pointer, act } = fixture(t);
+  const plugin = path.join(env.DSH_HOME, "plugins", "beauticode-dsh");
+  fs.mkdirSync(plugin, { recursive: true });
+  fs.writeFileSync(path.join(plugin, "index.mjs"), "");
+  fs.writeFileSync(path.join(plugin, "package.json"), JSON.stringify(dsh));
+  act("cursor", "install");
+  act("cursor", "uninstall");
+  assert.ok(fs.existsSync(pointer));
+  fs.rmSync(plugin, { recursive: true });
+  act("dsh", "uninstall");
+  assert.ok(!fs.existsSync(pointer));
+  assert.ok(fs.existsSync(home));
+});
+
+test("pointer cleanup rejects a foreign package, malformed metadata, and redirected files", t => {
+  const { home, pointer, act } = fixture(t);
+  act("dsh", "install");
+  const receipt = json(pointer);
+  for (const change of [{schema:"unknown"}, {srcDir:home}, {cliPath:home}, {packageRoot:home}, null]) {
+    const bytes = change ? JSON.stringify({ ...receipt, ...change }) : "{";
+    fs.writeFileSync(pointer, bytes);
+    act("dsh", "uninstall");
+    assert.equal(fs.readFileSync(pointer, "utf8"), bytes);
+  }
+  fs.unlinkSync(pointer);
+  const other = path.join(home, "other");
+  fs.mkdirSync(other);
+  const target = path.join(other, "package.json");
+  fs.writeFileSync(target, JSON.stringify(receipt));
+  fs.rmdirSync(path.dirname(pointer));
+  fs.symlinkSync(other, path.dirname(pointer), process.platform === "win32" ? "junction" : "dir");
+  act("dsh", "uninstall");
+  assert.deepEqual(json(target), receipt);
+  fs.unlinkSync(path.dirname(pointer));
+});
+
+test("a standalone last DSH uninstall removes the pointer and the empty private directory", t => {
+  const { pointer, options, act } = fixture(t);
+  assert.equal(writeControlCenterPackagePointer(options), pointer);
+  act("dsh", "uninstall");
+  assert.equal(fs.existsSync(pointer), false);
+  assert.equal(fs.existsSync(path.dirname(pointer)), false);
+});
+
+test("an old pointer from the same installation is cleaned up without accepting foreign ownership", t => {
+  const { pointer, act } = fixture(t);
+  act("dsh", "install");
+  const { cliPath, srcDir, updatedAt } = json(pointer);
+  fs.writeFileSync(pointer, JSON.stringify({ cliPath, srcDir, updatedAt, nodePath: process.execPath }));
+  act("dsh", "uninstall");
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("a custom DSH home still using the pointer survives an uninstall under the default home", t => {
+  const { home, options, pointer, act } = fixture(t);
+  const dshHome = path.join(home, "separate-dsh");
+  const folder = path.join(dshHome, "plugins", "beauticode-dsh");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "index.mjs"), "");
+  const other = { ...options, env: { ...options.env, DSH_HOME: dshHome } };
+  runHostCommand("dsh", "install", other);
+  act("cursor", "install");
+  act("cursor", "uninstall");
+  assert.ok(fs.existsSync(pointer));
+  fs.unlinkSync(path.join(folder, "index.mjs"));
+  runHostCommand("dsh", "uninstall", other);
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("uninstall under a custom DSH home respects a default installation from an older CLI", t => {
+  const { home, env, pointer, act, options } = fixture(t);
+  const plugin = path.join(env.DSH_HOME, "plugins", "beauticode-dsh");
+  fs.mkdirSync(plugin, { recursive: true });
+  fs.writeFileSync(path.join(plugin, "index.mjs"), "");
+  assert.equal(writeControlCenterPackagePointer(options), pointer);
+  const custom = { ...options, env: { ...env, DSH_HOME: path.join(home, "elsewhere") } };
+  runHostCommand("dsh", "uninstall", custom);
+  assert.ok(fs.existsSync(pointer));
+  fs.unlinkSync(path.join(plugin, "index.mjs"));
+  act("dsh", "uninstall");
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("a replacement installed while uninstall is running is not removed", t => {
+  const { pointer, act, options } = fixture(t);
+  act("dsh", "install");
+  const newer = { ...json(pointer), updatedAt: "2030-01-01T00:00:00.000Z" };
+  runHostCommand("dsh", "uninstall", {
+    ...options, spawnSync() {
+      fs.writeFileSync(pointer, JSON.stringify(newer));
+      return { status: 0 };
+    },
+  });
+  assert.deepEqual(json(pointer), newer);
+});
+
+test("a failed or incomplete DSH uninstall cannot drop another profile's registration", t => {
+  const { home, pointer, act, options } = fixture(t);
+  const alternate = path.join(home, "second-profile");
+  const more = { ...options, env: { ...options.env, DSH_HOME: alternate } };
+  const file = path.join(alternate, "plugins", "beauticode-dsh", "index.mjs");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "still configured");
+  act("dsh", "install");
+  runHostCommand("dsh", "install", more);
+  const prior = fs.readFileSync(pointer, "utf8");
+  assert.equal(prior.includes("second-profile"), false);
+  assert.throws(() => runHostCommand("dsh", "uninstall", { ...more, spawnSync: () => ({status: 1}) }), /failed/);
+  assert.equal(fs.readFileSync(pointer, "utf8"), prior);
+  // A successful return alone is insufficient while the plugin still exists.
+  runHostCommand("dsh", "uninstall", more);
+  act("dsh", "uninstall");
+  assert.ok(fs.existsSync(pointer));
+  fs.unlinkSync(file);
+  runHostCommand("dsh", "uninstall", more);
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("cleanup preserves records with damaged ownership or unexpected shared links", t => {
+  const { home, pointer, act } = fixture(t);
+  act("dsh", "install");
+  const initial = json(pointer);
+  for (const dshOwners of [null, {}, "invalid", [false], ["z".repeat(64)], [null, ...initial.dshOwners]]) {
+    const raw = JSON.stringify({ ...initial, dshOwners });
+    fs.writeFileSync(pointer, raw);
+    act("dsh", "uninstall");
+    assert.ok(fs.existsSync(pointer), JSON.stringify(dshOwners));
+    assert.equal(fs.readFileSync(pointer, "utf8"), raw);
+  }
+  fs.writeFileSync(pointer, JSON.stringify(initial));
+  const linked = path.join(home, "same-inode");
+  fs.linkSync(pointer, linked);
+  act("dsh", "uninstall");
+  assert.ok(fs.existsSync(pointer));
+  assert.deepEqual(json(linked), initial);
+});
+
+test("cleanup preserves records with missing timestamps or an invalid schema", t => {
+  const { pointer, act } = fixture(t);
+  act("dsh", "install");
+  const original = json(pointer);
+  for (const change of [{ updatedAt: null }, { updatedAt: "not-a-date" }, { dshOwners: [], schema: null }]) {
+    const record = { ...original, ...change };
+    fs.writeFileSync(pointer, JSON.stringify(record));
+    act("dsh", "uninstall");
+    assert.deepEqual(json(pointer), record);
+  }
+});

@@ -85,5 +85,26 @@ test("native npm archive installs offline and runs without workspace modules", a
   assert.equal(md.status, 1);
   assert.match(md.text, /^## doubaowork \[(?:UNSUPPORTED|NOT_CONFIGURED|NOT_INSTALLED)\]/m);
   assert.deepEqual(await fs.readdir(home, { recursive: true }), before);
+  if (!linux) {
+    const web = path.join(home, "profiles", "web");
+    const patch = path.join(web, "cordis.patch.yml");
+    const pointer = path.join(home, "beautiCode", "control-center", "package.json");
+    await fs.mkdir(web, { recursive: true });
+    await fs.writeFile(path.join(web, "package.json"), '{"private":true,"dependencies":{}}\n');
+    await fs.writeFile(patch, "# User note\n- insert:\n    - id: another-plugin\n");
+    cli("dsh", "install");
+    const embedded = await verifyArtifactManifest(path.join(installed, "runtime", "dsh"));
+    const active = await verifyArtifactManifest(path.join(home, "plugins", "beauticode-dsh"));
+    assert.equal(active.packageVersion, embedded.packageVersion);
+    assert.equal(active.sourceCommit, receipt.sourceCommit);
+    assert.equal(JSON.parse(await fs.readFile(pointer, "utf8")).packageRoot, installed);
+    assert.equal(JSON.parse(cli("dsh", "status").text).installed, true);
+    cli("dsh", "uninstall");
+    cli("dsh", "uninstall");
+    assert.equal(JSON.parse(cli("dsh", "status").text).installed, false);
+    assert.match(await fs.readFile(patch, "utf8"), /# User note/);
+    assert.match(await fs.readFile(patch, "utf8"), /id: another-plugin/);
+    await assert.rejects(fs.lstat(pointer), { code: "ENOENT" });
+  }
   t.diagnostic(artifact.filename + " " + artifact.integrity);
 });
