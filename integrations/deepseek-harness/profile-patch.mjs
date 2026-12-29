@@ -153,6 +153,14 @@ function withTrailingNewline(text) {
   return text.endsWith("\n") ? text : `${text}\n`;
 }
 
+async function updateOverlay(filePath, raw, text) {
+  // Generated blocks use LF. Match the profile on both the first install
+  // and later rewrites, including a CRLF document with a header and footer.
+  const eol = raw.match(/\r?\n/)?.[0] ?? "\n";
+  const next = text.replace(/\r?\n/g, eol);
+  if (next !== raw) await fsp.writeFile(filePath, next, "utf8");
+}
+
 async function writePatch(filePath, body) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const insert = withTrailingNewline(body);
@@ -172,7 +180,7 @@ async function writePatch(filePath, body) {
   const aligned = insert.replace(/^(?=.)/gm, " ".repeat(rewrite.rootIndent));
   const next = (kept ? withTrailingNewline(kept) : "") + aligned;
   const prefix = header && header !== "\uFEFF" ? withTrailingNewline(header) : header;
-  await fsp.writeFile(filePath, prefix + next + footer, "utf8");
+  await updateOverlay(filePath, raw, prefix + next + footer);
 }
 
 async function removePatch(filePath) {
@@ -184,14 +192,10 @@ async function removePatch(filePath) {
   const kept = keptOverlay(rewrite.text);
   if (isEmptyOverlay(kept)) {
     const notes = kept.trim() ? withTrailingNewline(kept) : "# Your patch layer for this dsh profile.\n";
-    await fsp.writeFile(
-      filePath,
-      header + notes + "[]\n" + footer,
-      "utf8",
-    );
+    await updateOverlay(filePath, raw, header + notes + "[]\n" + footer);
     return true;
   }
-  await fsp.writeFile(filePath, header + withTrailingNewline(kept) + footer, "utf8");
+  await updateOverlay(filePath, raw, header + withTrailingNewline(kept) + footer);
   return true;
 }
 
