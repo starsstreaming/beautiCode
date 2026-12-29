@@ -194,6 +194,7 @@ root.addEventListener("click", (ev) => {
   if (tabBtn) { switchTab(tabBtn.dataset.bccTab); return; }
   const filterBtn = ev.target.closest("[data-bcc-filter]");
   if (filterBtn) {
+    state.missingHost = null;
     state.filter = filterBtn.dataset.bccFilter;
     for (const c of root.querySelectorAll("[data-bcc-filter]")) c.dataset.active = String(c === filterBtn);
     renderLibrary();
@@ -201,6 +202,7 @@ root.addEventListener("click", (ev) => {
   }
   const scopeBtn = ev.target.closest("[data-bcc-scope]");
   if (scopeBtn) {
+    state.missingHost = null;
     state.scope = scopeBtn.dataset.bccScope;
     for (const c of root.querySelectorAll("[data-bcc-scope]")) c.dataset.active = String(c === scopeBtn);
     void loadLibrary();
@@ -327,10 +329,16 @@ root.addEventListener("click", (ev) => {
     });
     return;
   }
-  if (ev.target.closest("[data-bcc-jump-missing]")) {
+  const jump = ev.target.closest("[data-bcc-jump-missing]");
+  if (jump) {
+    state.missingHost = jump.dataset.bccJumpMissing;
+    state.scope = state.missingHost === CFG.host ? "current" : "all";
+    state.query = searchInput.value = "";
     state.filter = "missing";
+    for (const c of root.querySelectorAll("[data-bcc-scope]")) c.dataset.active = String(c.dataset.bccScope === state.scope);
     for (const c of root.querySelectorAll("[data-bcc-filter]")) c.dataset.active = String(c.dataset.bccFilter === "missing");
     switchTab("library");
+    void loadLibrary();
     return;
   }
   const onlineInst = ev.target.closest("[data-bcc-online-install]");

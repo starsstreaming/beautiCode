@@ -120,6 +120,39 @@ async function runInHeadlessBrowser(t, fnSource) {
   return evalRes.result?.value;
 }
 
+test("jump to missing media loads the selected host and clears stale search filters", async t => {
+  const script = buildControlCenterModalScript({ host: "codex", transport: "binding" });
+  const result = await runInHeadlessBrowser(t, `(async () => {
+    const scopes = [];
+    const themes = ["codex", "cursor", "doubao"].map(host => ({
+      id: host, host, name: host, type: "image", tags: [], missing: true, relinkable: true,
+    }));
+    window.__beauticodeControlCenter = raw => {
+      const { id, action, payload } = JSON.parse(raw);
+      if (action === "library") scopes.push(payload.scope);
+      window.__beauticodeControlCenterReply(id, true, {
+        ok: true, themes: payload.scope === "all" ? themes : themes.slice(0, 1),
+        report: { hosts: [{ host: "cursor", code: "MEDIA_MISSING" }] },
+      });
+    };
+    ${script}
+    window.BeauticodeControlCenter.open({ tab: "doctor" });
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    await tick();
+    const input = document.querySelector("[data-bcc-search]");
+    input.value = "old filter";
+    input.dispatchEvent(new Event("input"));
+    document.querySelector("[data-bcc-jump-missing]").click();
+    await tick();
+    const listed = () => [...document.querySelectorAll("[data-bcc-relink]")].map(b => b.dataset.bccHost);
+    const selected = listed();
+    document.querySelector('[data-bcc-scope="all"]').click();
+    await tick();
+    return { selected, all: listed(), scope: scopes[1], query: input.value };
+  })()`);
+  if (result) assert.deepEqual(result, { selected: ["cursor"], all: ["codex", "cursor", "doubao"], scope: "all", query: "" });
+});
+
 test("B09: DOM liveness check on re-inject, host switch, Codex restore, and Desktop/WorkBuddy cleanup leave zero residuals", async (t) => {
   const codexModal = buildControlCenterModalScript({ host: "codex", transport: "binding" });
   const wbModal = buildControlCenterModalScript({ host: "workbuddy", transport: "binding" });

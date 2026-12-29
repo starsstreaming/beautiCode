@@ -4,7 +4,9 @@ export const VIEWS_SCRIPT = `function renderLibrary() {
   const list = filteredThemes();
   libGrid.textContent = "";
   const total = state.themes.length;
-  metaEl.textContent = (state.scope === "all" ? "跨宿主共 " : CFG.hostLabel + " 共 ") + total + " 个本地主题";
+  metaEl.textContent = state.missingHost
+    ? (CFG.hostLabels[state.missingHost] || state.missingHost) + " 缺失主题 " + list.length + " 个"
+    : (state.scope === "all" ? "跨宿主共 " : CFG.hostLabel + " 共 ") + total + " 个本地主题";
   snapshotsBtn.hidden = !state.supportsSnapshots;
   if (!list.length) {
     const empty = document.createElement("div");
@@ -125,7 +127,7 @@ function renderDoctor() {
       actions.push('<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-repair="quick-launch" data-bcc-host="' + esc(row.host) + '">背景版启动</button>');
     }
     if (row.code === "MEDIA_MISSING") {
-      actions.push('<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-jump-missing="true">去主题库重连</button>');
+      actions.push('<button type="button" class="bcc-btn bcc-btn-primary bcc-btn-sm" data-bcc-jump-missing="' + esc(row.host) + '">去主题库重连</button>');
     }
     if (canRepair && !["NOT_INSTALLED", "UNSUPPORTED", "NOT_CONFIGURED", "CLIENT_CDP_DISABLED"].includes(row.code)) {
       actions.push('<button type="button" class="bcc-btn bcc-btn-sm" data-bcc-repair="backup" data-bcc-host="' + esc(row.host) + '">备份配置</button>');

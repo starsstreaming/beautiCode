@@ -156,6 +156,7 @@ function formatBytes(n) {
 function filteredThemes() {
   const q = state.query.trim().toLowerCase();
   return state.themes.filter((item) => {
+    if (state.missingHost && item.host !== state.missingHost) return false;
     if (state.filter === "image" && item.type !== "image") return false;
     if (state.filter === "video" && item.type !== "video") return false;
     if (state.filter === "favorite" && !item.favorite) return false;
