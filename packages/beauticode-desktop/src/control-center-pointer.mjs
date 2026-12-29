@@ -171,7 +171,8 @@ export function writeControlCenterPackagePointer(options = {}) {
       if (existing) {
         if (!existing.isFile() || existing.nlink !== 1 || existing.size > 65_536) return null;
         const previous = JSON.parse(fs.readFileSync(pointerFile, "utf8"));
-        if (previous?.schema === CONTROL_CENTER_POINTER_SCHEMA) active = owners(previous);
+        if (Object.hasOwn(previous, "schema") && previous.schema !== CONTROL_CENTER_POINTER_SCHEMA) return null;
+        active = owners(previous);
         if (!active) return null;
       }
       if (options.host === "dsh") active.add(dshOwner(options));

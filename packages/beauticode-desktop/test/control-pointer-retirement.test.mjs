@@ -91,6 +91,18 @@ test("a standalone last DSH uninstall removes the pointer and the empty private 
   assert.equal(fs.existsSync(path.dirname(pointer)), false);
 });
 
+test("an older installer leaves newer pointer schemas and their owners intact", t => {
+  const { pointer, options, act } = fixture(t);
+  act("dsh", "install");
+  const original = json(pointer);
+  for (const schema of ["beauticode.control-center-package/v2", null, 2]) {
+    const bytes = JSON.stringify({ ...original, schema });
+    fs.writeFileSync(pointer, bytes);
+    assert.equal(writeControlCenterPackagePointer({ ...options, host: "cursor" }), null);
+    assert.equal(fs.readFileSync(pointer, "utf8"), bytes);
+  }
+});
+
 test("an old pointer from the same installation is cleaned up without accepting foreign ownership", t => {
   const { pointer, act } = fixture(t);
   act("dsh", "install");
