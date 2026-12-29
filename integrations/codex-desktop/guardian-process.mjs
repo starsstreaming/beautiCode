@@ -361,6 +361,9 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
     if (pass.matched.length === 0) {
       return { status: "stopped", reason: "exited", stoppedPids, remaining: [] };
     }
+    if (opts.inspectOnly) {
+      return { status: "still-running", reason: "guardian-observed", stoppedPids, remaining: pass.matched };
+    }
     for (const row of pass.matched) {
       if (row.createdAtMs == null) {
         return {

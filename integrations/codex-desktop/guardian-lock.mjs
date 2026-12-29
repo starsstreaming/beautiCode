@@ -328,6 +328,10 @@ export async function recoverStaleCodexLock(lockPath, helperHome, probes = {}) {
       createdAtMs = Number.isFinite(created) && created > 0 ? created : null;
     } else if (typeof probes.commandLine === "function") {
       commandLine = String(await probes.commandLine(owner.pid) ?? "");
+      if (typeof probes.createdAtMs === "function") {
+        const created = Number(await probes.createdAtMs(owner.pid));
+        createdAtMs = Number.isFinite(created) && created > 0 ? created : null;
+      }
     } else {
       const inspected = defaultInspectProcess(owner.pid);
       if (!inspected.found) return removeObservedLock(lockPath, raw);
