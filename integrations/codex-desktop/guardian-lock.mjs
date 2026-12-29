@@ -276,8 +276,10 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
       argv,
       platform: probes.platform,
       env: probes.env,
+      expectedGuardian: probes.expectedGuardian,
     })
   ) {
+    if (probes.expectedGuardian) return { status: "uncertain", reason: "guardian-version-mismatch", owner, raw };
     return { status: "stale", reason: "pid-reused-unrelated", owner, raw };
   }
 

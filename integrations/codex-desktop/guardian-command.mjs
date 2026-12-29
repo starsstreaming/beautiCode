@@ -390,6 +390,10 @@ export function isCodexGuardianCommand(commandLine, helperHomes, opts = {}) {
   });
   if (!entry) return false;
   if (entry.args.includes("--quick-launch")) return false;
+  if (opts.expectedGuardian && (entry.kind !== "node" ||
+      normalizeComparablePath(entry.script, opts.platform) !== normalizeComparablePath(opts.expectedGuardian, opts.platform))) {
+    return false;
+  }
   if (entry.kind === "node") {
     const names = opts.includeWatchHost
       ? ["codex-watchdog.mjs", "watch-host.mjs"]
