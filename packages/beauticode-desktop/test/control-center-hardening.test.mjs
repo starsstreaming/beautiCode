@@ -196,13 +196,13 @@ test("Review-5: WorkBuddy desktopState aligns Windows APPDATA, macOS Application
   assert.equal(linuxDefaultWb.stateFile, "/home/demo/.config/beauticode/state.json");
 });
 
-test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> rev 11 hot-update in headless browser", async (t) => {
+test("cross-host favorite/edit button parity and an in-place control center upgrade", async (t) => {
   const browser = findHeadlessBrowser();
   if (!browser) {
     t.skip("No headless Edge/Chromium binary found");
     return;
   }
-  assert.equal(CONTROL_CENTER_UI_REV, 11);
+  assert.ok(CONTROL_CENTER_UI_REV > 12);
   const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-rev36-edge-"));
   const port = await new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -282,9 +282,10 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> r
   const evalRes = await send("Runtime.evaluate", {
     expression: `(async () => {
       let oldDisposed = false;
-      window.__beauticodeControlCenterRev = 9;
-      window.BeauticodeControlCenter = { open: () => false };
-      window.__beauticodeControlCenterDispose = () => { oldDisposed = true; };
+      ${modalScript}
+      window.__beauticodeControlCenterRev = 12;
+      const dispose = window.__beauticodeControlCenterDispose;
+      window.__beauticodeControlCenterDispose = () => { oldDisposed = true; dispose(); };
 
       window.__beauticodeControlCenter = (raw) => {
         const req = JSON.parse(raw);
@@ -324,8 +325,8 @@ test("Review-3 & Review-6: cross-host favorite/edit button parity and rev 9 -> r
   assert.equal(evalRes.exceptionDetails, undefined);
   const v = evalRes.result?.value;
   assert.equal(v.res, "ok");
-  assert.equal(v.oldDisposed, true, "rev 11 must cleanly dispose old rev 9 modal on hot-update");
-  assert.equal(v.newRev, 11);
+  assert.equal(v.oldDisposed, true, "the previous modal must be disposed on hot-update");
+  assert.equal(v.newRev, CONTROL_CENTER_UI_REV);
   assert.equal(v.cxCanFav, true);
   assert.equal(v.cxCanEdit, true);
   assert.equal(v.dshCanFav, true);

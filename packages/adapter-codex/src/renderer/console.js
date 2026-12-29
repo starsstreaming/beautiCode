@@ -15,7 +15,8 @@
     } catch {
       /* ignore */
     }
-    return;
+    // Remount the click handlers when the in-app controls have changed.
+    if (existingConsoleHost.dataset.bcCenterRev === String(window.__beauticodeControlCenterRev ?? 0)) return;
   }
   // Release the superseded instance before mounting this one: its observer, its
   // 500ms place() and its document listeners otherwise survive, and two consoles
@@ -109,6 +110,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   // cannot re-insert a second console underneath this one.
   const host = document.getElementById("beauticode-console") ?? document.createElement("div");
   host.id = "beauticode-console";
+  host.dataset.bcCenterRev = String(window.__beauticodeControlCenterRev ?? 0);
   host.innerHTML =
     '<button type="button" class="bc-trigger" aria-expanded="false" aria-controls="beauticode-console-pop">' +
     '<svg class="bc-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +

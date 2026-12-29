@@ -4,7 +4,7 @@ import { ACTIONS_SCRIPT } from "./control-center-actions.js";
 import { CONTROL_CENTER_MODAL_CSS } from "./control-center-styles.js";
 
 export const CONTROL_CENTER_BINDING = "__beauticodeControlCenter" as const;
-export const CONTROL_CENTER_UI_REV = 11;
+export const CONTROL_CENTER_UI_REV = 13;
 
 export type ControlCenterHostId =
   | "codex"

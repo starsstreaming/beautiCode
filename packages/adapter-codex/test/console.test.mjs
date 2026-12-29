@@ -270,11 +270,13 @@ test("a previous console revision is replaced on reinjection after Codex UI upgr
   let stalePlacementCalls = 0;
   const runtime = await loadConsole(document, {
     __beauticodeConsoleLoaded: true,
-    __beauticodeConsoleRev: 4,
+    __beauticodeConsoleRev: 18,
+    __beauticodeControlCenterRev: 13,
     __beauticodeConsolePlace: () => { stalePlacementCalls += 1; },
   });
   runtime.tick();
   assert.equal(stalePlacementCalls, 0);
+  assert.equal(document.getElementById("beauticode-console")?.dataset.bcCenterRev, "13");
   assert.equal(document.getElementById("beauticode-console")?.parentElement?.id, nav.id);
   assert.equal(document.getElementById("beauticode-console")?.previousElementSibling?.id, explore.id);
 });
