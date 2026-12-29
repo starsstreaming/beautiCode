@@ -133,7 +133,34 @@ function psQuote(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-// A successful dispatch still needs a live guardian. Never remove a
+export function buildGuardianLaunchScript(starter) {
+  if (!path.win32.isAbsolute(starter) || /["\x00-\x1f]/.test(starter)) {
+    throw new Error("Invalid Codex guardian starter path");
+  }
+  const args = `-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${starter}"`;
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$exe = Join-Path $PSHOME 'powershell.exe'",
+    `$arguments = ${psQuote(args)}`,
+    // The unsigned SWC_DESKTOP value selects the interactive desktop shell.
+    // Passing an ordinary integer selects an open folder by index.
+    "$desktop = $null",
+    "try { $desktop = (New-Object -ComObject Shell.Application).Windows().Item([uint32]8).Document.Application } catch {}",
+    "if ($null -ne $desktop) {",
+    "  $desktop.ShellExecute($exe, $arguments, $PSHOME, 'open', 0)",
+    "  return",
+    "}",
+    // Only fall back before dispatch. An ambiguous ShellExecute failure must
+    // not start a second process which could race the first for both locks.
+    "$command = [char]34 + $exe + [char]34 + ' ' + $arguments",
+    "$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }",
+    "if ($null -eq $result) { throw 'Win32_Process.Create returned no result' }",
+    "if ($null -eq $result.ReturnValue -or [int]$result.ReturnValue -ne 0) { throw 'Win32_Process.Create failed' }",
+    "if ([int]$result.ProcessId -le 0) { throw 'No guardian process ID' }",
+  ].join("\n");
+}
+
+// ShellExecute acknowledges dispatch, not a working guardian. Never remove a
 // lock on this read-only path: it may have changed while Windows was starting.
 export async function waitForWindowsGuardian(runtime, options = {}) {
   const { commandLine = (await import("./lifecycle.mjs")).processCommandLine,
@@ -171,18 +198,11 @@ export async function waitForWindowsGuardian(runtime, options = {}) {
 }
 
 function startIndependentWindows(starter) {
-  const commandLine =
-    `powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ${JSON.stringify(starter)}`;
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    `$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psQuote(commandLine)} }`,
-    "if ($null -eq $result) { throw 'Win32_Process.Create returned no result' }",
-    "if ([int]$result.ReturnValue -ne 0) { exit [int]$result.ReturnValue }",
-  ].join("; ");
+  const script = buildGuardianLaunchScript(starter);
   execFileSync(
     "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-    { stdio: "pipe", windowsHide: true },
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    { stdio: "pipe", windowsHide: true, timeout: 12_000 },
   );
 }
 
