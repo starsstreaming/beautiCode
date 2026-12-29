@@ -86,3 +86,64 @@ test("an old claim stays locked when its holder predates it or cannot be verifie
     assert.ok(fs.existsSync(claim));
   }
 });
+
+test("private staging cleanup needs an exited PID and an intact claim", t => {
+  const { root, lock } = fixture(t);
+  const abandoned = "7890123-123456789abc0001";
+  t.mock.method(process, "kill", (pid, signal) => {
+    assert.equal(signal, 0);
+    if (pid === 7890123) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    if (pid === 7890124) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    return true;
+  });
+  function stage(suffix, claim, content = "", old = true) {
+    const dir = lock + "-" + suffix;
+    fs.mkdirSync(dir);
+    if (claim) fs.writeFileSync(path.join(dir, claim), content);
+    const date = new Date(Date.now() - 120_000);
+    if (old) fs.utimesSync(dir, date, date);
+    return dir;
+  }
+  const empty = stage("7890123-123456789abc0000");
+  const full = stage(abandoned, abandoned);
+  const legacy = stage("Ab12Cd", abandoned);
+  const keep = [
+    stage("7890123-123456789abc0002", abandoned),
+    stage("7890123-123456789abc0003", "7890123-123456789abc0003", "note"),
+    stage("7890123-123456789abc0004", null, "", false),
+    stage("7890124-123456789abc0001"),
+    stage(process.pid + "-123456789abc0005"),
+    stage("retained-foreign-data", abandoned),
+    stage("Ab12Ce"),
+  ];
+  assert.equal(withPointerLock(root, () => true), true);
+  for (const dir of [empty, full, legacy]) assert.equal(fs.existsSync(dir), false, path.basename(dir));
+  for (const dir of keep) assert.equal(fs.existsSync(dir), true, path.basename(dir));
+});
+
+test("staging cleanup never traverses links or removes multiply linked claims", t => {
+  const { root, lock } = fixture(t);
+  const name = "7890123-abcabcabcabc1234";
+  const target = path.join(root, "other");
+  const link = lock + "-" + name;
+  const dir = lock + "-Aa1234";
+  fs.mkdirSync(dir);
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, name), "");
+  fs.linkSync(path.join(target, name), path.join(dir, name));
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  const old = new Date(Date.now() - 120_000);
+  for (const d of [target, dir]) fs.utimesSync(d, old, old);
+  t.mock.method(process, "kill", () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
+  assert.equal(withPointerLock(root, () => true), true);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.ok(fs.existsSync(path.join(dir, name)));
+  assert.ok(fs.existsSync(path.join(target, name)));
+});
+
+test("a failed claim write leaves no empty stage", t => {
+  const { root } = fixture(t);
+  t.mock.method(fs, "writeFileSync", () => { throw new Error("disk full"); }, { times: 1 });
+  assert.throws(() => withPointerLock(root, () => assert.fail("no claim")), /disk full/);
+  assert.deepEqual(fs.readdirSync(root), []);
+});

@@ -22,6 +22,35 @@ function releaseClaim(dir, name) {
 
 const claimPattern = /^([1-9]\d{0,9})-[a-f0-9]{16}$/;
 const staleMs = 60_000;
+const lockName = ".control-center-package.lock";
+
+// The private name carries the PID even if the writer died before creating
+// the claim. Old mkdtemp directories need a separate, recognizable claim.
+function reclaimStaging(root) {
+  let entries;
+  try { entries = fs.readdirSync(root); } catch { return; }
+  for (const entry of entries) {
+    if (!entry.startsWith(lockName + "-")) continue;
+    const suffix = entry.slice(lockName.length + 1);
+    const named = claimPattern.exec(suffix);
+    if (!named && !/^[A-Za-z0-9]{6}$/.test(suffix)) continue;
+    const dir = path.join(root, entry);
+    try {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory() || Date.now() - st.mtimeMs <= staleMs) continue;
+      const files = fs.readdirSync(dir);
+      if (files.length > 1 || (named && files.length && files[0] !== suffix)) continue;
+      const match = named || (files.length && claimPattern.exec(files[0]));
+      if (!match) continue;
+      try { process.kill(Number(match[1]), 0); }
+      catch (error) {
+        if (error.code !== "ESRCH") continue;
+        if (files.length) releaseClaim(dir, files[0]);
+        else fs.rmdirSync(dir);
+      }
+    } catch { /* staging cleanup is optional and may race other writers */ }
+  }
+}
 
 // Slow path only for an old claim with a live PID. A missing helper,
 // denied process information, or an unrecognized time never proves reuse.
@@ -76,16 +105,23 @@ function checkClaim(dir, checked) {
 
 // Serialize only pointer updates, never the host command or application startup.
 export function withPointerLock(root, action) {
-  const lock = path.join(root, ".control-center-package.lock");
+  const lock = path.join(root, lockName);
+  reclaimStaging(root);
   const wait = new Int32Array(new SharedArrayBuffer(4));
   const checked = new Set();
   const name = process.pid + "-" + crypto.randomBytes(8).toString("hex");
   // Publish the populated directory in one step. No live writer can own
   // the shared name with an incomplete record.
-  const staged = fs.mkdtempSync(lock + "-");
-  let held = staged;
+  const staged = lock + "-" + name;
+  fs.mkdirSync(staged, { mode: 0o700 });
   try {
     fs.writeFileSync(path.join(staged, name), "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    try { fs.rmdirSync(staged); } catch { /* only an empty failed stage */ }
+    throw error;
+  }
+  let held = staged;
+  try {
     for (let attempt = 0; attempt < 100; attempt++) {
       try {
         if (fs.lstatSync(lock, { throwIfNoEntry: false })) {
