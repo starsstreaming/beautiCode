@@ -71,3 +71,35 @@ test("the guardian must not terminate a regular Cursor launched from a restricte
   await fs.writeFile(metadata, '{"version":"2.5.1"}');
   assert.equal(canMonitorCursorStartup([exe]), true);
 });
+
+test("a running startup monitor rechecks the observed Cursor bundle before each stop", async t => {
+  const { exe, metadata } = await fixture(t);
+  const { canMonitorCursorStartup, canRepairCursorExecutable } = await import("../src/cursor-bundle.mjs");
+  const { repairDesktopProcess } = await import("../../adapter-desktop-cdp/dist/startup-repair.js");
+  const update = version => fs.writeFile(metadata, JSON.stringify({ version }));
+  await update("2.0.0");
+  assert.equal(canMonitorCursorStartup([exe]), true);
+  const spec = { kind: "cursor", processName: "Cursor.exe", displayName: "Cursor", defaultPort: 9341,
+    executableCandidates: [exe], canRepairExecutable: canRepairCursorExecutable };
+  for (const mode of ["updated", "during-port-selection", "during-close", "supported"]) {
+    await update(mode === "updated" ? "3.36.4" : "2.0.0");
+    const row = { pid: 40, createdAtMs: 999, executablePath: exe, commandLine: '"' + exe + '"', port: null };
+    const actions = [];
+    let now = 1000, alive = true;
+    await repairDesktopProcess(spec, row, undefined, {
+      exists: () => true, now: () => now, sleep: async ms => { now += ms; },
+      pickPort: async () => { if (mode === "during-port-selection") await update("3.36.4"); return 9341; },
+      listProcesses: async () => alive ? [row] : [],
+      terminate: async () => {
+        actions.push("close");
+        if (mode === "during-close") await update("3.36.4");
+        else alive = false;
+        return true;
+      },
+      forceTerminate: async () => { actions.push("force"); alive = false; return true; },
+      launch: async () => { actions.push("launch"); },
+      waitForCdp: async () => null,
+    });
+    assert.deepEqual(actions, mode === "supported" ? ["close", "launch"] : mode === "during-close" ? ["close"] : [], mode);
+  }
+});

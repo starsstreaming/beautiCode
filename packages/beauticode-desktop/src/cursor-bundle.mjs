@@ -132,3 +132,9 @@ export function inspectCursorBundle(exe, existsFn = fs.existsSync, realpathFn = 
 export function canMonitorCursorStartup(executables) {
   return !executables.some(exe => inspectCursorBundle(exe)?.blocked);
 }
+
+// An auto-update can replace the bundle without restarting the guardian.
+// Consult only the installation that owns the observed process.
+export function canRepairCursorExecutable(executable) {
+  return inspectCursorBundle(executable)?.blocked === false;
+}

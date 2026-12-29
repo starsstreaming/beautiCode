@@ -803,10 +803,12 @@ async function runSession(endpoint, handoff) {
   }
 }
 
-const allowRepair = !args.noRepair && (args.host !== 'cursor' ||
-  (await import('../packages/beauticode-desktop/src/cursor-bundle.mjs'))
-    .canMonitorCursorStartup(shared.desktopExecutableCandidates(spec)));
-const monitor = allowRepair ? shared.startDesktopStartupRepairMonitor(spec, log) : { close() {} };
+const cursorPolicy = !args.noRepair && args.host === 'cursor'
+  ? await import('../packages/beauticode-desktop/src/cursor-bundle.mjs') : null;
+const allowRepair = !args.noRepair && (!cursorPolicy ||
+  cursorPolicy.canMonitorCursorStartup(shared.desktopExecutableCandidates(spec)));
+const repairSpec = cursorPolicy ? { ...spec, canRepairExecutable: cursorPolicy.canRepairCursorExecutable } : spec;
+const monitor = allowRepair ? shared.startDesktopStartupRepairMonitor(repairSpec, log) : { close() {} };
 let stopping = false;
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   stopping = true;
