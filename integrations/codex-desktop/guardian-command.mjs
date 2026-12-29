@@ -154,6 +154,7 @@ export function configuredNodeExecutables(roots = [], env = process.env, platfor
     if (base) names.add(isWindowsStylePath(candidate, platform) ? base.toLowerCase() : base);
   };
   add(env?.BEAUTICODE_NODE_PATH);
+  add(env?.BEAUTICODE_STABLE_NODE_PATH);
   for (const root of normalizeRootList(roots)) {
     try {
       const raw = readFileSync(path.join(root, "node-source.json"), "utf8");
@@ -173,7 +174,9 @@ function classifyInterpreterName(exe, extraNodes = null, platform = process.plat
     const norm = normalizeComparablePath(exe, platform);
     if (norm && extraNodes.paths.has(norm)) return "node";
     const key = isWindowsStylePath(exe, platform) ? base.toLowerCase() : base;
-    if (key && extraNodes.names.has(key)) return "node";
+    // A bare process name can be all a probe returned. A full path must
+    // match the configured location, even if the basename is identical.
+    if (key && base === exe && extraNodes.names.has(key)) return "node";
   }
   return null;
 }
