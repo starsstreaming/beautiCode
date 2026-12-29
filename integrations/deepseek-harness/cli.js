@@ -107,7 +107,7 @@ async function assertPluginHomeTarget(target, { forRemoval = false } = {}) {
   await assertNoSymlinkAncestors(resolved);
   let stat;
   try {
-    stat = await fsp.lstat(resolved);
+    stat = await fsp.lstat(resolved, { bigint: true });
   } catch (error) {
     if (error?.code === "ENOENT") return { exists: false, owned: false };
     throw error;
@@ -128,7 +128,7 @@ async function assertPluginHomeTarget(target, { forRemoval = false } = {}) {
       throw new Error(`拒绝覆盖不属于 beautiCode 的非空插件目录：${resolved}`);
     }
   }
-  return { exists: true, owned };
+  return { exists: true, owned, identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` };
 }
 
 function legacyDefaultPluginHome() {
@@ -301,7 +301,14 @@ async function sameInstalledVersion(dest) {
 
 async function copyPackage(dest) {
   const target = path.resolve(dest);
-  await assertPluginHomeTarget(target);
+  const snapshot = async () => {
+    const current = await assertPluginHomeTarget(target);
+    const metadata = current.owned
+      ? crypto.createHash("sha256").update(await fsp.readFile(path.join(target, "package.json"))).digest("hex")
+      : null;
+    return { ...current, metadata };
+  };
+  const initial = await snapshot();
   if (await sameInstalledVersion(target)) return false;
 
   const incomingManifestPath = path.join(here, "build-manifest.json");
@@ -330,7 +337,13 @@ async function copyPackage(dest) {
     if (trustedIncomingManifest && !(await verifyDirectoryAgainstManifest(stage, trustedIncomingManifest))) {
       throw new Error("插件包内容与构建清单不一致，已中止安装并保留现有插件。");
     }
-    if (await entryExists(target)) backup = await backupDirectory(target);
+    // A directory or package installed during staging is not our old version.
+    // Leave it in place, including a newly created empty directory.
+    const latest = await snapshot();
+    if (initial.identity !== latest.identity || initial.metadata !== latest.metadata) {
+      throw new Error("复制期间插件目录发生变化，已保留当前目录：" + target);
+    }
+    if (initial.exists) backup = await backupDirectory(target);
     await moveDirectory(stage, target);
     return true;
   } catch (error) {
