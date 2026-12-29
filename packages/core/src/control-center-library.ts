@@ -79,12 +79,14 @@ async function readBackgroundStoreRows(host: "codex" | "dsh", rootOverride?: str
       continue;
     }
     const bg = manifestRaw.background;
-    const mediaPath = bg.type === "video"
-      ? resolveBackgroundVideoPath(dir, bg)
-      : resolveBackgroundImagePath(dir, bg);
-    const posterPath = bg.type === "video"
-      ? resolveBackgroundImagePath(dir, bg)
-      : mediaPath;
+    let mediaPath: string | null, posterPath: string | null;
+    try {
+      posterPath = resolveBackgroundImagePath(dir, bg);
+      mediaPath = bg.type === "video" ? resolveBackgroundVideoPath(dir, bg) : posterPath;
+    } catch {
+      // One malformed managed basename must not hide the other saved themes.
+      continue;
+    }
     const media = await inspectMediaSafe(bg.type, mediaPath);
     const poster = bg.type === "video"
       ? await inspectMediaSafe("image", posterPath)

@@ -17,6 +17,19 @@ async function fixture(t){
   const backend=createControlCenterBackend({host:'codex',store});
   return {store,backend,root};
 }
+test('a bad managed file in one saved theme does not hide valid siblings', async t => {
+  const { store, backend } = await fixture(t);
+  const broken = await store.saveCurrentTheme('Broken');
+  const healthy = await store.saveCurrentTheme('Healthy');
+  const file = path.join(store.paths.savedDir, broken.id, 'background.json');
+  const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+  manifest.background.source = { kind: 'managed', file: '../poster.png' };
+  await fs.writeFile(file, JSON.stringify(manifest));
+  const result = await backend.handle({ action: 'library' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.themes.map(row => row.id), [healthy.id]);
+});
+
 test('only the latest save owns the active generation; a fenced relink is never current',async t=>{
   const {store,backend}=await fixture(t);
   const a=await store.saveCurrentTheme('A');
