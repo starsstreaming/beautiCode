@@ -1260,7 +1260,10 @@ async function session() {
   const state = { lastThemeFp: '', panelOpen: false, lastCompatibilityFp: '' };
   galleryConn = c;
   const galleryReady = startGalleryServer(async (selection) => {
-    const hasHook = await evaluate(c, 'typeof window.__bcApplyBackgroundPath === "function"').catch(() => false);
+    const hasHook = await evaluate(c, 'typeof window.__bcApplyBackgroundPath === "function"', 5000).catch(() => false);
+    if (selection.signal?.aborted) {
+      throw core.markNotCommittedError(new Error('皮肤安装已取消。'));
+    }
     if (!hasHook) {
       throw core.markNotCommittedError(new Error('WorkBuddy 背景入口未就绪。'));
     }

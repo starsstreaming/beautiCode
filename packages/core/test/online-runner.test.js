@@ -10,6 +10,28 @@ import { createControlCenterBackend, createSerialTaskQueue, reconcilePendingOnli
 import { makeMockFetch, VALID_PNG, VALID_PNG_V2 } from "./fixtures/skin-catalog.js";
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
+test("a cancelled WorkBuddy preflight never dispatches a late background change", async () => {
+  const source = await fsp.readFile(path.join(repoRoot, "scripts", "wb-cdp-runner.mjs"), "utf8");
+  const start = source.indexOf("const galleryReady = startGalleryServer(");
+  const end = source.indexOf("// Mount the entry", start);
+  assert.ok(start >= 0 && end > start);
+  const create = new Function("startGalleryServer", "evaluate", "core", "c",
+    source.slice(start, end) + "return galleryReady;");
+  const controller = new AbortController();
+  const preflight = Promise.withResolvers();
+  const calls = [];
+  const apply = create(fn => fn, (_conn, expression, timeout) => {
+    calls.push({ expression, timeout });
+    return calls.length === 1 ? preflight.promise : true;
+  }, { markNotCommittedError: error => Object.assign(error, { notCommitted: true }) }, {});
+  const task = apply({ file: "wall.png", name: "Wall", signal: controller.signal });
+  controller.abort();
+  preflight.resolve(true);
+  await assert.rejects(task, { notCommitted: true });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].timeout > 0 && calls[0].timeout < 30000);
+});
+
 test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real default 30s timeout vs ~30.9s late receipt + ack-lost + cancel) and WorkBuddy runner", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-b04-runners-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
