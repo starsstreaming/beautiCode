@@ -90,6 +90,36 @@ test('Cursor process identity uses only an owned, valid custom executable record
   assert.ok(!cursorModule.cursorExecutableCandidates({ ...options, exists: () => false }).includes('D:\\cursor\\Cursor.exe'));
 });
 
+test('Cursor discovery rejects non-local records before probing and verifies the resolved path', () => {
+  const probes = [];
+  const discover = (file, target = file) => cursorModule.cursorExecutableCandidates({
+    env: {},
+    readRecord: () => ({ schema: 'beauticode.host-executable/v1', host: 'cursor', path: file }),
+    exists: value => { probes.push(value); return true; },
+    realpath: () => target,
+  });
+  for (const file of ['\\\\server\\apps\\Cursor.exe', '\\tools\\Cursor.exe', 'C:Cursor.exe', ['D:\\Cursor.exe']]) {
+    assert.deepEqual(discover(file), []);
+  }
+  assert.deepEqual(probes, []);
+  const file = 'E:\\Tools\\Cursor.exe';
+  for (const target of ['\\\\server\\apps\\Cursor.exe', 'relative\\Cursor.exe', 'D:\\Other.exe']) {
+    assert.deepEqual(discover(file, target), []);
+  }
+  assert.deepEqual(discover(file, 'F:\\Editor\\Cursor.exe'), ['F:\\Editor\\Cursor.exe']);
+});
+
+test('Cursor discovery de-duplicates case variants and ignores relative application roots', () => {
+  const file = 'C:\\Apps\\Cursor\\Cursor.exe';
+  const values = cursorModule.cursorExecutableCandidates({
+    env: { ProgramFiles: 'C:\\Apps', LOCALAPPDATA: 'relative', 'ProgramFiles(x86)': '\\\\server\\apps' },
+    readRecord: () => ({ schema: 'beauticode.host-executable/v1', host: 'cursor', path: file }),
+    exists: () => true,
+    realpath: () => file.toLowerCase(),
+  });
+  assert.deepEqual(values, [file]);
+});
+
 test('shared desktop runner uses TopMost picker, file handles, and does not launch an absent host', () => {
   const runner = fs.readFileSync(path.join(repo, 'scripts', 'desktop-cdp-runner.mjs'), 'utf8');
   const launch = fs.readFileSync(path.join(repo, 'packages', 'adapter-desktop-cdp', 'src', 'launch.ts'), 'utf8');
