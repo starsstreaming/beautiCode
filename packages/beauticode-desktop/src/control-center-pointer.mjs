@@ -24,6 +24,17 @@ function owners({ dshOwners = [] }) {
   return new Set(dshOwners);
 }
 
+// Windows may preserve different spellings of the same local path. Verify
+// the file IDs too, since a Windows directory can opt into case sensitivity.
+function samePackagePath(stored, local) {
+  if (stored === local) return true;
+  if (process.platform !== "win32" || typeof stored !== "string" ||
+      !/^[a-z]:\\/i.test(local) || stored.toLowerCase() !== local.toLowerCase()) return false;
+  const a = fs.statSync(stored, { bigint: true });
+  const b = fs.statSync(local, { bigint: true });
+  return a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
+}
+
 function publishPointer(file, payload) {
   const bytes = JSON.stringify(payload, null, 2) + "\n";
   if (Buffer.byteLength(bytes) > 65_536) throw new Error("Control Center pointer exceeds the reader limit");
@@ -53,9 +64,9 @@ export function preparePointerRemoval(options) {
     if (!st.isFile() || st.size > 65_536n || st.nlink !== 1n) return null;
     const raw = fs.readFileSync(file, "utf8");
     const p = JSON.parse(raw);
-    if (p?.srcDir !== src || p.cliPath !== cli ||
+    if (!samePackagePath(p?.srcDir, src) || !samePackagePath(p.cliPath, cli) ||
         typeof p.updatedAt !== "string" || !Number.isFinite(Date.parse(p.updatedAt))) return null;
-    const current = p.schema === CONTROL_CENTER_POINTER_SCHEMA && p.packageRoot === path.dirname(src);
+    const current = p.schema === CONTROL_CENTER_POINTER_SCHEMA && samePackagePath(p.packageRoot, path.dirname(src));
     const legacy = !Object.hasOwn(p, "schema") && !Object.hasOwn(p, "packageRoot") && p.nodePath === process.execPath;
     const before = owners(p);
     if ((!current && !legacy) || !before) return null;

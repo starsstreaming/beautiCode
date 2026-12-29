@@ -6,7 +6,7 @@ import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { spawnSync } from "node:child_process";
 import { runHostCommand, getHostStatus } from "../src/index.mjs";
-import { writeControlCenterPackagePointer } from "../src/control-center-pointer.mjs";
+import { preparePointerRemoval, writeControlCenterPackagePointer } from "../src/control-center-pointer.mjs";
 
 const json = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const dsh = json(new URL("../../../integrations/deepseek-harness/package.json", import.meta.url));
@@ -101,6 +101,19 @@ test("an older installer leaves newer pointer schemas and their owners intact", 
     assert.equal(writeControlCenterPackagePointer({ ...options, host: "cursor" }), null);
     assert.equal(fs.readFileSync(pointer, "utf8"), bytes);
   }
+});
+
+test("Windows path spelling changes still identify the same installed package", {
+  skip: process.platform !== "win32",
+}, t => {
+  const { pointer, options } = fixture(t);
+  const srcDir = path.resolve(import.meta.dirname, "../SRC");
+  if (!fs.existsSync(srcDir)) return t.skip("case-sensitive package directory");
+  assert.equal(writeControlCenterPackagePointer({ ...options, srcDir }), pointer);
+  const retire = preparePointerRemoval({ ...options, host: "cursor" });
+  assert.equal(typeof retire, "function");
+  assert.equal(retire({ dshStillUsed: false, stillUsed: false }), true);
+  assert.ok(!fs.existsSync(pointer));
 });
 
 test("an old pointer from the same installation is cleaned up without accepting foreign ownership", t => {
