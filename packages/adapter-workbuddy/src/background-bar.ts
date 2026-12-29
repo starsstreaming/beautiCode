@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.16';
+export const BACKGROUND_BAR_VERSION = 'v10.17';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -1028,10 +1028,10 @@ function applyGalleryPath(p, meta) {
   });
 }
 
-function applyUserMedia(p, url, kind, commit) {
-  cancelPendingMedia();
+function applyUserMedia(p, url, kind, commit, validateOnly) {
+  if (!validateOnly) cancelPendingMedia();
   var generation = mediaGeneration;
-  var st = stageEl();
+  var st = validateOnly ? null : stageEl();
   var el = document.createElement(kind === 'video' ? 'video' : 'img');
   el.className = 'bc-media'; el.setAttribute('data-bc-injected', BC);
   el.__bcWallpaper = p;
@@ -1046,10 +1046,16 @@ function applyUserMedia(p, url, kind, commit) {
     pendingMedia.add(cancel);
     var ok = function () {
       if (done) return;
-      if (generation !== mediaGeneration || !st.isConnected) { cancel(); return; }
+      if (generation !== mediaGeneration || (st && !st.isConnected)) { cancel(); return; }
       done = true;
       detach();
       try {
+        if (validateOnly) {
+          commit();
+          releaseMedia(el);
+          resolve(true);
+          return;
+        }
         var old = Array.from(st.querySelectorAll('img.bc-media,video.bc-media'));
         var ready = old.find(function (item) {
           return item.tagName === 'VIDEO' ? item.readyState >= 2 : item.complete && item.naturalWidth > 0;
@@ -1129,14 +1135,28 @@ window.__bcControlRelinkTheme = function (id, nextPath) {
   if ((isVideo(nextPath) ? 'video' : isImage(nextPath) ? 'image' : null) !== rows[idx].type)
     return {ok:false, error:'媒体类型与原主题不一致。'};
   var prevPath = rows[idx].path;
-  rows[idx] = Object.assign({}, rows[idx], { path: String(nextPath) });
-  var nextWp = (PERSIST.activeThemeId === id || PERSIST.wallpaper === prevPath) ? String(nextPath) : PERSIST.wallpaper;
-  var candidate = Object.assign({}, PERSIST, {themes: rows, wallpaper: nextWp});
-  if (!fitsState(candidate)) return {ok:false, error:'配置容量不足，未重新关联。'};
-  Object.assign(PERSIST,candidate);
-  syncThemesButton();
-  if (nextWp === String(nextPath)) applyPath(String(nextPath), id);
-  return { ok: true, message: '已重新关联壁纸文件。' };
+  var kind = rows[idx].type;
+  function isCurrent() {
+    return !PERSIST.cleared && (PERSIST.activeThemeId ? PERSIST.activeThemeId === id : PERSIST.wallpaper === prevPath);
+  }
+  var active = isCurrent();
+  function candidate() {
+    var latest = themeRows();
+    var pos = latest.findIndex(function (t) { return t.id === id && t.path === prevPath && t.type === kind; });
+    if (pos < 0 || isCurrent() !== active) throw new Error('主题已变化，请重新选择。');
+    latest[pos] = Object.assign({}, latest[pos], { path: String(nextPath) });
+    var next = Object.assign({}, PERSIST, { themes: latest });
+    if (active) next.wallpaper = String(nextPath);
+    if (!fitsState(next)) throw new Error('配置容量不足，未重新关联。');
+    return next;
+  }
+  try { candidate(); } catch (error) { return { ok: false, error: error.message }; }
+  return applyUserMedia(nextPath, filePathToUrl(nextPath), kind, function () {
+    Object.assign(PERSIST, candidate());
+    syncThemesButton();
+  }, !active).then(function () {
+    return { ok: true, message: '已重新关联壁纸文件。' };
+  }, function (error) { return { ok: false, error: error.message }; });
 };
 window.__bcControlClear = function () {
   clearMedia();

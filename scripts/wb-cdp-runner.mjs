@@ -360,7 +360,7 @@ async function enableControlCenter(c) {
     },
     relinkCurrentHostTheme: async (themeId, filePath) => {
       const checked = await validateLocalMedia(filePath);
-      return await evaluate(c, `window.__bcControlRelinkTheme ? window.__bcControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`, 5000);
+      return await evaluate(c, `window.__bcControlRelinkTheme ? window.__bcControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`, 35000);
     },
     attachPreviewFile: (filePath, inputId) => attachPreviewFileWb(c, filePath, inputId),
     onlineCatalog: async (query, signal) => {

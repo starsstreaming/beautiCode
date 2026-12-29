@@ -398,6 +398,55 @@ for(const wb of [true,false]) browserTest((wb?'WorkBuddy':'Desktop')+' rejects o
   assert.deepEqual(out,[false,'old.png',false,false,true,'one']);
 });
 
+browserTest('WorkBuddy relinks never activate an inactive theme with the same path', async t => {
+  const { page, dir } = await workBuddyFixture(t);
+  const good = path.join(dir, 'wallpaper.png');
+  const after = await page.evaluate(async good => {
+    window.__bcRestoreState({ themes: [
+      { id: 'a', name: 'A', path: good, type: 'image' },
+      { id: 'b', name: 'B', path: 'missing.png', type: 'image' },
+    ] });
+    await window.__bcApplyBackgroundPath(good, { themeId: 'a' });
+    await window.__bcControlRelinkTheme('b', good);
+    return JSON.parse(window.__bcPersistGet());
+  }, good);
+  assert.equal(after.activeThemeId, 'a');
+  assert.equal(after.themes[1].path, good);
+});
+
+browserTest('WorkBuddy relinks decode before committing either an active or inactive theme', async t => {
+  const { page, dir } = await workBuddyFixture(t);
+  const good = path.join(dir, 'wallpaper.png');
+  const bad = path.join(dir, 'broken.png');
+  const replacement = path.join(dir, 'skin.png');
+  await fs.writeFile(bad, png.subarray(0, 12));
+  await page.evaluate(async good => {
+    window.__bcRestoreState({ themes: [
+      { id: 'a', name: 'A', path: good, type: 'image' },
+      { id: 'b', name: 'B', path: 'missing.png', type: 'image' },
+    ] });
+    await window.__bcApplyBackgroundPath(good, { themeId: 'a' });
+    window.originalMedia = document.querySelector('#beauticode-bg-stage img.bc-media');
+  }, good);
+  const relink = (id, file) => page.evaluate(([id, file]) => window.__bcControlRelinkTheme(id, file), [id, file]);
+  const state = () => page.evaluate(() => JSON.parse(window.__bcPersistGet()));
+  const before = await state();
+  for (const id of ['b', 'a']) {
+    assert.equal((await relink(id, bad)).ok, false);
+    assert.deepEqual(await state(), before);
+  }
+  assert.equal((await relink('b', replacement)).ok, true);
+  assert.equal((await state()).activeThemeId, 'a');
+  assert.equal((await state()).wallpaper, good);
+  assert.ok(await page.evaluate(() => window.originalMedia.isConnected));
+  assert.equal((await relink('a', replacement)).ok, true);
+  const after = await state();
+  assert.equal(after.activeThemeId, 'a');
+  assert.equal(after.wallpaper, replacement);
+  assert.equal(after.themes[0].path, replacement);
+  assert.equal(await page.evaluate(() => window.originalMedia.isConnected), false);
+});
+
 browserTest('WorkBuddy control-center saved selection waits for decode and preserves the existing ID',async t=>{
   const {page,dir}=await workBuddyFixture(t);
   const good=path.join(dir,'wallpaper.png'), bad=path.join(dir,'bad.png');
