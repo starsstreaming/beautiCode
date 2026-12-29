@@ -9,8 +9,14 @@ function releaseClaim(dir, name) {
   const file = path.join(dir, name);
   const st = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!st?.isFile() || st.size !== 0 || st.nlink !== 1) return;
-  fs.unlinkSync(file);
-  fs.rmdirSync(dir);
+  try {
+    fs.unlinkSync(file);
+    fs.rmdirSync(dir);
+  } catch (error) {
+    // Another writer can replace an empty directory before rmdir. Never
+    // retry against its claim or mask the completed action's result.
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+  }
 }
 
 function checkClaim(dir) {
