@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { validateImageFile } from "./media-validation.js";
+import { INVALID_IMPORT_CHARACTER, MAX_IMPORT_NAME } from "./control-center-name.js";
 import type { ControlCenterHostId } from "./control-center-modal.js";
 import { ALL_HOSTS, HOST_LABELS, MAX_INLINE_PREVIEW_BYTES, SELECTION_TTL_MS, sanitizeControlCenterError, type ControlCenterHostAdapter, type InternalThemeRow, isHostId, type DesktopModules } from "./control-center-contract.js";
 import { readHostRows, resolveControlCenterPreviewFile } from "./control-center-library.js";
@@ -234,11 +235,11 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         const selectionId = typeof payload.selectionId === "string" ? payload.selectionId.trim() : "";
         const themeName = typeof payload.themeName === "string" ? payload.themeName.trim() : "";
         const selected = selections.get(selectionId);
-        selections.delete(selectionId);
         if (!selected) return { ok: false, error: "文件选择令牌已过期，请重新选择。" };
-        if (!themeName || themeName.length > 80 || /[<>:"/\\|?*\x00-\x1f\x7f]/.test(themeName)) {
+        if (!themeName || themeName.length > MAX_IMPORT_NAME || INVALID_IMPORT_CHARACTER.test(themeName)) {
           return { ok: false, error: "主题名称无效。" };
         }
+        selections.delete(selectionId);
         if (adapter.importLocalMedia) {
           return await adapter.importLocalMedia({
             kind: selected.kind,

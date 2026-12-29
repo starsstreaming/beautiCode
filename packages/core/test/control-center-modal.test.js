@@ -117,6 +117,15 @@ test("createControlCenterBackend supports local library, pick->import, preview, 
     assert.ok(picked.selectionId);
     assert.equal(picked.suggestedName, "sample-wall");
 
+    for (const themeName of ["sunset: blue", "a".repeat(81), "bad/name"]) {
+      const invalid = await backend.handle({
+        action: "import-selected", payload: { selectionId: picked.selectionId, themeName },
+      });
+      assert.equal(invalid.ok, false);
+      assert.match(invalid.error, /名称无效/);
+    }
+    assert.equal(importedCalls.length, 0);
+
     const imported = await backend.handle({
       action: "import-selected",
       payload: { selectionId: picked.selectionId, themeName: "新导入皮肤" },
@@ -124,6 +133,11 @@ test("createControlCenterBackend supports local library, pick->import, preview, 
     assert.equal(imported.ok, true);
     assert.equal(importedCalls.length, 1);
     assert.equal(importedCalls[0].themeName, "新导入皮肤");
+    const replay = await backend.handle({
+      action: "import-selected", payload: { selectionId: picked.selectionId, themeName: "Second" },
+    });
+    assert.equal(replay.ok, false);
+    assert.equal(importedCalls.length, 1);
 
     const edited = await backend.handle({
       action: "edit",

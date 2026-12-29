@@ -288,9 +288,14 @@ test("B01: real generated Control Center modal handles ok:false, success, partia
       // 5) import fail -> error toast, 0 events
       document.querySelector('[data-bcc-act="import-image"]').click();
       await wait(40);
+      const input = document.querySelector("[data-sub-name]");
+      input.value = "sunset: blue";
       document.querySelector("[data-sub-save]").click();
+      const editable = input.isConnected && document.activeElement === input;
+      input.value = "sunset blue";
+      if (editable) document.querySelector("[data-sub-save]").click();
       await wait(40);
-      const importFail = { ...toast(), events: galleryEvents };
+      const importFail = { ...toast(), events: galleryEvents, editable };
 
       // 6) recover fail -> error toast
       document.querySelector('[data-bcc-act="snapshots"]').click();
@@ -374,6 +379,7 @@ test("B01: real generated Control Center modal handles ok:false, success, partia
   assert.equal(result.clearFail.events, 0);
 
   assert.equal(result.importFail.kind, "error");
+  assert.equal(result.importFail.editable, true);
   assert.match(result.importFail.text, /导入媒体损坏/);
   assert.equal(result.importFail.events, 0);
 

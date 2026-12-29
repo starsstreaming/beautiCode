@@ -1,3 +1,5 @@
+import { INVALID_IMPORT_CHARACTER, MAX_IMPORT_NAME } from "./control-center-name.js";
+
 // Injected in the control center's shared renderer scope.
 export const ACTIONS_SCRIPT = `function openSubmodal(html, onBind) {
   submodal.innerHTML = '<div class="bcc-subcard">' + html + '</div>';
@@ -106,14 +108,21 @@ async function importFlow(kind) {
     openSubmodal(
       '<h3>保存为本地皮肤主题</h3>' +
       '<p style="margin:0;font-size:12px;color:var(--bcc-muted);overflow-wrap:anywhere">' + esc(picked.fileName || "") + '</p>' +
-      '<label class="bcc-field"><span>主题名称</span><input type="text" data-sub-name maxlength="80" value="' + esc(picked.suggestedName || "新主题") + '" /></label>' +
+      '<label class="bcc-field"><span>主题名称</span><input type="text" data-sub-name maxlength="${MAX_IMPORT_NAME}" value="' + esc(picked.suggestedName || "新主题") + '" /></label>' +
+      '<div role="alert" data-name-error hidden></div>' +
       '<div class="bcc-subactions"><button type="button" class="bcc-btn" data-sub-cancel>取消</button><button type="button" class="bcc-btn bcc-btn-primary" data-sub-save>保存并立即应用</button></div>',
       (card, closeSub) => {
         const input = card.querySelector("[data-sub-name]");
         card.querySelector("[data-sub-cancel]").onclick = closeSub;
         const submit = async () => {
           const themeName = input.value.trim();
-          if (!themeName) { setToast("请先输入主题名称。", "error"); input.focus(); return; }
+          if (!themeName || themeName.length > ${MAX_IMPORT_NAME} || ${INVALID_IMPORT_CHARACTER}.test(themeName)) {
+            const error = card.querySelector("[data-name-error]");
+            error.textContent = themeName ? "主题名称过长或含有文件名禁用字符，请修改。" : "请先输入主题名称。";
+            error.hidden = false;
+            input.focus();
+            return;
+          }
           closeSub();
           await runBusy("正在保存并应用「" + themeName + "」…", async () => {
             const res = await callRpc("import-selected", { selectionId: picked.selectionId, themeName }, 60000);
