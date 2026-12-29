@@ -9,6 +9,25 @@ import { recoverStaleCodexGuardianLock } from "./lifecycle.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultHelper = path.join(here, "watch-host.mjs");
 
+// The launcher may have closed its pipes long before a helper exits. Keep
+// restart diagnostics local, bounded and independent of inherited streams.
+export function logGuardianEvent(home, message) {
+  const dir = path.join(home, "logs");
+  const file = path.join(dir, "codex-guardian.log");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.lstatSync(dir).isDirectory()) return;
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) return;
+    const line = `${new Date().toISOString()} guardian=${process.pid} ${message}\n`;
+    fs.writeFileSync(file, line, {
+      flag: !stat ? "wx" : stat.size >= 128 * 1024 ? "w" : "a", mode: 0o600,
+    });
+  } catch {
+    // A read-only or busy log must not prevent a restart.
+  }
+}
+
 export async function acquireCodexGuardianLease(home) {
   const vendor = path.join(here, "vendor", "core", "index.js");
   const workspace = path.join(here, "../../packages/core/dist/index.js");
@@ -37,28 +56,39 @@ export function startCodexHelperWatchdog({
   let child = null;
   let timer = null;
 
+  const report = message => {
+    try { log(message); } catch { /* best effort */ }
+  };
+  const retry = reason => {
+    if (stopping || timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      start();
+    }, restartDelayMs);
+    report(`helper stopped reason=${reason} retryMs=${restartDelayMs}`);
+  };
+  const spawnError = error => /^[A-Z0-9_]{1,32}$/.test(error?.code) ? error.code : "spawn-error";
   const start = () => {
     if (stopping) return;
-    child = spawnImpl(node, [helper, ...helperArgs], {
-      stdio: "inherit",
-      env: process.env,
-      windowsHide: true,
-    });
+    try {
+      child = spawnImpl(node, [helper, ...helperArgs], {
+        stdio: "ignore",
+        env: process.env,
+        windowsHide: true,
+      });
+    } catch (error) {
+      retry(spawnError(error));
+      return;
+    }
     const current = child;
-    let finished = false;
-    const restart = (code, signal) => {
-      if (finished) return;
-      finished = true;
-      if (child === current) child = null;
-      if (stopping) return;
-      log(`watch-host 退出（${code ?? signal ?? "unknown"}），${restartDelayMs}ms 后恢复`);
-      timer = setTimeout(() => {
-        timer = null;
-        start();
-      }, restartDelayMs);
+    const finished = reason => {
+      if (child !== current) return;
+      child = null;
+      retry(reason);
     };
-    child.once("exit", restart);
-    child.once("error", (error) => restart(null, error?.message));
+    current.once("exit", (code, signal) => finished(code ?? signal ?? "unknown"));
+    current.once("error", error => finished(spawnError(error)));
+    if (current.pid) report(`helper started pid=${current.pid}`);
   };
 
   const stop = () => {
@@ -92,12 +122,15 @@ if (
     const root = process.env.LOCALAPPDATA || (process.platform === "linux"
       ? (process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME) ? process.env.XDG_DATA_HOME : path.join(os.homedir(), ".local", "share"))
       : path.join(os.homedir(), "AppData", "Local"));
-    const lease = await acquireCodexGuardianLease(path.join(root, "beautiCode", "hosts", "codex"));
-    const watchdog = startCodexHelperWatchdog({
-      log: (message) => process.stderr.write(`[codex-watchdog] ${message}\n`),
-    });
+    const home = path.join(root, "beautiCode", "hosts", "codex");
+    const lease = await acquireCodexGuardianLease(home);
+    const log = message => logGuardianEvent(home, message);
+    log("lease acquired");
+    process.once("exit", code => log(`exit code=${code}`));
+    const watchdog = startCodexHelperWatchdog({ log });
     for (const signal of ["SIGINT", "SIGTERM"]) {
       process.once(signal, () => {
+        log(`shutdown signal=${signal}`);
         watchdog.stop();
         void lease.release().finally(() => process.exit(0));
       });
