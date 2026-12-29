@@ -3,7 +3,7 @@ import test from "node:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { recoverStaleCodexLock } from "../../../integrations/codex-desktop/guardian-lock.mjs";
+import { lockCore, recoverStaleCodexLock } from "../../../integrations/codex-desktop/guardian-lock.mjs";
 import { isCodexGuardianCommand } from "../../../integrations/codex-desktop/guardian-command.mjs";
 import { stopInstalledCodexGuardiansVerified } from "../../../integrations/codex-desktop/guardian-process.mjs";
 
@@ -17,14 +17,20 @@ test("the injector uses the creation time from the same probe as the command", a
   const lock = path.join(dir, "hosts", "codex", "injector.lock");
   await fs.mkdir(path.dirname(lock), { recursive: true });
   const stamp = Date.now();
-  await fs.writeFile(lock, JSON.stringify({ pid: 20961, startedAt: new Date(stamp).toISOString() }));
+  const raw = JSON.stringify({ pid: 20961, startedAt: new Date(stamp).toISOString() });
+  await fs.writeFile(lock, raw);
   const probe = {
     platform: "win32", pidAlive: () => true,
     commandLine: () => 'node.exe "' + home + '\\watch-host.mjs"',
   };
   assert.equal(await recoverStaleCodexLock(lock, home, { ...probe, createdAtMs: () => stamp - 5000 }), false);
-  assert.equal(await recoverStaleCodexLock(lock, home, { ...probe, createdAtMs: () => stamp + 60000 }), true);
-  await assert.rejects(fs.lstat(lock), { code: "ENOENT" });
+  const canRemove = typeof (await lockCore()).removeStaleLockIfUnchanged === "function";
+  let probes = 0;
+  const reclaimed = await recoverStaleCodexLock(lock, home, { ...probe, createdAtMs: () => { probes++; return stamp + 60000; } });
+  assert.equal(probes, 1);
+  assert.equal(reclaimed, canRemove);
+  if (canRemove) await assert.rejects(fs.lstat(lock), { code: "ENOENT" });
+  else assert.equal(await fs.readFile(lock, "utf8"), raw);
 });
 
 test("a read-only idle check stops at the first sight of a competing launcher", async () => {

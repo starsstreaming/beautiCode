@@ -375,6 +375,9 @@ export async function lockCore() {
 
 export async function removeObservedLock(lockPath, raw) {
   const { removeStaleLockIfUnchanged } = await lockCore();
+  // Older packaged cores cannot conditionally unlink the observed owner.
+  // Keep its record rather than falling back to an unconditional removal.
+  if (typeof removeStaleLockIfUnchanged !== "function") return false;
   return removeStaleLockIfUnchanged(lockPath, raw);
 }
 
