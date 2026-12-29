@@ -130,7 +130,8 @@ function startHidden(node, script) {
 }
 
 function psQuote(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
+  // Windows PowerShell treats typographic single quotes as string delimiters too.
+  return `'${String(value).replace(/['\u2018-\u201b]/g, "$&$&")}'`;
 }
 
 export function buildGuardianLaunchScript(starter) {
@@ -155,7 +156,9 @@ export function buildGuardianLaunchScript(starter) {
     "$command = [char]34 + $exe + [char]34 + ' ' + $arguments",
     "$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }",
     "if ($null -eq $result) { throw 'Win32_Process.Create returned no result' }",
-    "if ($null -eq $result.ReturnValue -or [int]$result.ReturnValue -ne 0) { throw 'Win32_Process.Create failed' }",
+    "if ($null -eq $result.ReturnValue) { throw 'Win32_Process.Create returned no status' }",
+    "[Console]::Out.WriteLine('guardian-create:' + [string][int]$result.ReturnValue)",
+    "if ([int]$result.ReturnValue -ne 0) { exit [int]$result.ReturnValue }",
     "if ([int]$result.ProcessId -le 0) { throw 'No guardian process ID' }",
   ].join("\n");
 }

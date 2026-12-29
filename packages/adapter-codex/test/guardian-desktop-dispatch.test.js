@@ -3,17 +3,19 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import * as cli from "../../../integrations/codex-desktop/cli.js";
 
-function powershell(script) {
+function powershell(script, expectedStatus = 0) {
   const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")],
     { windowsHide: true, encoding: "utf8", timeout: 12000 });
-  assert.equal(run.status, 0, run.error?.message || run.stderr.slice(0, 500));
-  return run.stdout.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(run.status, expectedStatus, run.error?.message || run.stderr.slice(0, 500));
+  const lines = run.stdout.trim().split(/\r?\n/);
+  if (expectedStatus) return lines;
+  return JSON.parse(lines.at(-1));
 }
 
 test("Windows launch uses the user's desktop and never retries an ambiguous dispatch",
   { skip: process.platform !== "win32" }, () => {
-    const starter = "C:\\Test folder\\O'Brien & $profile (测试)\\start-watch.ps1";
+    const starter = "C:\\Test folder\\O'Brien & $profile (测试)\\D\u2018a\u2019b\u201Ac\u201Bd\\start-watch.ps1";
     const script = cli.buildGuardianLaunchScript(starter);
     const run = mode => powershell([
       "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);",
@@ -34,7 +36,7 @@ test("Windows launch uses the user's desktop and never retries an ambiguous disp
       "};",
       "$failed=$false;try{ & {", script, "} }catch{$failed=$true};",
       "@{shell=$script:api;cim=$script:fallback;args=$script:params;failed=$failed}|ConvertTo-Json -Compress",
-    ].join(" ")).at(-1);
+    ].join(" "), mode === "missing-rejected" ? 2 : 0);
     const good = run("ok");
     assert.equal(good.shell, 1);
     assert.equal(good.cim, 0);
@@ -43,7 +45,8 @@ test("Windows launch uses the user's desktop and never retries an ambiguous disp
     const missing = run("missing");
     assert.deepEqual([missing.shell, missing.cim, missing.failed], [0, 1, false]);
     assert.ok(missing.args.startsWith('"') && missing.args.endsWith('powershell.exe" ' + good.args));
-    for (const mode of ["missing-pid", "missing-result", "missing-code", "missing-rejected"]) {
+    assert.deepEqual(run("missing-rejected"), ["guardian-create:2"]);
+    for (const mode of ["missing-pid", "missing-result", "missing-code"]) {
       const failure = run(mode);
       assert.deepEqual([failure.shell, failure.cim, failure.failed], [0, 1, true], mode);
     }
