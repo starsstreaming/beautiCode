@@ -407,7 +407,11 @@ test("detached repair results survive backend replacement and report only host o
   const fixture = path.join(src, "control-actions.mjs");
   await fsp.writeFile(fixture, `
     export async function executeRepairAction(request) {
-      if (request.action === "install-host") return { ok:true, status:"ready", diagnosis:{hosts:[{host:request.host, code:"OK"}]} };
+      if (request.action === "install-host") {
+        // The receipt may be readable before the detached child closes.
+        setTimeout(() => {}, 350);
+        return { ok:true, status:"ready", diagnosis:{hosts:[{host:request.host, code:"OK"}]} };
+      }
       await new Promise(r => setTimeout(r, 200));
       return { ok:false, status:"partial-failed", diagnosis:{hosts:[
         {host:"codex",code:"OK",reason:"personal path"}, {host:"cursor",code:"GUARDIAN_FAILED"}]} };
@@ -441,5 +445,18 @@ test("detached repair results survive backend replacement and report only host o
     assert.deepEqual(receipt.hosts.map(row => row.code), action === "install-all" ? ["OK","GUARDIAN_FAILED"] : ["OK"]);
     assert.doesNotMatch(JSON.stringify(receipt), /personal path/);
   }
-  assert.deepEqual(await Promise.all(exits), [0, 0]);
+  // The production backend unrefs both children. A bare Promise waiting for
+  // their close events cannot keep this test process alive after the last read.
+  let deadline;
+  try {
+    const closed = await Promise.race([
+      Promise.all(exits),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Repair fixture did not exit")), 10_000);
+      }),
+    ]);
+    assert.deepEqual(closed, [0, 0]);
+  } finally {
+    clearTimeout(deadline);
+  }
 });
