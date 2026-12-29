@@ -16,6 +16,29 @@ export async function acquireUpgradeLock(lockPath, { staleMs = UPGRADE_LOCK_STAL
   }
 }
 
+async function confirmGuardian(file, roots, probes, expectedGuardian, sleep) {
+  if (!file) return "guardian-lock-unavailable";
+  const pause = sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const deadline = probes.now() + 12_000;
+  let previous;
+  for (let i = 0; i < 30 && probes.now() < deadline; i++) {
+    if (i) await pause(300);
+    const stat = await fs.lstat(file).catch(() => null);
+    if (!stat) { previous = undefined; continue; }
+    if (!stat.isFile() || stat.size > 16384) return "guardian-lock-unverified";
+    const lease = await inspectCodexGuardianLock(file, roots, { ...probes, expectedGuardian });
+    if (lease.reason === "guardian-version-mismatch") return lease.reason;
+    if (lease.status !== "owned" || !/^[a-f0-9-]{16,80}$/i.test(lease.owner.nonce)) {
+      previous = undefined;
+      continue;
+    }
+    // Recheck the record after the OS lookup, which may outlive the owner.
+    if (previous === lease.raw && await fs.readFile(file, "utf8").catch(() => null) === lease.raw) return null;
+    previous = lease.raw;
+  }
+  return "guardian-start-unverified";
+}
+
 async function readPendingHandoff(filePath) {
   if (!filePath) return null;
   try {
@@ -283,6 +306,10 @@ export async function handoffCodexGuardian(opts) {
         }
       }
       throw error;
+    }
+    if (opts.expectedGuardian) {
+      const reason = await confirmGuardian(guardianLock, roots, lockProbes, opts.expectedGuardian, sleep);
+      if (reason) return { started: false, status: "uncertain", reason, stoppedPids: stopResult.stoppedPids, remaining: [] };
     }
     return {
       started: true,

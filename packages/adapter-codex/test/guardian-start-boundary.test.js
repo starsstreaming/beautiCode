@@ -72,3 +72,27 @@ test("a competing guardian during the last census is preserved, even when it imm
   assert.equal((await handoffCodexGuardian(opts)).reason, "guardian-reappeared");
   assert.deepEqual(writes, []);
 });
+
+for (const mode of ["older version", "absent", "changed nonce", "current"]) {
+  test("dispatch success needs a stable guardian for the activated version: " + mode, async t => {
+    const { opts, owner, expectedGuardian, writes } = await fixture(t);
+    const actual = mode === "older version" ? expectedGuardian.replace("v-current", "v-old") : expectedGuardian;
+    let probes = 0;
+    opts.startGuardian = async () => {
+      writes.push("start");
+      if (mode !== "absent") await fs.writeFile(opts.guardianLock, JSON.stringify(owner));
+    };
+    opts.inspectProcess = async () => {
+      probes++;
+      if (mode === "changed nonce") {
+        await fs.writeFile(opts.guardianLock, JSON.stringify({ ...owner, nonce: probes.toString(16).padStart(32, "0") }));
+      }
+      return { commandLine: 'node "' + actual + '"', createdAtMs: opts.now() - 5000 };
+    };
+    const result = await handoffCodexGuardian({ ...opts, expectedGuardian });
+    assert.equal(result.started, mode === "current");
+    if (mode === "current") assert.ok(probes >= 2);
+    else assert.match(result.reason, /guardian/);
+    assert.deepEqual(writes, ["activate", "start"]);
+  });
+}

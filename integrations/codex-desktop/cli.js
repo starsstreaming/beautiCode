@@ -276,12 +276,14 @@ export async function runCli(argv = process.argv.slice(2)) {
   const guardianLock = path.join(home, "..", "hosts", "codex", "guardian.lock");
   if (process.platform === "win32") {
     await installWindowsRuntime({
+      expectedGuardian: path.join(runtime.activeRoot, runtime.entrypoint),
       runtime, starter, portable, runKey: createCodexRunKeyAdapter(starter),
       helperHome: home, stableHostRoot: home, namespaceLock, guardianLock,
       timeoutMs: 4_000, startGuardian: () => startIndependentWindows(starter),
     });
   } else if (process.platform === "linux") {
     await installLinuxRuntime({
+      expectedGuardian: path.join(runtime.activeRoot, runtime.entrypoint),
       runtime, portable, nodePath, autostart: createCodexAutostartAdapter(runtime.launcher),
       helperHome: home, stableHostRoot: home, namespaceLock, guardianLock, timeoutMs: 6_000,
     });
