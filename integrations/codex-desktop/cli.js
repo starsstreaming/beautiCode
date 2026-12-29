@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { recoverStaleCodexLock, stopInstalledCodexGuardians } from "./lifecycle.mjs";
 import { createCodexAutostartAdapter, createCodexRunKeyAdapter, createCodexTaskAdapter, uninstallCodexWiring } from "./task-wiring.mjs";
 import { probeLocalCodexHealth } from "./health.mjs";
+import { stopManagedGuardians } from "./guardian-process.mjs";
 
 function findPackageRoot(startDir) {
   let dir = startDir;
@@ -280,11 +281,19 @@ export async function runCli(argv = process.argv.slice(2)) {
       await uninstallCodexWiring({
         task: createCodexTaskAdapter(path.join(home, "start-watch.ps1")),
         runKey: createCodexRunKeyAdapter(path.join(home, "start-watch.ps1")),
-        stopOwned: async () => { stopInstalledCodexGuardians(home, home); },
+        stopOwned: async () => {
+          const stopped = await stopManagedGuardians(home, 4_000);
+          if (stopped.status !== "stopped") {
+            throw new Error(`无法确认已停止旧 Codex 守护进程（${stopped.reason}）。`);
+          }
+        },
       });
     } else if (process.platform === "linux") {
       createCodexAutostartAdapter(path.join(home, "launcher.sh")).removeOwned();
-      await stopLinuxGuardians(home);
+      const stopped = await stopManagedGuardians(home);
+      if (stopped.status !== "stopped") {
+        throw new Error(`已移除开机自启，但无法确认旧 Codex 守护进程已退出（${stopped.reason}）。`);
+      }
       const restored = await restoreLinuxCodexPages(home).catch(() => 0);
       if (restored) console.log(`已还原 ${restored} 个打开的 Codex 页面（保存的主题保留）。`);
     }
