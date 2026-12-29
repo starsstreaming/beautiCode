@@ -379,6 +379,17 @@ async function ensureWebPackageDep(webPackage, pluginHome) {
   return loadsPluginBundle;
 }
 
+const DSH_UI_PROFILES = ["web", "desktop"];
+
+function uiProfileDirs(dshHome) {
+  return DSH_UI_PROFILES.map((name) => ({
+    name,
+    dir: path.join(dshHome, "profiles", name),
+    patch: path.join(dshHome, "profiles", name, "cordis.patch.yml"),
+    pkg: path.join(dshHome, "profiles", name, "package.json"),
+  }));
+}
+
 async function checkProfileWiring(opts) {
   const profile = path.join(opts.dshHome, "profiles", "web");
   const manifest = path.join(profile, "package.json");
@@ -437,18 +448,16 @@ async function removeWebPackageDep(webPackage) {
 }
 
 async function install(opts) {
-  const overlays = [path.join(opts.dshHome, "cordis.patch.yml")];
-  // Both UI profiles share the installed plugin. Validate every existing
-  // overlay before changing that plugin or wiring the first profile.
-  for (const name of ["web", "desktop"]) {
-    const dir = path.join(opts.dshHome, "profiles", name);
-    if (await entryExists(path.join(dir, "package.json"))) overlays.push(path.join(dir, "cordis.patch.yml"));
-  }
+  const activeProfiles = uiProfileDirs(opts.dshHome).filter((profile) => fs.existsSync(profile.pkg));
+  const dest = path.resolve(opts.pluginHome);
+  const overlays = [path.join(opts.dshHome, "cordis.patch.yml"), ...activeProfiles.map(profile => profile.patch)];
   for (const file of overlays) {
-    if (await entryExists(file)) checkOverlayForInstall(await fsp.readFile(file, "utf8"));
+    await assertNoSymlinkAncestors(file);
+    if (!(await entryExists(file))) continue;
+    if ((await fsp.lstat(file)).isSymbolicLink()) throw new Error("拒绝读取链接配置。");
+    checkOverlayForInstall(await fsp.readFile(file, "utf8"));
   }
   await checkPluginVersions(opts);
-  const dest = path.resolve(opts.pluginHome);
   const dshHome = path.resolve(opts.dshHome);
   const webProfile = path.join(dshHome, "profiles", "web");
   const webPatch = path.join(webProfile, "cordis.patch.yml");

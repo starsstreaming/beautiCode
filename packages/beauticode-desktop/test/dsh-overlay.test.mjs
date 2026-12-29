@@ -44,6 +44,24 @@ for (const [label, original, notes] of [
   });
 }
 
+test("DSH validates both profiles before touching a shared plugin or the first valid profile", async t => {
+  const { runCli } = await import(new URL("cli.js", plugin));
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "bc-dual-profile-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const original = new Map([["cordis.patch.yml", "# global\n[]\n"]]);
+  for (const name of ["web", "desktop"]) {
+    const dir = path.join("profiles", name);
+    await fs.mkdir(path.join(home, dir), { recursive: true });
+    original.set(path.join(dir, "package.json"), '{ "private": true }\r\n');
+    original.set(path.join(dir, "cordis.patch.yml"), name === "web" ? "[]\n" : "[{id: existing}]\r\n");
+  }
+  for (const [file, text] of original) await fs.writeFile(path.join(home, file), text);
+  const before = (await fs.readdir(home, { recursive: true })).sort();
+  await assert.rejects(runCli(["--dsh-home", home, "--plugin-home", path.join(home, "plugin")]), /overlay/);
+  assert.deepEqual((await fs.readdir(home, { recursive: true })).sort(), before);
+  for (const [file, text] of original) assert.deepEqual(await fs.readFile(path.join(home, file)), Buffer.from(text));
+});
+
 test("DSH rejects an unsupported web overlay before copying the plugin or changing the profile", async t => {
   const { runCli } = await import(new URL("cli.js", plugin));
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "bc-flow-test-"));
