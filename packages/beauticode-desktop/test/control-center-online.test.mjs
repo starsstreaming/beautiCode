@@ -58,13 +58,22 @@ test("B04: DSH gallery.installSkin and Codex online-install succeed with offline
   const { createConsoleHost } = await import("../../adapter-codex/dist/console-host.js");
   const codexRoot = path.join(dir, "codex");
   const codexImported = [];
+  const mkdir = fsp.mkdir;
+  let invitationWrites = 0;
+  t.mock.method(fsp, "mkdir", async (target, ...args) => {
+    if (path.basename(String(target)) === "star-invitation") {
+      invitationWrites++;
+      throw new Error("An offline fixture must not claim a real invitation");
+    }
+    return mkdir(target, ...args);
+  });
   const consoleHost = createConsoleHost({
     dataRoot: codexRoot,
     status: async () => ({ manifest: { background: null }, muted: true, themeId: null }),
     listSavedThemes: async () => [],
     applyAndSaveTheme: async (input, name) => {
       codexImported.push({ input, name });
-      return { ok: true, theme: { id: "cx-1", name }, backgroundChanged: true };
+      return { ok: true, theme: { id: "cx-1", name } };
     },
     useSavedTheme: async () => ({ ok: true }),
     apply: async () => ({ ok: true }),
@@ -75,6 +84,7 @@ test("B04: DSH gallery.installSkin and Codex online-install succeed with offline
     payload: { id: "skin-12345678" },
   });
   assert.equal(codexRes.ok, true);
+  assert.equal(invitationWrites, 0);
   assert.equal(codexImported.length, 1);
   assert.equal(codexImported[0].input.provenance.sourceSkinId, "skin-12345678");
   // Model an abort precisely at the transition from streaming to applying.
