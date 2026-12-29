@@ -85,6 +85,29 @@ test('large previews use unique server-validated delivery ids and reject missing
 });
 
 
+test("an array cannot bypass a busy installer or dispatch a different repair action", async t => {
+  const { acquireFileLock } = await import('../dist/file-lock.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-reserved-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const seen = [];
+  const cc = createControlCenterBackend({ host: 'codex', repairRoot: root,
+    loadDesktopModules: async () => ({
+      executeRepairAction: async request => { seen.push(request); return { ok: true }; },
+    }),
+    spawnDetached: () => { seen.push('spawn'); throw new Error('unexpected'); },
+  });
+  const lease = await acquireFileLock(path.join(root, 'worker.lock'));
+  try {
+    for (const action of ['install-host', ['install-host'], ['install-all'], {}, null]) {
+      const reply = await cc.handle({ action: 'repair', payload: { host: 'cursor', action } });
+      assert.equal(reply.ok, false);
+    }
+    assert.deepEqual(seen, []);
+  } finally { await lease.release(); }
+  assert.equal((await cc.handle({ action: 'repair', payload: { action: 'install-host', host: 'cursor' } })).ok, true);
+  assert.deepEqual(seen, [{ action: 'install-host', host: 'cursor' }]);
+});
+
 test("DSH only delegates its own repair requests", async () => {
   const seen = [];
   const cc = createControlCenterBackend({host: "dsh", loadDesktopModules: async () => ({

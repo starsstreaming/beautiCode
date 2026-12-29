@@ -102,7 +102,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
     callCtx?: { signal?: AbortSignal; pickMedia?: ControlCenterHostAdapter["pickMedia"]; attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean> },
   ): Promise<Record<string, unknown>> {
     const pickMedia = callCtx?.pickMedia ?? adapter.pickMedia;
-    const action = String(rawRequest.action || "");
+    const action = typeof rawRequest.action === "string" ? rawRequest.action : "";
     const payload =
       rawRequest.payload && typeof rawRequest.payload === "object" && !Array.isArray(rawRequest.payload)
         ? (rawRequest.payload as Record<string, unknown>)
@@ -116,7 +116,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
       }
       // The DSH HTTP bridge can display other hosts, but cannot administer them.
       if (adapter.host === "dsh" && (
-        (action === "repair" && (payload.host !== "dsh" || String(payload.action) === "install-all")) ||
+        (action === "repair" && (payload.host !== "dsh" || payload.action === "install-all")) ||
         (["edit", "relink", "recover"].includes(action) && payload.host && payload.host !== "dsh")
       )) return { ok: false, error: "请在目标宿主内执行此操作。" };
       if (action === "library") {

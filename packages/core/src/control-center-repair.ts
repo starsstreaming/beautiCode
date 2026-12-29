@@ -86,8 +86,15 @@ export function createRepairHandler(adapter: ControlCenterHostAdapter,
       return { ok: true, receipt: adapter.host === "dsh" ? null : await readRepairReceipt() };
     }
     if (action !== "repair") return {ok:false, error:"未知修复操作。"};
-    if (payload.action !== "install-all" && payload.action !== "install-host") return execute(payload);
-    if (payload.action === "install-host" && !isHostId(payload.host)) return {ok:false, error:"请选择修复目标。"};
+    const requested = payload.action;
+    if (typeof requested !== "string" ||
+        !["install-all", "install-host", "quick-launch", "backup", "backup-config"].includes(requested)) {
+      return { ok: false, error: "不支持的修复动作。" };
+    }
+    const normalized = requested === "backup" ? "backup-config" : requested;
+    const host = isHostId(payload.host) ? payload.host : undefined;
+    if (normalized !== "install-all" && normalized !== "install-host") return execute(normalized, host);
+    if (normalized === "install-host" && !host) return {ok:false, error:"请选择修复目标。"};
     // All hosts share the installer. Hold the lease through receipt publication
     // and spawn confirmation, or through completion for in-process installs.
     const lease = await reserve();
@@ -102,19 +109,13 @@ export function createRepairHandler(adapter: ControlCenterHostAdapter,
       const worker = await reserve("worker.lock");
       if (!worker) return busy;
       await worker.release();
-      return await execute(payload);
+      return await execute(normalized, host);
     } finally {
       await lease.release();
     }
   };
 
-  async function execute(payload: Record<string, unknown>) {
-      const repairAct = String(payload.action || "");
-      if (!["install-all", "install-host", "quick-launch", "backup", "backup-config"].includes(repairAct)) {
-        return { ok: false, error: "不支持的修复动作。" };
-      }
-      const normalizedAct = repairAct === "backup" ? "backup-config" : repairAct;
-      const targetHost = isHostId(payload.host) ? payload.host : undefined;
+  async function execute(normalizedAct: string, targetHost?: ControlCenterHostId) {
       // Repairing the currently running host (or install-all) restarts our own guardian process.
       // Spawn the CLI detached so the install finishes cleanly without hanging this RPC.
       const restartsSelf =
