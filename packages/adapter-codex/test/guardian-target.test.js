@@ -71,6 +71,26 @@ test("a conflicting full runtime path at final inspection cancels the stop", asy
   assert.equal(result.status, "uncertain");
 });
 
+test("quoted and padded custom paths cannot hide a conflicting interpreter", async () => {
+  const old = "C:\\Old Tools\\custom-node.exe";
+  const configured = env.BEAUTICODE_NODE_PATH;
+  for (const [value, executablePath, token] of [
+    ['"' + configured + '"', old, '"' + old + '"'],
+    ["  " + configured + "  ", old, '"' + old + '"'],
+    [configured, '"' + old + '"', "custom-node.exe"],
+  ]) {
+    const commandLine = token + ' "' + script + '"';
+    const signals = [];
+    const result = await stopInstalledCodexGuardiansVerified(home, home, {
+      platform: "win32", env: { BEAUTICODE_NODE_PATH: value }, excludePids: [], timeoutMs: 0,
+      listProcesses: () => [{ pid: 331, executablePath, commandLine, createdAtMs: 1200 }],
+      killProcess: pid => { signals.push(pid); },
+    });
+    assert.deepEqual(signals, []);
+    assert.equal(result.status, "uncertain");
+  }
+});
+
 test("both locks survive an interpreter move until there is independent evidence of PID reuse", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-runtime-moved-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
