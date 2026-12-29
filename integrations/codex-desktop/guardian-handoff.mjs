@@ -146,6 +146,7 @@ export async function handoffCodexGuardian(opts) {
 
     await opts.beforeStop?.();
     const stopResult = await stopInstalledCodexGuardiansVerified(helperHome, stableHostRoot, {
+      onStopped: opts.onStopped,
       extraRoots,
       timeoutMs,
       pollIntervalMs,
@@ -242,10 +243,23 @@ export async function handoffCodexGuardian(opts) {
 
     const markPending = () => writePendingHandoff(handoffStatePath, {now, windowMs: pendingHandoffMs});
     let writtenHandoff;
+    const start = async () => {
+      writtenHandoff = await markPending();
+      // Only an explicit refusal proves that no child was created. A thrown
+      // error may instead mean that an already running child lost its reply.
+      if (await startGuardian() !== false) return;
+      if (writtenHandoff) {
+        if ((await readPendingHandoff(handoffStatePath))?.nonce !== writtenHandoff.nonce) {
+          throw new Error("守护启动记录已改变，未自动恢复");
+        }
+        await fs.unlink(handoffStatePath);
+        writtenHandoff = null;
+      }
+      throw new Error("无法创建 Codex 守护进程");
+    };
     try {
       await activateRuntime?.();
-      writtenHandoff = await markPending();
-      await startGuardian();
+      await start();
     } catch (error) {
       // A failed spawn may already have created a child. Leave its pending
       // guard intact and never start another process in that case.
@@ -265,8 +279,7 @@ export async function handoffCodexGuardian(opts) {
               throw new Error("无法确认守护已退出，未自动恢复");
             }
             await opts.verifyPrevious?.();
-            await markPending();
-            await startGuardian();
+            await start();
           }
         } catch (rollback) {
           throw new AggregateError([error, rollback], `${error.message}；恢复未完成：${rollback.message}`);

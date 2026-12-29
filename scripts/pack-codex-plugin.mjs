@@ -20,6 +20,7 @@ const PLUGIN_FILES = [
   "guardian-lock.mjs",
   "guardian-handoff.mjs",
   "windows-upgrade.mjs",
+  "linux-upgrade.mjs",
   "task-wiring.mjs",
   "health.mjs",
   "quick-launch.mjs",

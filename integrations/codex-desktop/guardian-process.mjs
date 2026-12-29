@@ -379,7 +379,10 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
         }
         try {
           const outcome = await killProcess(row.pid, row);
-          if (outcome == null || outcome.status === "terminated") stoppedPids.push(row.pid);
+          if (outcome == null || outcome.status === "terminated") {
+            stoppedPids.push(row.pid);
+            opts.onStopped?.(row);
+          }
           if (outcome && outcome.status === "unverified") {
             return {
               status: "uncertain",
