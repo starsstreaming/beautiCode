@@ -249,3 +249,16 @@ test("an interrupted pointer update recovers only an exited owner's claim", t =>
   assert.equal(writeControlCenterPackagePointer(options), null);
   assert.equal(fs.readFileSync(foreign, "utf8"), "retain");
 });
+
+test("an abandoned empty pointer lock is recoverable without taking a fresh claim", t => {
+  const { home, options, pointer, act } = fixture(t);
+  const lock = path.join(home, "beautiCode", ".control-center-package.lock");
+  fs.mkdirSync(lock, { recursive: true });
+  assert.equal(writeControlCenterPackagePointer(options), null);
+  assert.deepEqual(fs.readdirSync(lock), []);
+  const old = new Date(Date.now() - 120_000);
+  fs.utimesSync(lock, old, old);
+  act("dsh", "install");
+  assert.ok(fs.existsSync(pointer));
+  assert.ok(!fs.existsSync(lock));
+});
