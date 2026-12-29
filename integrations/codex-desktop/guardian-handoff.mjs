@@ -129,7 +129,7 @@ export async function handoffCodexGuardian(opts) {
       if (handoffStatePath) {
         const pending = await readPendingHandoff(handoffStatePath);
         if (pending) {
-          if (preLease.status === "absent" && now() < pending.expiresAtMs) {
+          if (preLease.status !== "owned" && now() < pending.expiresAtMs) {
             return {
               started: false,
               status: "blocked",
@@ -171,6 +171,10 @@ export async function handoffCodexGuardian(opts) {
 
     if (namespaceLock) {
       await recoverStaleCodexLock(namespaceLock, roots, lockProbes).catch(() => false);
+      if (await fs.lstat(namespaceLock).then(() => true, error => error.code !== "ENOENT")) {
+        return { started: false, status: "uncertain", reason: "injector-lease-present",
+          stoppedPids: stopResult.stoppedPids, remaining: [] };
+      }
     }
 
     if (guardianLock) {
@@ -217,6 +221,7 @@ export async function handoffCodexGuardian(opts) {
     // reclaiming stale locks, and fail closed if enumeration breaks.
     const verifyIdle = () => stopInstalledCodexGuardiansVerified(helperHome, stableHostRoot, {
       extraRoots,
+      inspectOnly: true,
       timeoutMs: 0,
       pollIntervalMs,
       platform,
@@ -225,9 +230,6 @@ export async function handoffCodexGuardian(opts) {
       sleep,
       listProcesses,
       inspectProcess,
-      killProcess: () => {
-        throw new Error("unexpected kill during pre-launch recheck");
-      },
       excludePids,
     });
     const recheck = await verifyIdle();
@@ -263,11 +265,6 @@ export async function handoffCodexGuardian(opts) {
     } catch (error) {
       // A failed spawn may already have created a child. Leave its pending
       // guard intact and never start another process in that case.
-      if (writtenHandoff && !opts.rollbackRuntime && handoffStatePath) {
-        if ((await readPendingHandoff(handoffStatePath))?.nonce === writtenHandoff.nonce) {
-          await fs.rm(handoffStatePath, { force: true }).catch(() => {});
-        }
-      }
       if (opts.rollbackRuntime && !writtenHandoff) {
         try {
           const canResume = await opts.rollbackRuntime();
