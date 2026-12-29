@@ -241,7 +241,7 @@ export function extractExecutedEntrypoint(commandLine, executablePath = "", opts
         i += 1;
         break;
       }
-      if (NODE_NON_SCRIPT_FLAGS.has(arg)) return null;
+      if (NODE_NON_SCRIPT_FLAGS.has(arg.split("=", 1)[0])) return null;
       if (NODE_VALUE_FLAGS.has(arg)) {
         i += 2;
         continue;
