@@ -74,14 +74,20 @@ function doctorLevel(code) {
   return { level: "bad", label: "需要修复" };
 }
 
+function summarizeDoctor(rows) {
+  const installed = rows.filter((r) => !["NOT_INSTALLED", "UNSUPPORTED"].includes(r.code));
+  const counts = {ok: 0, bad: 0, warn: 0, muted: 0};
+  for (const row of installed) counts[doctorLevel(row.code).level]++;
+  const level = !installed.length ? "muted" : counts.bad ? "bad" : counts.warn || counts.muted ? "warn" : "ok";
+  const label = !installed.length ? "未检测到支持的客户端" : counts.bad ? "有项目需要处理"
+    : counts.warn ? "有客户端待复查" : counts.muted ? "有客户端功能受限" : "环境状态良好";
+  return {total: installed.length, counts, level, label};
+}
+
 function updateHealthDot() {
-  if (!state.doctor?.hosts) { healthDot.hidden = true; return; }
-  const active = state.doctor.hosts.filter((h) => !["NOT_INSTALLED", "UNSUPPORTED", "CLIENT_CDP_DISABLED"].includes(h.code));
-  const bad = active.some((h) => doctorLevel(h.code).level === "bad");
-  const currentHost = active.find((h) => h.host === CFG.host);
-  const warn = Boolean(currentHost && doctorLevel(currentHost.code).level === "warn");
-  healthDot.hidden = false;
-  healthDot.dataset.level = bad ? "bad" : warn ? "warn" : "ok";
+  const result = summarizeDoctor(state.doctor?.hosts || []);
+  healthDot.hidden = result.level === "muted";
+  healthDot.dataset.level = result.level;
 }
 
 function renderDoctor() {
@@ -91,18 +97,19 @@ function renderDoctor() {
     return;
   }
   const rows = [...(state.doctor.hosts || [])].sort((a, b) => (a.host === CFG.host ? -1 : b.host === CFG.host ? 1 : 0));
-  const installed = rows.filter((r) => !["NOT_INSTALLED", "UNSUPPORTED"].includes(r.code));
-  const okCount = installed.filter((r) => doctorLevel(r.code).level === "ok").length;
-  const issueCount = installed.filter((r) => doctorLevel(r.code).level === "bad").length;
+  const {total, counts, level, label} = summarizeDoctor(rows);
 
   const summary = document.createElement("div");
   summary.className = "bcc-doctor-summary";
   summary.innerHTML =
     '<div>' +
-      '<strong>已检测到 ' + installed.length + ' 个客户端 · ' + okCount + ' 个健康' + (issueCount ? ' · ' + issueCount + ' 个需修复' : '') + '</strong>' +
+      '<strong>已检测到 ' + total + ' 个客户端 · ' + counts.ok + ' 个健康' +
+        (counts.bad ? ' · ' + counts.bad + ' 个需修复' : '') +
+        (counts.warn ? ' · ' + counts.warn + ' 个待复查' : '') +
+        (counts.muted ? ' · ' + counts.muted + ' 个受限' : '') + '</strong>' +
       '<div style="font-size:12px;color:var(--bcc-muted);margin-top:2px">beautiCode ' + esc(state.doctor.version || "") + ' · Node ' + esc(state.doctor.node || "") + ' · ' + esc(state.doctor.platform || "") + '</div>' +
     '</div>' +
-    '<span class="bcc-status-pill" data-level="' + (issueCount ? "bad" : "ok") + '">' + (issueCount ? '发现可一键修复项' : '环境状态良好') + '</span>';
+    '<span class="bcc-status-pill" data-level="' + level + '">' + label + '</span>';
   docWrap.appendChild(summary);
 
   const grid = document.createElement("div");
