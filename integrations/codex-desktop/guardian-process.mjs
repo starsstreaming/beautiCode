@@ -1,4 +1,4 @@
-import { NODE_EXE_RE, POWERSHELL_EXE_RE, CREATED_AT_MATCH_TOLERANCE_MS, WINDOWS_CIM_TIMEOUT_MS, WINDOWS_KILL_TIMEOUT_MS, MANAGED_SCRIPT_BASENAMES, basenameAny, configuredNodeExecutables, extractExecutedEntrypoint, isCodexManagedProcess } from "./guardian-command.mjs";
+import { NODE_EXE_RE, POWERSHELL_EXE_RE, CREATED_AT_MATCH_TOLERANCE_MS, WINDOWS_CIM_TIMEOUT_MS, WINDOWS_KILL_TIMEOUT_MS, MANAGED_SCRIPT_BASENAMES, basenameAny, configuredNodeExecutables, extractExecutedEntrypoint, hasUnverifiedCodexInterpreter, isCodexManagedProcess } from "./guardian-command.mjs";
 import { linuxArgv, hasUnreadableProcessText, linuxProcessCreatedAtMs, defaultInspectProcess } from "./guardian-lock.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -130,6 +130,11 @@ function filterManagedGuardianRows(rows, roots, { platform = process.platform, e
       matched.push(row);
       continue;
     }
+    if (hasUnverifiedCodexInterpreter(row.commandLine, roots, {
+      platform, extraNodes, argv: row.argv, executablePath: row.executablePath, includeWatchHost: true,
+    })) {
+      throw new Error("process-identity-unverified");
+    }
     if (isUnreadableAmbiguousRow(row, extraNodes, platform)) {
       throw new Error("unreadable-process-enumeration");
     }
@@ -250,10 +255,13 @@ async function verifyRowIdentityBeforeKill(row, roots, { platform, env = process
   ) {
     return { status: "uncertain", reason: "process-identity-unverified" };
   }
-  if (
-    !createdAtMatches(row.createdAtMs, liveCreatedAtMs) ||
-    !isCodexManagedProcess(liveRow, roots, { platform, env })
-  ) {
+  if (!createdAtMatches(row.createdAtMs, liveCreatedAtMs)) {
+    return { status: "mismatch", reason: "pid-reused-before-kill" };
+  }
+  if (!isCodexManagedProcess(liveRow, roots, { platform, env })) {
+    if (hasUnverifiedCodexInterpreter(liveRow.commandLine, roots, {
+      platform, env, argv: liveRow.argv, executablePath: liveRow.executablePath, includeWatchHost: true,
+    })) return { status: "uncertain", reason: "process-identity-unverified" };
     return { status: "mismatch", reason: "pid-reused-before-kill" };
   }
   return { status: "verified" };
@@ -348,8 +356,9 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
       const matched = filterManagedGuardianRows(rows, roots, { platform, env, excludePids });
       for (const row of matched) observed.set(row.pid, row.createdAtMs);
       return { ok: true, matched };
-    } catch {
-      return { ok: false, reason: "enumeration-failed" };
+    } catch (error) {
+      const reason = error?.message === "process-identity-unverified" ? error.message : "enumeration-failed";
+      return { ok: false, reason };
     }
   };
 

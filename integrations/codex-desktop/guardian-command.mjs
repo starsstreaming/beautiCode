@@ -176,7 +176,7 @@ function classifyInterpreterName(exe, extraNodes = null, platform = process.plat
     const key = isWindowsStylePath(exe, platform) ? base.toLowerCase() : base;
     // A bare process name can be all a probe returned. A full path must
     // match the configured location, even if the basename is identical.
-    if (key && base === exe && extraNodes.names.has(key)) return "node";
+    if (key && extraNodes.names.has(key)) return base === exe ? "node" : "unverified-node";
   }
   return null;
 }
@@ -236,7 +236,7 @@ export function extractExecutedEntrypoint(commandLine, executablePath = "", opts
   if (!parsed) return null;
   const { kind, rest } = parsed;
 
-  if (kind === "node") {
+  if (kind === "node" || kind === "unverified-node") {
     let i = 0;
     while (i < rest.length) {
       const arg = rest[i].value;
@@ -258,7 +258,9 @@ export function extractExecutedEntrypoint(commandLine, executablePath = "", opts
     const found = readScriptToken(rest, i, [".mjs", ".js", ".cjs"]);
     if (!found) return null;
     const trailing = rest.slice(found.nextIndex).map((item) => item.value);
-    return { kind, script: found.script, args: trailing };
+    // A bare argv[0] cannot override a conflicting full path from the OS.
+    const probed = classifyInterpreterName(executablePath, opts.extraNodes, opts.platform);
+    return { kind: probed === "unverified-node" ? probed : kind, script: found.script, args: trailing };
   }
 
   if (kind === "powershell") {
@@ -362,6 +364,20 @@ export function parseCodexLockOwner(raw) {
   } catch {
     return null;
   }
+}
+
+// A custom Node executable may have moved since the running version started.
+// This evidence can block a handoff, but must never authorize termination.
+export function hasUnverifiedCodexInterpreter(commandLine, helperHomes, opts = {}) {
+  const roots = normalizeRootList(helperHomes);
+  const extraNodes = opts.extraNodes ?? configuredNodeExecutables(roots, opts.env, opts.platform);
+  if (!extraNodes.names.size) return false;
+  const entry = extractExecutedEntrypoint(commandLine, opts.executablePath, {
+    argv: opts.argv, extraNodes, platform: opts.platform,
+  });
+  if (entry?.kind !== "unverified-node" || entry.args.includes("--quick-launch")) return false;
+  const names = opts.includeWatchHost ? ["watch-host.mjs", "codex-watchdog.mjs"] : ["codex-watchdog.mjs"];
+  return isManagedScriptUnderRoots(entry.script, roots, names, { allowVersioned: true, platform: opts.platform });
 }
 
 export function isCodexHelperCommand(commandLine, helperHome, opts = {}) {
