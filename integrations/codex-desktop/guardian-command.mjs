@@ -203,6 +203,14 @@ function consumeExecutableTokens(tokens, executablePath = "", extraNodes = null,
   }
   const hintedKind = classifyInterpreterName(executablePath, extraNodes, platform);
   if (hintedKind) {
+    // A text-only Linux probe may have joined argv with spaces. Consume a
+    // multi-token prefix only when the executable itself confirms it.
+    if (platform === "linux" && !tokens[0].quoted && executablePath.startsWith("/")) {
+      const parts = executablePath.split(/\s+/);
+      if (parts.length > 1 && parts.every((s, i) => tokens[i]?.value === s && !tokens[i].quoted)) {
+        return { kind: hintedKind, exe: executablePath, rest: tokens.slice(parts.length) };
+      }
+    }
     return { kind: hintedKind, exe: executablePath, rest: tokens.slice(1) };
   }
   return null;
