@@ -237,8 +237,8 @@ async function verifyRowIdentityBeforeKill(row, roots, { platform, env = process
   const liveArgv = Array.isArray(live?.argv ?? live?.Argv) ? (live.argv ?? live.Argv) : undefined;
   const liveRow = {
     pid: row.pid,
-    name: String(live?.name ?? live?.Name ?? row.name ?? ""),
-    executablePath: String(live?.executablePath ?? live?.ExecutablePath ?? row.executablePath ?? ""),
+    name: String(live?.name ?? live?.Name ?? ""),
+    executablePath: String(live?.executablePath ?? live?.ExecutablePath ?? ""),
     commandLine: String(live?.commandLine ?? live?.CommandLine ?? ""),
     ...(liveArgv ? { argv: liveArgv } : {}),
     createdAtMs: liveCreatedAtMs,
@@ -328,6 +328,7 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
   const excludePids = new Set(opts.excludePids ?? [process.pid]);
   const deadline = now() + timeoutMs;
   const handledKeys = new Set();
+  const observed = new Map();
   const stoppedPids = [];
 
   const scan = async () => {
@@ -336,10 +337,17 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
       if (!Array.isArray(rows)) {
         return { ok: false, reason: "enumeration-invalid" };
       }
-      return {
-        ok: true,
-        matched: filterManagedGuardianRows(rows, roots, { platform, env, excludePids }),
-      };
+      for (const input of rows) {
+        const row = normalizeProcessRow(input);
+        if (!row || !observed.has(row.pid)) continue;
+        if (row.createdAtMs == null ||
+            (createdAtMatches(observed.get(row.pid), row.createdAtMs) && !row.commandLine.trim())) {
+          return { ok: false, reason: "process-identity-unverified" };
+        }
+      }
+      const matched = filterManagedGuardianRows(rows, roots, { platform, env, excludePids });
+      for (const row of matched) observed.set(row.pid, row.createdAtMs);
+      return { ok: true, matched };
     } catch {
       return { ok: false, reason: "enumeration-failed" };
     }
