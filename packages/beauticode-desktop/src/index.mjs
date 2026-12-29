@@ -169,6 +169,11 @@ export function helpText(cliName = "beauticode-desktop", platform = process.plat
     ...(cliName === "beauticode-desktop" ? [
       "      beauticode-desktop doctor --ui [--host <宿主>] [--root <独立宿主目录>]  本机只读诊断页（始终诊断全部六宿主；--host 仅选择主题库，默认 codex）",
       "      beauticode-desktop themes --help  主题管理、备份、恢复及修复",
+      "",
+      "首次安装后请手动连接宿主。以下安装命令会写入当前用户的启动项。",
+      "全局安装后：beauticode-desktop all install",
+      "项目内安装后：npm exec -- beauticode-desktop all install",
+      "检查安装结果：beauticode-desktop all status",
     ] : []),
     "",
     "宿主：dsh、codex、workbuddy、cursor、doubao、doubaowork",

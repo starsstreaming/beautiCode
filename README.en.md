@@ -160,6 +160,8 @@ npm install -g beauticode-desktop --foreground-scripts
 beauticode-desktop all install
 ```
 
+If npm skips the installation reminder, run `beauticode-desktop --help` to see the setup steps. The second command creates startup entries for the current user. Check the result with `beauticode-desktop all status`.
+
 `all install` detects clients installed on your computer, sets up their background integration one by one, and creates Start menu shortcuts with background support for detected clients. It does not start the clients for you. For a client enabling CDP for the first time, launch it once using the new shortcut.
 
 ### Linux (x64, source preview)

@@ -92,6 +92,8 @@ npm install -g beauticode-desktop --foreground-scripts
 beauticode-desktop all install
 ```
 
+若 npm 没有显示安装提示，用 `beauticode-desktop --help` 查看接入步骤。第二条命令会写入当前用户的启动项。完成后运行 `beauticode-desktop all status` 检查安装结果。
+
 ### Linux
 
 
