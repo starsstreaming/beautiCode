@@ -11,6 +11,15 @@ const home = "C:\\beautiCode\\codex-plugin";
 const script = home + "\\versions\\v-123\\codex-watchdog.mjs";
 const env = { BEAUTICODE_NODE_PATH: "C:\\tools\\custom-node.exe" };
 
+test("the configured stable interpreter remains recognizable by its absolute path", () => {
+  const interpreter = "C:\\Tools with spaces\\my-runtime.exe";
+  const opts = { platform: "win32", env: { BEAUTICODE_STABLE_NODE_PATH: interpreter } };
+  const matches = exe => isCodexGuardianCommand('"' + exe + '" "' + script + '"', [home], opts);
+  assert.equal(matches(interpreter), true);
+  assert.equal(matches("C:\\other\\my-runtime.exe"), false);
+  assert.equal(matches("C:\\other\\other.exe"), false);
+});
+
 test("the injector uses the creation time from the same probe as the command", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-probe-generation-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
