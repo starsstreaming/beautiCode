@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { withPointerLock } from "./control-pointer-lock.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -17,11 +18,41 @@ function dshOwner(options) {
   return crypto.createHash("sha256").update(process.platform === "win32" ? dir.toLowerCase() : dir).digest("hex");
 }
 
-function owners({ dshOwners = [] }) {
-  if (!Array.isArray(dshOwners) || !dshOwners.every(id => typeof id === "string" && /^[0-9a-f]{64}$/.test(id))) {
-    return null;
+const generation = value => typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+
+function owners(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const { dshOwners = [], dshGenerations: ids, installationId } = record;
+  if (installationId !== undefined && !generation(installationId)) return null;
+  if (!Array.isArray(dshOwners) || new Set(dshOwners).size !== dshOwners.length ||
+      !dshOwners.every(id => typeof id === "string" && /^[0-9a-f]{64}$/.test(id))) return null;
+  // Earlier v1 pointers have only the array. Never infer an unchanged
+  // registration across an install if the original identity is missing.
+  if (ids !== undefined && (!installationId || !ids || typeof ids !== "object" ||
+      Array.isArray(ids) || Object.keys(ids).length !== dshOwners.length ||
+      new Set(Object.values(ids)).size !== dshOwners.length ||
+      !dshOwners.every(id => generation(ids[id])))) return null;
+  return new Map(dshOwners.map(id => [id, ids?.[id]]));
+}
+
+function packageFields({ dshOwners, dshGenerations, installationId, updatedAt, ...fields }) {
+  return fields;
+}
+
+function compatibleUpdate(previous, before, record, active, owner) {
+  if (previous.schema !== CONTROL_CENTER_POINTER_SCHEMA || !generation(previous.installationId) ||
+      !isDeepStrictEqual(packageFields(previous), packageFields(record))) return false;
+  if (previous.installationId === record.installationId) {
+    // A removal can only subtract registrations, including the last DSH
+    // owner while an unrelated desktop host is also being uninstalled.
+    return previous.updatedAt === record.updatedAt && active.size < before.size &&
+      [...active].every(([id, token]) => before.has(id) && before.get(id) === token);
   }
-  return new Set(dshOwners);
+  // A concurrent install may register a different home. Only retire the
+  // exact home captured before the child ran, never a reinstallation of it.
+  return owner && before.get(owner) && before.get(owner) === active.get(owner) &&
+    typeof record.updatedAt === "string" && Number.isFinite(Date.parse(record.updatedAt));
 }
 
 // Windows may preserve different spellings of the same local path. Verify
@@ -50,7 +81,7 @@ function publishPointer(file, payload) {
   }
 }
 
-/** Capture ownership before the child runs. Only its successful caller may retire this exact record. */
+/** Capture ownership before the child runs. Recheck it under the lock after a successful uninstall. */
 export function preparePointerRemoval(options) {
   const root = beauticodeLocalRoot(options);
   const dir = path.join(root, "control-center");
@@ -83,15 +114,14 @@ export function preparePointerRemoval(options) {
           const active = owners(record);
           if (!active) return false;
           if (latest.dev !== st.dev || latest.ino !== st.ino || text !== raw) {
-            // Other removals retain the install generation and only subtract
-            // owners. An install, even of this same home, starts a new one.
-            if (!owner || !active.has(owner) || !p.installationId ||
-                active.size >= before.size || [...active].some(id => !before.has(id)) ||
-                JSON.stringify({ ...record, dshOwners: p.dshOwners }) !== JSON.stringify(p)) return false;
+            if (!compatibleUpdate(p, before, record, active, owner)) return false;
           }
           const dropped = owner && active.delete(owner);
           if (stillUsed || active.size) {
-            if (dropped) publishPointer(file, { ...record, dshOwners: [...active] });
+            if (dropped) publishPointer(file, {
+              ...record, dshOwners: [...active.keys()],
+              ...(record.dshGenerations && { dshGenerations: Object.fromEntries(active) }),
+            });
             return false;
           }
           fs.unlinkSync(file);
@@ -178,7 +208,7 @@ export function writeControlCenterPackagePointer(options = {}) {
     return withPointerLock(root, () => {
       if (!ensureDir(dir)) return null;
       const existing = fs.lstatSync(pointerFile, { throwIfNoEntry: false });
-      let active = new Set();
+      let active = new Map();
       if (existing) {
         if (!existing.isFile() || existing.nlink !== 1 || existing.size > 65_536) return null;
         const previous = JSON.parse(fs.readFileSync(pointerFile, "utf8"));
@@ -186,11 +216,14 @@ export function writeControlCenterPackagePointer(options = {}) {
         active = owners(previous);
         if (!active) return null;
       }
-      if (options.host === "dsh") active.add(dshOwner(options));
+      for (const [id, token] of active) {
+        if (!token) active.set(id, crypto.randomUUID());
+      }
+      if (options.host === "dsh") active.set(dshOwner(options), crypto.randomUUID());
       publishPointer(pointerFile, {
         schema: CONTROL_CENTER_POINTER_SCHEMA,
         installationId: crypto.randomUUID(),
-        ...(active.size ? { dshOwners: [...active] } : {}),
+        ...(active.size ? { dshOwners: [...active.keys()], dshGenerations: Object.fromEntries(active) } : {}),
         packageRoot: path.resolve(srcDir, ".."),
         srcDir,
         cliPath,

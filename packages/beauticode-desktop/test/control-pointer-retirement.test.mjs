@@ -316,6 +316,85 @@ test("a reinstall of the same home survives an overlapping removal even if a sec
   assert.ok(!fs.existsSync(pointer));
 });
 
+test("a second DSH install during uninstall keeps only the new profile registered", t => {
+  const { home, options, pointer, act } = fixture(t);
+  const second = { ...options, env: { ...options.env, DSH_HOME: path.join(home, "second") } };
+  act("dsh", "install");
+  const [first] = json(pointer).dshOwners;
+  runHostCommand("dsh", "uninstall", {
+    ...options, spawnSync() {
+      runHostCommand("dsh", "install", second);
+      assert.equal(json(pointer).dshOwners.length, 2);
+      return { status: 0 };
+    },
+  });
+  assert.equal(json(pointer).dshOwners.length, 1);
+  assert.ok(!json(pointer).dshOwners.includes(first));
+  runHostCommand("dsh", "uninstall", second);
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("the last desktop host can finish cleanup after a DSH removal", t => {
+  const { home, options, pointer, act } = fixture(t);
+  const marker = path.join(home, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "beauticode-cursor-runner.vbs");
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, "");
+  act("dsh", "install");
+  act("cursor", "install");
+  runHostCommand("cursor", "uninstall", {
+    ...options, spawnSync() {
+      act("dsh", "uninstall");
+      assert.deepEqual(json(pointer).dshOwners, []);
+      fs.unlinkSync(marker);
+      return { status: 0 };
+    },
+  });
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("a changed or damaged owner record cannot authorize cleanup", t => {
+  const { pointer, options, act } = fixture(t);
+  act("dsh", "install");
+  const original = json(pointer);
+  const [owner] = original.dshOwners;
+  for (const change of [
+    { dshGenerations: null }, { dshGenerations: {} },
+    { dshGenerations: { [owner]: "not-a-generation" } },
+    { dshGenerations: { ...original.dshGenerations, extra: original.installationId } },
+    { dshOwners: [owner, owner] },
+  ]) {
+    const bytes = JSON.stringify({ ...original, ...change });
+    fs.writeFileSync(pointer, bytes);
+    act("dsh", "uninstall");
+    assert.equal(fs.readFileSync(pointer, "utf8"), bytes);
+    assert.equal(writeControlCenterPackagePointer(options), null);
+  }
+});
+
+test("an overlapping install cannot transfer an uninstall to another package or an unversioned owner", t => {
+  const { home, options, pointer, act } = fixture(t);
+  const other = { ...options, env: { ...options.env, DSH_HOME: path.join(home, "second") } };
+  act("dsh", "install");
+  const first = json(pointer);
+  for (const legacy of [true, false]) {
+    const record = { ...first };
+    if (legacy) delete record.dshGenerations;
+    fs.writeFileSync(pointer, JSON.stringify(record));
+    let latest;
+    runHostCommand("dsh", "uninstall", {
+      ...options, spawnSync() {
+        runHostCommand("dsh", "install", other);
+        latest = json(pointer);
+        if (!legacy) latest.packageRoot = home;
+        fs.writeFileSync(pointer, JSON.stringify(latest));
+        return { status: 0 };
+      },
+    });
+    assert.equal(latest.dshOwners.length, 2);
+    assert.deepEqual(json(pointer), latest);
+  }
+});
+
 test("an abandoned empty pointer lock is recoverable without taking a fresh claim", t => {
   const { home, options, pointer, act } = fixture(t);
   const lock = path.join(home, "beautiCode", ".control-center-package.lock");
