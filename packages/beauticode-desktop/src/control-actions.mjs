@@ -222,6 +222,19 @@ export async function createEmergencyBackup(host, options = {}) {
   if (copied === 0) throw new Error("未找到可备份的本地配置文件。");
   return { ok: true, host, backupFiles: copied, message: `已创建离线配置文件备份（共 ${copied} 个文件），原配置未被修改。` };
 }
+// Exit 2 also covers CLI errors. Only accept a complete no-op receipt.
+function skippedInstall(result) {
+  if (result.code !== 2) return false;
+  try {
+    const report = JSON.parse(result.stdout);
+    return report.command === "install" && report.ok === false &&
+      Array.isArray(report.results) && report.results.length === HOSTS.length &&
+      HOSTS.every(host => report.results.some(row => row?.host === host && row.outcome === "skipped"));
+  } catch {
+    return false;
+  }
+}
+
 export async function executeRepairAction(request, deps = {}) {
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     throw new Error("无效的修复请求。");
@@ -242,7 +255,8 @@ export async function executeRepairAction(request, deps = {}) {
     });
     const result = await runAll();
     const diagnosis = await diagnose();
-    if (result.code !== 0) {
+    const outcome = classifyAllInstallOutcome(diagnosis);
+    if (result.code !== 0 && !(outcome.status === "all-skipped" && skippedInstall(result))) {
       const msg = "部分客户端配置或守护拉起未完全成功，请查看下方各宿主诊断结果。";
       return {
         ok: false,
@@ -254,7 +268,6 @@ export async function executeRepairAction(request, deps = {}) {
         diagnosis,
       };
     }
-    const outcome = classifyAllInstallOutcome(diagnosis);
     return { ...outcome, action, diagnosis };
   }
 

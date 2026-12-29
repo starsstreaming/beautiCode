@@ -24,6 +24,27 @@ test("Pure in-app scope: browser-manager launcher exports are absent from core a
   assert.equal("isLoopbackControlCenterUrl" in controlActions, false);
 });
 
+test("exit 2 for an entirely skipped install requires matching CLI and doctor results", async () => {
+  const names = ["codex", "workbuddy", "doubao", "doubaowork", "cursor", "dsh"];
+  const hosts = names.map(host => ({ host, code: "NOT_INSTALLED" }));
+  const skipped = names.map(host => ({ host, outcome: "skipped" }));
+  const run = (results, rows = hosts, code = 2) => controlActions.executeRepairAction(
+    { action: "install-all" }, {
+      runAllInstallAsync: async () => ({ code, stdout: JSON.stringify({ command: "install", ok: false, results }) }),
+      diagnose: async () => ({ hosts: rows }),
+    });
+  const result = await run(skipped);
+  assert.equal(result.status, "all-skipped");
+  assert.equal(result.guardianReady, false);
+  assert.deepEqual(result.skippedHosts, names);
+  for (const rows of [skipped.slice(1), [skipped[1], ...skipped.slice(1)], undefined,
+    [{ host: names[0], outcome: "failed" }, ...skipped.slice(1)]]) {
+    assert.equal((await run(rows)).status, "failed");
+  }
+  assert.equal((await run(skipped, hosts.slice(1))).status, "failed");
+  assert.equal((await run(skipped, hosts, 1)).status, "failed");
+});
+
 test("Review-1 rework: executeRepairAction classifies install-host and install-all from structured diagnosis, never claiming ready on GUARDIAN_FAILED", async () => {
   // 1. Codex review counterexample: installer exits code=0 with empty/non-Chinese stderr,
   //    but structured diagnosis reports GUARDIAN_FAILED -> MUST return ok:false & guardianReady:false!
