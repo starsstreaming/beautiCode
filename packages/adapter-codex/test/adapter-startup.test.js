@@ -356,7 +356,7 @@ test("Codex startup monitor detects new PIDs without privileged WMI events", () 
   assert.doesNotMatch(source, /Win32_ProcessStartTrace|Register-WmiEvent/);
   assert.match(source, /CreationDate/);
   assert.ok(
-    source.indexOf("$seen[$pidValue]=$true") >
+    source.indexOf("$seen[$pidValue]=$created") >
       source.indexOf("if(-not $cmd){continue}"),
   );
 });
