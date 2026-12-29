@@ -91,6 +91,22 @@ test("quoted and padded custom paths cannot hide a conflicting interpreter", asy
   }
 });
 
+test("a path with spaces in a Linux command probe uses only the observed executable prefix", async () => {
+  const executablePath = "/old tools/custom-node";
+  const scriptPath = "/app/codex-watchdog.mjs";
+  const probe = (commandLine, argv) => stopInstalledCodexGuardiansVerified("/app", "/app", {
+    platform: "linux", env: { BEAUTICODE_STABLE_NODE_PATH: "  /new tools/custom-node  " },
+    inspectOnly: true, excludePids: [], timeoutMs: 0,
+    listProcesses: () => [{ pid: 331, commandLine, argv, executablePath, createdAtMs: 1200 }],
+  });
+  const moved = executablePath + " " + scriptPath;
+  assert.equal((await probe(moved)).status, "uncertain");
+  assert.equal((await probe(moved, [executablePath, "other.js", scriptPath])).status, "stopped");
+  assert.equal((await probe(executablePath + " --eval 1 " + scriptPath)).status, "stopped");
+  assert.equal((await probe("/other tools/custom-node " + scriptPath)).status, "stopped");
+  assert.equal((await probe("/opt/audit.sh " + executablePath + " " + scriptPath)).status, "stopped");
+});
+
 test("both locks survive an interpreter move until there is independent evidence of PID reuse", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-runtime-moved-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
