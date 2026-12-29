@@ -33,14 +33,13 @@ export const CONTROL_CENTER_MAX_PAYLOAD_BYTES = 65_536;
 export function sanitizeControlCenterError(raw: unknown, fallback = "控制中心操作失败。"): string {
   const translated = toChineseErrorMessage(raw instanceof Error ? raw.message : String(raw ?? "")).trim();
   if (!translated) return fallback;
-  const firstLine = translated.split(/\r?\n/, 1)[0]?.trim() || "";
+  const firstLine = translated.split(/[\r\n\u2028\u2029]/, 1)[0]?.trim() || "";
   if (!firstLine) return fallback;
-  // Strip accidental absolute Windows/POSIX paths, file URLs, or bearer/token secrets.
+  // A path or quoted credential can contain spaces. Keep the diagnostic
+  // prefix without guessing which part of the suffix is safe to display.
   const scrubbed = firstLine
-    .replace(/file:\/\/\/\S+/gi, "[已隐藏路径]")
-    .replace(/(?:[A-Za-z]:\\|\\\\[^\s\\]+\\)[^\s"'<>|]+/g, "[已隐藏路径]")
-    .replace(/(?:\/(?:Users|home|var|tmp|etc|opt|Applications|private|Volumes)\/[^\s"'<>|]+)/g, "[已隐藏路径]")
-    .replace(/\b(?:Bearer|token|secret|apikey|api_key|password)\s*[=:]\s*\S+/gi, "[已脱敏]")
+    .replace(/(?:file:\/\/|\b[a-z]:[\\/]|\\\\|\/(?:Users|home|var|tmp|etc|opt|Applications|private|Volumes)\/).*$/i, "[已隐藏路径]")
+    .replace(/\b(?:Bearer\s+|(?:Bearer|token|secret|api[-_]?key|password)\s*[=:]).*$/i, "[已脱敏]")
     .slice(0, 240)
     .trim();
   return scrubbed || fallback;

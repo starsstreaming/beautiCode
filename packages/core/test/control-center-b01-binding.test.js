@@ -174,6 +174,23 @@ test("Review-2: binding payload enforces UTF-8 65,536 byte cap (ASCII & CJK) and
   );
 });
 
+test("redact path tails and Bearer credentials in both fields of a failed response", () => {
+  for (const detail of [
+    "C:\\Users\\Someone Else\\doc\\personal.png", "C:/Users/Someone Else/personal.png",
+    "\\\\server\\Shared Files\\personal.png", "/home/someone else/personal.png", "file:///tmp/one two/personal.png",
+    "Authorization: Bearer personal-credential", "bearer\tpersonal-credential", "Bearer = personal-credential",
+    "token=personal-credential", "password: 'one personal-credential'",
+  ]) {
+    const message = "Failed to load: " + detail;
+    const { payload } = finalizeControlCenterBindingResult({ ok: false, error: message, message });
+    for (const field of [payload.error, payload.message]) {
+      assert.doesNotMatch(field, /personal|someone|shared files/i);
+      assert.match(field, /Failed to load/);
+    }
+  }
+  assert.equal(sanitizeControlCenterError("请检查文件格式。"), "请检查文件格式。");
+});
+
 test("B01: real generated Control Center modal handles ok:false, success, partial diagnosis, buttons & concurrent IDs in headless browser", async (t) => {
   const modalScript = buildControlCenterModalScript({ host: "codex", transport: "binding" });
   const result = await runInHeadlessBrowser(
