@@ -146,6 +146,28 @@ browserTest('native shell backing stays transparent after sidebar and class chan
   assert.equal(await bg('#shell-plate'), opaque);
 });
 
+browserTest('missing Control Center keeps its retry notice visible in the Codex popup', async t => {
+  const { page, source } = await fixture(t);
+  await page.evaluate(() => {
+    document.querySelector('aside').innerHTML = '<nav><button data-sidebar-destination="builtin:sites">Sites</button></nav>';
+  });
+  await page.addScriptTag({ content: source.consoleSource });
+  const result = await page.evaluate(() => {
+    const pop = document.querySelector('#beauticode-console-pop');
+    document.querySelector('#beauticode-console .bc-trigger').click();
+    const visible = [];
+    for (const action of ['control-center', 'doctor']) {
+      pop.querySelector('[data-act="' + action + '"]').click();
+      visible.push(!pop.hidden && pop.innerText.includes('请稍后重试'));
+    }
+    let tab;
+    window.BeauticodeControlCenter = { open: opts => { tab = opts.tab; } };
+    pop.querySelector('[data-act="doctor"]').click();
+    return { visible, tab, closed: pop.hidden };
+  });
+  assert.deepEqual(result, { visible: [true, true], tab: 'doctor', closed: true });
+});
+
 browserTest('console follows the native Sites destination in the icon rail and expanded sidebar', async t => {
   const { page, source } = await fixture(t);
   await page.evaluate(() => {

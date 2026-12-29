@@ -768,8 +768,8 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   });
   pop.querySelector('[data-act="control-center"]').addEventListener("click", (event) => {
     event.stopPropagation();
-    setOpen(false);
     if (window.BeauticodeControlCenter) {
+      setOpen(false);
       window.BeauticodeControlCenter.open({ tab: "library" });
       return;
     }
@@ -777,8 +777,8 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   });
   pop.querySelector('[data-act="doctor"]').addEventListener("click", (event) => {
     event.stopPropagation();
-    setOpen(false);
     if (window.BeauticodeControlCenter) {
+      setOpen(false);
       window.BeauticodeControlCenter.open({ tab: "doctor" });
       return;
     }
