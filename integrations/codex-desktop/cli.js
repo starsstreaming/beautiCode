@@ -206,9 +206,9 @@ export async function waitForWindowsGuardian(runtime, options = {}) {
   throw new Error("Codex guardian 启动未确认，请检查后台进程及守护日志。");
 }
 
-function startIndependentWindows(starter) {
+export function startIndependentWindows(starter, run = execFileSync) {
   const script = buildGuardianLaunchScript(starter);
-  execFileSync(
+  run(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
     { stdio: "pipe", windowsHide: true, timeout: 12_000 },

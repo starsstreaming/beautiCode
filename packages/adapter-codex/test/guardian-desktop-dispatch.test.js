@@ -59,3 +59,16 @@ test("the launcher accepts only absolute paths that fit a single quoted file arg
     assert.throws(() => cli.buildGuardianLaunchScript(starter), /Invalid Codex guardian starter/);
   }
 });
+
+test("desktop dispatch passes one hidden, bounded, encoded script to PowerShell", () => {
+  const starter = "C:\\Workspace\\User’s folder\\start-watch.ps1";
+  const calls = [];
+  cli.startIndependentWindows(starter, (...args) => calls.push(args));
+  assert.equal(calls.length, 1);
+  const [exe, args, options] = calls[0];
+  assert.equal(exe, "powershell.exe");
+  assert.deepEqual(args.slice(0, -1), ["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+  assert.equal(Buffer.from(args.at(-1), "base64").toString("utf16le"), cli.buildGuardianLaunchScript(starter));
+  assert.equal(options.windowsHide, true);
+  assert.ok(options.timeout > 0);
+});
