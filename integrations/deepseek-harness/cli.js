@@ -437,9 +437,13 @@ async function removeWebPackageDep(webPackage) {
 }
 
 async function install(opts) {
-  const web = path.join(opts.dshHome, "profiles", "web");
   const overlays = [path.join(opts.dshHome, "cordis.patch.yml")];
-  if (fs.existsSync(path.join(web, "package.json"))) overlays.push(path.join(web, "cordis.patch.yml"));
+  // Both UI profiles share the installed plugin. Validate every existing
+  // overlay before changing that plugin or wiring the first profile.
+  for (const name of ["web", "desktop"]) {
+    const dir = path.join(opts.dshHome, "profiles", name);
+    if (await entryExists(path.join(dir, "package.json"))) overlays.push(path.join(dir, "cordis.patch.yml"));
+  }
   for (const file of overlays) {
     if (await entryExists(file)) checkOverlayForInstall(await fsp.readFile(file, "utf8"));
   }
