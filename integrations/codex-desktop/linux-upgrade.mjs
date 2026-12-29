@@ -50,6 +50,7 @@ export async function installLinuxRuntime({ runtime, portable, autostart, nodePa
   ];
   let previousXdg, previousEntry, previousIdentity;
   let stoppedPrevious = false, attempted = false, writingXdg = false;
+  const published = new Set();
   const beforeStop = async () => {
     await snapshot(autostart.file);
     previousXdg = autostart.assertAbsentOrOwned();
@@ -82,7 +83,7 @@ export async function installLinuxRuntime({ runtime, portable, autostart, nodePa
       try {
         const current = await snapshot(file);
         if (current.text === before.text) continue;
-        if (!attempted || current.text !== next) throw new Error("保留外部修改：" + path.basename(file));
+        if (!published.has(file) || current.text !== next) throw new Error("保留外部修改：" + path.basename(file));
         if (before.text === null) await fs.unlink(file);
         else {
           await portable.writeTextAtomic(file, before.text);
@@ -110,7 +111,7 @@ export async function installLinuxRuntime({ runtime, portable, autostart, nodePa
       activateRuntime: async () => {
         await verifyPrevious();
         attempted = true;
-        await portable.activateStableRuntime(runtime, { nodePath });
+        await portable.activateStableRuntime(runtime, { nodePath, onPublished: file => published.add(file) });
         if (autostart.assertAbsentOrOwned() !== previousXdg) throw new Error("自启动项已改变");
         writingXdg = previousXdg !== xdg;
         autostart.write(xdg);

@@ -7,7 +7,8 @@ import * as runtimeApi from "../../../scripts/portable-runtime.mjs";
 import { installWindowsRuntime } from "../../../integrations/codex-desktop/windows-upgrade.mjs";
 import { acquireUpgradeLock } from "../../../integrations/codex-desktop/lifecycle.mjs";
 
-for (const mode of ["starter", "run key", "refused", "external edit", "new guardian", "ambiguous spawn", "success"]) {
+for (const mode of ["starter", "run key", "refused", "external edit", "new guardian", "ambiguous spawn", "success",
+  "late run", "late starter", "unwritten pointer"]) {
   test("Windows activation under upgrade lock: " + mode, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-switch-"));
     t.after(() => fs.rm(root, {recursive:true, force:true}));
@@ -24,12 +25,21 @@ for (const mode of ["starter", "run key", "refused", "external edit", "new guard
       return r;
     };
     const old = await stage();
-    const portable = {...runtimeApi, activateStableRuntime: r =>
-      runtimeApi.activateStableRuntime(r, {runningCommands:()=>[]})};
+    const portable = {...runtimeApi, activateStableRuntime: (r,options) =>
+      runtimeApi.activateStableRuntime(r, {...options,runningCommands:()=>[]})};
     await portable.activateStableRuntime(old);
     await fs.writeFile(starter, "old starter");
     await fs.writeFile(old.launcher, "old launcher");
     const runtime = await stage();
+    const newStarter = runtimeApi.renderCodexStarter({ launcher: runtime.launcher });
+    const newRun = `powershell.exe -NoProfile -WindowStyle Hidden -File "${starter}"`;
+    if (mode === "unwritten pointer") {
+      portable.activateStableRuntime = async () => {
+        const pointer = { schema: runtimeApi.RUNTIME_SCHEMA, host: runtime.host, version: runtime.version, entrypoint };
+        await fs.writeFile(runtime.pointerPath, JSON.stringify(pointer, null, 2) + "\n");
+        throw Error("external activation");
+      };
+    }
     const current = async () => JSON.parse(await fs.readFile(old.pointerPath,"utf8")).version;
     const launches = [];
     let running = true, run = null;
@@ -60,7 +70,11 @@ for (const mode of ["starter", "run key", "refused", "external edit", "new guard
       platform:"win32", now:()=>time, sleep:async ms=>{time+=ms;},
       listProcesses:()=>running ? [{ProcessId:6047, Name:"node.exe",
         CommandLine:`node "${path.join(home,entrypoint)}"`, CreatedAtMs:time-5000}] : [],
-      killProcess:()=>{running=false;},
+      killProcess:async()=>{
+        running=false;
+        if (mode === "late run") run = newRun;
+        if (mode === "late starter") await fs.writeFile(starter, newStarter);
+      },
       startGuardian:async()=>{
         assert.equal(await acquireUpgradeLock(upgradeLock), null);
         assert.equal(running,false);
@@ -69,6 +83,14 @@ for (const mode of ["starter", "run key", "refused", "external edit", "new guard
         if (mode === "ambiguous spawn") throw Error("spawn response lost");
       },
     });
+    if (["late run", "late starter", "unwritten pointer"].includes(mode)) {
+      await assert.rejects(install, /恢复未完成/);
+      assert.equal(run, mode === "late run" ? newRun : null);
+      assert.equal(await fs.readFile(starter, "utf8"), mode === "late starter" ? newStarter : "old starter");
+      assert.equal(await current(), mode === "unwritten pointer" ? runtime.version : old.version);
+      assert.deepEqual(launches, []);
+      return;
+    }
     if (mode === "ambiguous spawn") {
       await assert.rejects(install, /spawn response lost/);
       assert.deepEqual(launches,[runtime.version]);

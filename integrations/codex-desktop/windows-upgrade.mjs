@@ -26,6 +26,8 @@ export async function installWindowsRuntime({ runtime, starter, runKey, portable
   let previousRun;
   let previous;
   let attempted = false;
+  const published = new Set();
+  let writingRunKey = false;
   const verifyPrevious = async () => {
     for (const entry of files) {
       if (await readText(entry.file) !== entry.before) throw new Error("升级期间启动文件已改变");
@@ -49,14 +51,14 @@ export async function installWindowsRuntime({ runtime, starter, runKey, portable
       try {
         const current = await readText(entry.file);
         if (current === entry.before) continue;
-        if (current !== entry.next) throw new Error("保留外部修改：" + path.basename(entry.file));
+        if (!published.has(entry.file) || current !== entry.next) throw new Error("保留外部修改：" + path.basename(entry.file));
         if (entry.before === null) await fs.unlink(entry.file);
         else await portable.writeTextAtomic(entry.file, entry.before);
       } catch (error) { errors.push(error); }
     }
     const currentRun = await runKey.read();
     if (currentRun !== previousRun) {
-      if (currentRun !== command) throw new Error("保留外部登录项");
+      if (!writingRunKey || currentRun !== command) throw new Error("保留外部登录项");
       await runKey.restore(previousRun);
     }
     if (errors.length) throw new AggregateError(errors, errors.map(e => e.message).join(", "));
@@ -71,10 +73,12 @@ export async function installWindowsRuntime({ runtime, starter, runKey, portable
       activateRuntime: async () => {
         await verifyPrevious();
         attempted = true;
-        await portable.activateStableRuntime(runtime);
+        await portable.activateStableRuntime(runtime, { onPublished: file => published.add(file) });
         if (await readText(starter) !== files[2].before) throw new Error("启动脚本已改变");
         await portable.writeTextAtomic(starter, files[2].next);
+        published.add(starter);
         if (await runKey.read() !== previousRun) throw new Error("登录项已改变");
+        writingRunKey = true;
         await runKey.restore(command);
         if (await runKey.read() !== command) throw new Error("登录项写入未确认");
         for (const entry of files) {
