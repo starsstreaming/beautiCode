@@ -87,6 +87,23 @@ for (const mode of ['once','persistent','changed','late','closed','new-owner']) 
   });
 }
 
+for (const different of [true, false]) {
+  test('a fresh PID may continue only the original installation, different=' + different, async () => {
+    const { ops, row, spec, actions } = repairHarness();
+    const second = '/opt/other/cursor';
+    spec.executableCandidates.push(second);
+    const replacement = { ...row, pid: 76, createdAtMs: 1000,
+      executablePath: different ? second : row.executablePath };
+    let snapshot = 0;
+    ops.listProcesses = async () => [[row], [replacement], []][snapshot++] ?? [];
+    ops.terminate = async p => { actions.push(p.pid); return true; };
+    const result = await api.repairDesktopProcess(spec, row, undefined, ops);
+    assert.equal(result, different ? 'failed' : 'launched');
+    assert.deepEqual(actions, different ? [row.pid] :
+      [row.pid, replacement.pid, ['launch', row.executablePath, 9341, row.argv.slice(1)]]);
+  });
+}
+
 test('Linux repair uses actual argv for profile identity and relaunch',async()=>{
   const {ops,actions,row,spec}=repairHarness();
   assert.equal(await api.repairDesktopProcess(spec,row,undefined,ops),'launched');

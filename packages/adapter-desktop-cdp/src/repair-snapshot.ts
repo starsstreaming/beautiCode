@@ -56,12 +56,12 @@ export interface DesktopRepairOperations {
 }
 
 export function processIdentity(processInfo: DesktopProcess): string {
-  return `${processInfo.pid}:${processInfo.createdAtMs ?? "unknown"}`;
+  return `${processInfo.pid}:${processInfo.createdAtMs ?? "unknown"}:${normalizeExecutableForCompare(processInfo.executablePath)}`;
 }
 
 function normalizeExecutableForCompare(filePath: string): string {
-  const raw = String(filePath ?? "").trim().replaceAll("\\", "/");
-  return /^[a-z]:\//i.test(raw) ? raw.toLowerCase() : raw;
+  const raw = String(filePath ?? "");
+  return /^[a-z]:[\\/]/i.test(raw) ? raw.replaceAll("\\", "/").toLowerCase() : raw;
 }
 
 interface DesktopProfileIdentity {
@@ -239,17 +239,9 @@ export function isValidFreshReplacement(
     return false;
   }
   const candidateExe = normalizeExecutableForCompare(candidate.executablePath);
-  if (!candidateExe) return false;
-  const allowedExes = new Set(
-    [
-      previous.executablePath,
-      ...spec.executableCandidates,
-      ...(spec.linux?.executableCandidates ?? []),
-    ]
-      .filter(Boolean)
-      .map(normalizeExecutableForCompare),
-  );
-  if (!allowedExes.has(candidateExe)) return false;
+  // Discovery can span installations. A restart must stay with the one
+  // selected before the first stop, even if both use the default profile.
+  if (!candidateExe || candidateExe !== normalizeExecutableForCompare(previous.executablePath)) return false;
 
   const caseInsensitive =
     /^[a-z]:\//i.test(candidateExe) || (!previous.argv && spec.processName.toLowerCase().endsWith(".exe"));
