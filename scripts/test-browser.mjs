@@ -16,6 +16,7 @@ const tests = [
   'packages/beauticode-desktop/test/doctor-ui.browser.test.mjs',
   'packages/adapter-codex/test/appearance.browser.test.js',
   'packages/adapter-codex/test/wallpaper.browser.test.js',
+  'integrations/deepseek-harness/test/sidebar-settings.browser.test.mjs',
   'integrations/deepseek-harness/test/background-rendering.browser.test.mjs',
   'integrations/deepseek-harness/test/plugin-readability.browser.test.mjs',
 ];

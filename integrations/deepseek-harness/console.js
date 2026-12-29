@@ -775,7 +775,12 @@ div[role="dialog"][aria-modal="true"][data-bc-page="on"] nav button[aria-current
     const hasLayout = Boolean(document.documentElement && (document.documentElement.clientWidth > 0 || document.documentElement.clientHeight > 0));
     if (hasLayout && typeof el.getBoundingClientRect === "function") {
       const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
+      if (rect.width <= 0 || rect.height <= 0) {
+        // DSH 0.2 renders the settings slot with display: contents. Its button
+        // owns the box. Keep the original slot as the insertion point.
+        if (typeof getComputedStyle !== "function" || getComputedStyle(el).display !== "contents") return false;
+        return Array.from(el.querySelectorAll("button")).some(isVisibleSlot);
+      }
     }
     return true;
   }
