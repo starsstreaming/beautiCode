@@ -63,6 +63,7 @@ export interface PendingOnlineInstallRecord {
   file: string;
   fileSha256?: string | undefined;
   fileIdentity?: string | undefined;
+  restoreProof?: string;
   backupPath: string | null;
   createdAt: string;
   state: "unknown-pending" | "committed-backup-preserved" | "cleanup-failed" | "restore-failed";
@@ -148,6 +149,15 @@ export async function installedFileIdentity(file: string): Promise<string | unde
     // Never use a failed stat to authorize replacing another file.
   }
   return undefined;
+}
+
+// A rename can change ctime. Require the same underlying regular file and
+// contents when finishing a restore whose final journal write was interrupted.
+async function restoreProof(file: string): Promise<string | undefined> {
+  const stat = await fsp.lstat(file, { bigint: true }).catch(() => null);
+  if (!stat?.isFile() || !stat.ino) return undefined;
+  const hash = await sha256FileIfPresent(file);
+  return hash && [stat.dev, stat.ino, stat.birthtimeNs, stat.size, hash].join(":");
 }
 
 export async function readPendingJournal(dataDir: string): Promise<PendingOnlineInstallRecord[]> {
@@ -330,7 +340,7 @@ async function reconcileJournal(
   let removed = 0;
   const remaining: PendingOnlineInstallRecord[] = [];
 
-  for (const record of records) {
+  for (const [index, record] of records.entries()) {
     const targetKey = normalizeOwnershipKey(record.file);
     if (activeTargetOwners.has(targetKey) || !isJournalTarget(themesDir, record)) {
       remaining.push(record);
@@ -343,6 +353,11 @@ async function reconcileJournal(
     // A path may already have been selected before the attempted update.
     // Conversely, even a readable snapshot can precede a late renderer commit.
     const rollback = record.state === "restore-failed" || record.state === "cleanup-failed";
+    if (rollback && backup && record.restoreProof && !existsSyncFn(backup) && filePresent &&
+        await restoreProof(record.file) === record.restoreProof) {
+      reconciled += 1;
+      continue;
+    }
     if (filePresent && (record.state === "restore-failed" ||
         (record.fileIdentity && await installedFileIdentity(record.file) !== record.fileIdentity))) {
       remaining.push(record);
@@ -365,6 +380,16 @@ async function reconcileJournal(
         if (!existsSyncFn(backup)) {
           remaining.push(record);
           continue;
+        }
+        const proof = await restoreProof(backup);
+        if (!proof || (record.restoreProof && record.restoreProof !== proof)) {
+          remaining.push(record);
+          continue;
+        }
+        if (!record.restoreProof) {
+          const prepared = { ...record, restoreProof: proof };
+          await writePendingJournal(options.dataDir, [...remaining, prepared, ...records.slice(index + 1)]);
+          record.restoreProof = proof;
         }
         await renameFn(backup, record.file);
         restored += 1;

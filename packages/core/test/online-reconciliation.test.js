@@ -203,6 +203,48 @@ test("B04 reconnect retries confirmed rollback even if the old state still refer
   }
 });
 
+for (const changed of [false, true]) {
+  test("retry after restored media survives journal removal failure, replaced=" + changed, async t => {
+    const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-restore-proof-"));
+    t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
+    const skinId = "skin-12345678";
+    const file = path.join(dataDir, "themes", skinId + ".png");
+    const journal = path.join(dataDir, "themes", ".online-install-journal.json");
+    await fsp.mkdir(path.dirname(file));
+    await fsp.writeFile(file, VALID_PNG_V2);
+    await assert.rejects(installApprovedSkinToStateHost({
+      dataDir, skinId, fetchImpl: makeMockFetch().fetchImpl,
+      fsOps: { rm: async (target, options) => {
+        if (target === file) throw new Error("busy");
+        return fsp.rm(target, options);
+      } },
+      apply: async () => { throw markNotCommittedError(new Error("cancelled")); },
+    }), { phase: "cleanup-failed" });
+
+    const remove = fsp.rm;
+    let fail = true;
+    t.mock.method(fsp, "rm", async (target, options) => {
+      if (target === journal && fail) {
+        fail = false;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return remove(target, options);
+    });
+    const retry = () => reconcilePendingOnlineInstalls({ dataDir, stateReadable: true });
+    await assert.rejects(retry(), { code: "EBUSY" });
+    assert.deepEqual(await fsp.readFile(file), VALID_PNG_V2);
+    if (changed) {
+      await fsp.rename(file, file + ".original");
+      await fsp.writeFile(file, VALID_PNG_V2);
+    }
+    const result = await retry();
+    assert.equal(result.preserved, changed ? 1 : 0);
+    assert.equal(result.restored, 0);
+    assert.equal(fs.existsSync(journal), changed);
+    assert.deepEqual(await fsp.readFile(file), VALID_PNG_V2);
+  });
+}
+
 test("B04 a stale cleanup retry cannot roll back a later successful install of identical bytes", async (t) => {
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-same-bytes-"));
   t.after(() => fsp.rm(dataDir, { recursive: true, force: true }));
