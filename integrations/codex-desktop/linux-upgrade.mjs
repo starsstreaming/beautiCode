@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { extractExecutedEntrypoint } from "./guardian-command.mjs";
+import { configuredNodeExecutables, extractExecutedEntrypoint } from "./guardian-command.mjs";
 import { handoffCodexGuardian } from "./guardian-handoff.mjs";
 
 async function snapshot(file) {
@@ -100,8 +100,10 @@ export async function installLinuxRuntime({ runtime, portable, autostart, nodePa
       ...options, beforeStop, verifyPrevious, rollbackRuntime,
       startGuardian: options.startGuardian ?? (() => launch(launcher)),
       onStopped: row => {
+        const platform = options.platform ?? process.platform;
         const entry = extractExecutedEntrypoint(row.commandLine, row.executablePath, {
-          argv: row.argv, platform: options.platform ?? process.platform,
+          argv: row.argv, platform,
+          extraNodes: configuredNodeExecutables([hostRoot, ...(options.extraRoots ?? [])], options.env, platform),
         });
         if (previousEntry && entry?.kind === "node" && entry.script === previousEntry) stoppedPrevious = true;
       },

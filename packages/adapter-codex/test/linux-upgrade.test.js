@@ -8,7 +8,7 @@ import { createXdgAutostartAdapter } from "../../../scripts/xdg-autostart.mjs";
 import { installLinuxRuntime } from "../../../integrations/codex-desktop/linux-upgrade.mjs";
 import { acquireUpgradeLock } from "../../../integrations/codex-desktop/lifecycle.mjs";
 
-for (const scenario of ["foreign", "write", "partial-write", "refused", "external-edit", "other-version", "idle", "success"]) {
+for (const scenario of ["foreign", "write", "custom-node", "partial-write", "refused", "external-edit", "other-version", "idle", "success"]) {
   test("XDG upgrade inside the guardian lease: " + scenario, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-xdg-"));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -40,8 +40,9 @@ for (const scenario of ["foreign", "write", "partial-write", "refused", "externa
     const upgradeLock = path.join(path.dirname(guardianLock), "upgrade.lock");
     let stops = 0, clock = Date.now();
     const script = path.join(scenario === "other-version" ? runtime.activeRoot : old.activeRoot, entrypoint);
-    const row = { ProcessId: 7321, Name: "node", CommandLine: 'node "' + script + '"',
-      Argv: ["node", script], CreatedAtMs: clock - 5000 };
+    const executable = scenario === "custom-node" ? path.join(root, "custom-runtime") : "node";
+    const row = { ProcessId: 7321, Name: path.basename(executable), CommandLine: '"' + executable + '" "' + script + '"',
+      ExecutablePath: executable, Argv: [executable, script], CreatedAtMs: clock - 5000 };
     const portable = {
       ...api, renderXdgDesktopEntry,
       activateStableRuntime: async (candidate, options) => {
@@ -51,12 +52,13 @@ for (const scenario of ["foreign", "write", "partial-write", "refused", "externa
       },
     };
     autostart.write = content => {
-      if (content !== before && ["idle", "write", "other-version"].includes(scenario)) throw Error("write failed");
+      if (content !== before && ["idle", "write", "custom-node", "other-version"].includes(scenario)) throw Error("write failed");
       originalWrite(content);
       if (content !== before && scenario === "partial-write") throw Error("write interrupted");
     };
     const install = () => installLinuxRuntime({
       runtime, portable, nodePath, autostart, helperHome: runtime.hostRoot, guardianLock,
+      env: scenario === "custom-node" ? { BEAUTICODE_NODE_PATH: executable } : {},
       now: () => clock, sleep: async ms => { clock += ms; },
       listProcesses: () => !stops && scenario !== "idle" ? [row] : [],
       killProcess: () => { stops++; },
@@ -78,7 +80,7 @@ for (const scenario of ["foreign", "write", "partial-write", "refused", "externa
     assert.deepEqual(await fs.readFile(runtime.pointerPath), original);
     assert.equal(await fs.readFile(xdgPath, "utf8"), scenario === "external-edit" ? foreign : before);
     const expected = scenario === "refused" ? [runtime.version, old.version] :
-      ["write", "partial-write"].includes(scenario) ? [old.version] : [];
+      ["write", "partial-write", "custom-node"].includes(scenario) ? [old.version] : [];
     assert.deepEqual(starts, expected);
   });
 }
