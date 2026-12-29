@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withPointerLock } from "./control-pointer-lock.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const CONTROL_CENTER_POINTER_SCHEMA = "beauticode.control-center-package/v1";
@@ -63,18 +64,20 @@ export function preparePointerRemoval(options) {
       if (dshStillUsed) return false;
       try {
         if (!ready()) return false;
-        const latest = fs.lstatSync(file, { bigint: true });
-        if (!latest.isFile() || latest.dev !== st.dev || latest.ino !== st.ino ||
-            latest.nlink !== 1n || latest.size !== st.size || fs.readFileSync(file, "utf8") !== raw) return false;
-        const dropped = owner && active.delete(owner);
-        if (stillUsed || active.size) {
-          if (dropped) publishPointer(file, { ...p, dshOwners: [...active] });
-          return false;
-        }
-        fs.unlinkSync(file);
-        // Leave user state and repair receipts alone.
-        try { fs.rmdirSync(dir); } catch { /* keep nonempty or locked directories */ }
-        return true;
+        return withPointerLock(root, () => {
+          const latest = fs.lstatSync(file, { bigint: true });
+          if (!latest.isFile() || latest.dev !== st.dev || latest.ino !== st.ino ||
+              latest.nlink !== 1n || latest.size !== st.size || fs.readFileSync(file, "utf8") !== raw) return false;
+          const dropped = owner && active.delete(owner);
+          if (stillUsed || active.size) {
+            if (dropped) publishPointer(file, { ...p, dshOwners: [...active] });
+            return false;
+          }
+          fs.unlinkSync(file);
+          // Leave user state and repair receipts alone.
+          try { fs.rmdirSync(dir); } catch { /* keep nonempty or locked directories */ }
+          return true;
+        });
       } catch { return false; }
     };
   } catch { return null; }
@@ -151,25 +154,27 @@ export function writeControlCenterPackagePointer(options = {}) {
       return fs.lstatSync(directory).isDirectory();
     };
     if (!ensureDir(root)) return null;
-    if (!ensureDir(dir)) return null;
-    const existing = fs.lstatSync(pointerFile, { throwIfNoEntry: false });
-    let active = new Set();
-    if (existing) {
-      if (!existing.isFile() || existing.nlink !== 1 || existing.size > 65_536) return null;
-      const previous = JSON.parse(fs.readFileSync(pointerFile, "utf8"));
-      if (previous?.schema === CONTROL_CENTER_POINTER_SCHEMA) active = owners(previous);
-      if (!active) return null;
-    }
-    if (options.host === "dsh") active.add(dshOwner(options));
-    publishPointer(pointerFile, {
-      schema: CONTROL_CENTER_POINTER_SCHEMA,
-      ...(active.size ? { dshOwners: [...active] } : {}),
-      packageRoot: path.resolve(srcDir, ".."),
-      srcDir,
-      cliPath,
-      updatedAt: new Date().toISOString(),
+    return withPointerLock(root, () => {
+      if (!ensureDir(dir)) return null;
+      const existing = fs.lstatSync(pointerFile, { throwIfNoEntry: false });
+      let active = new Set();
+      if (existing) {
+        if (!existing.isFile() || existing.nlink !== 1 || existing.size > 65_536) return null;
+        const previous = JSON.parse(fs.readFileSync(pointerFile, "utf8"));
+        if (previous?.schema === CONTROL_CENTER_POINTER_SCHEMA) active = owners(previous);
+        if (!active) return null;
+      }
+      if (options.host === "dsh") active.add(dshOwner(options));
+      publishPointer(pointerFile, {
+        schema: CONTROL_CENTER_POINTER_SCHEMA,
+        ...(active.size ? { dshOwners: [...active] } : {}),
+        packageRoot: path.resolve(srcDir, ".."),
+        srcDir,
+        cliPath,
+        updatedAt: new Date().toISOString(),
+      });
+      return pointerFile;
     });
-    return pointerFile;
   } catch {
     return null;
   }

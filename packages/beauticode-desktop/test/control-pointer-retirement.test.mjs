@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { Worker } from "node:worker_threads";
+import { spawnSync } from "node:child_process";
 import { runHostCommand, getHostStatus } from "../src/index.mjs";
 import { writeControlCenterPackagePointer } from "../src/control-center-pointer.mjs";
 
@@ -192,4 +194,58 @@ test("cleanup preserves records with missing timestamps or an invalid schema", t
     act("dsh", "uninstall");
     assert.deepEqual(json(pointer), record);
   }
+});
+
+test("overlapping installs retain each DSH owner without storing profile paths", async t => {
+  const { home, env, pointer, options } = fixture(t);
+  const barrier = new SharedArrayBuffer(8);
+  const slots = new Int32Array(barrier);
+  const profiles = Array.from({ length: 5 }, (_, i) => path.join(home, "alternate-" + i));
+  const url = new URL("../src/control-center-pointer.mjs", import.meta.url).href;
+  const workers = profiles.map(DSH_HOME => new Worker(`
+    const {workerData, parentPort} = require("node:worker_threads");
+    import(workerData.url).then(({ writeControlCenterPackagePointer }) => {
+      const slots = new Int32Array(workerData.barrier);
+      Atomics.add(slots, 0, 1);
+      parentPort.postMessage("ready");
+      Atomics.wait(slots, 1, 0, 5000);
+      if (!writeControlCenterPackagePointer(workerData.options)) throw Error("pointer was not written");
+    });
+  `, { eval: true, workerData: { barrier, url, options: { platform: "win32", home, host: "dsh", env: { ...env, DSH_HOME } } } }));
+  const done = workers.map(worker => new Promise((resolve, reject) => {
+    worker.on("error", reject);
+    worker.on("exit", code => code ? reject(Error("worker exited " + code)) : resolve());
+    worker.on("message", () => {
+      if (Atomics.load(slots, 0) === workers.length) {
+        Atomics.store(slots, 1, 1);
+        Atomics.notify(slots, 1);
+      }
+    });
+  }));
+  await Promise.all(done);
+  assert.equal(json(pointer).dshOwners.length, profiles.length);
+  for (const DSH_HOME of profiles) {
+    assert.ok(fs.existsSync(pointer));
+    runHostCommand("dsh", "uninstall", { ...options, env: { ...env, DSH_HOME } });
+  }
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("an interrupted pointer update recovers only an exited owner's claim", t => {
+  const { act, pointer, options } = fixture(t);
+  act("dsh", "install");
+  const dir = path.join(path.dirname(path.dirname(pointer)), ".control-center-package.lock");
+  fs.mkdirSync(dir);
+  const exited = spawnSync(process.execPath, ["-e", ""], {windowsHide: true});
+  assert.equal(exited.status, 0);
+  const claim = path.join(dir, exited.pid + "-a3316a79ce1930e3");
+  fs.writeFileSync(claim, "");
+  act("dsh", "uninstall");
+  assert.ok(!fs.existsSync(pointer));
+  assert.ok(!fs.existsSync(dir));
+  fs.mkdirSync(dir);
+  const foreign = path.join(dir, "not-a-lock");
+  fs.writeFileSync(foreign, "retain");
+  assert.equal(writeControlCenterPackagePointer(options), null);
+  assert.equal(fs.readFileSync(foreign, "utf8"), "retain");
 });
