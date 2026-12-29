@@ -7,7 +7,7 @@ function fileUriInsert(uri) {
     "# beauticode-bridge (installer)",
     "- insert:",
     "    - id: beauticode-bridge",
-    `      name: '${uri}'`,
+    `      name: '${uri.replaceAll("'", "''")}'`,
     "      inject: [webServer]",
     "",
   ].join("\n");
