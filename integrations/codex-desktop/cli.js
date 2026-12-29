@@ -146,6 +146,8 @@ function startIndependentWindows(starter) {
     "$ErrorActionPreference = 'Stop'",
     `$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psQuote(commandLine)} }`,
     "if ($null -eq $result) { throw 'Win32_Process.Create returned no result' }",
+    "if ($null -eq $result.ReturnValue) { throw 'Win32_Process.Create returned no status' }",
+    "[Console]::Out.WriteLine('guardian-create:' + [string][int]$result.ReturnValue)",
     "if ([int]$result.ReturnValue -ne 0) { exit [int]$result.ReturnValue }",
   ].join("; ");
   execFileSync(

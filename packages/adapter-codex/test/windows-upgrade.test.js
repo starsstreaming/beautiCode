@@ -8,7 +8,7 @@ import { installWindowsRuntime } from "../../../integrations/codex-desktop/windo
 import { acquireUpgradeLock } from "../../../integrations/codex-desktop/lifecycle.mjs";
 
 for (const mode of ["starter", "run key", "refused", "external edit", "new guardian", "ambiguous spawn", "success",
-  "late run", "late starter", "unwritten pointer"]) {
+  "late run", "late starter", "unwritten pointer", "CIM refused", "reply mismatch", "unmarked failure"]) {
   test("Windows activation under upgrade lock: " + mode, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "bc-switch-"));
     t.after(() => fs.rm(root, {recursive:true, force:true}));
@@ -79,6 +79,10 @@ for (const mode of ["starter", "run key", "refused", "external edit", "new guard
         assert.equal(await acquireUpgradeLock(upgradeLock), null);
         assert.equal(running,false);
         launches.push(await current());
+        if (launches.length === 1 && ["CIM refused", "reply mismatch", "unmarked failure"].includes(mode)) {
+          const stdout = mode === "unmarked failure" ? "" : mode === "CIM refused" ? "guardian-create:2\r\n" : "guardian-create:4\r\n";
+          throw Object.assign(Error("dispatch failed"), { status: 2, stdout: Buffer.from(stdout) });
+        }
         running=true;
         if (mode === "ambiguous spawn") throw Error("spawn response lost");
       },
@@ -91,8 +95,18 @@ for (const mode of ["starter", "run key", "refused", "external edit", "new guard
       assert.deepEqual(launches, []);
       return;
     }
-    if (mode === "ambiguous spawn") {
-      await assert.rejects(install, /spawn response lost/);
+    if (mode === "CIM refused") {
+      await assert.rejects(install, /无法创建/);
+      assert.equal(await current(), old.version);
+      assert.equal(await fs.readFile(old.launcher, "utf8"), "old launcher");
+      assert.equal(await fs.readFile(starter, "utf8"), "old starter");
+      assert.equal(run, null);
+      assert.deepEqual(launches, [runtime.version, old.version]);
+      assert.equal(running, true);
+      return;
+    }
+    if (["ambiguous spawn", "reply mismatch", "unmarked failure"].includes(mode)) {
+      await assert.rejects(install, mode === "ambiguous spawn" ? /spawn response lost/ : /dispatch failed/);
       assert.deepEqual(launches,[runtime.version]);
       assert.equal(await current(),runtime.version);
       await fs.access(path.join(runtime.activeRoot,entrypoint));

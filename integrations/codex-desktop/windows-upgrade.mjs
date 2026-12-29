@@ -70,6 +70,17 @@ export async function installWindowsRuntime({ runtime, starter, runKey, portable
   try {
     const result = await handoffCodexGuardian({
       ...handoff, beforeStop, verifyPrevious, rollbackRuntime,
+      async startGuardian() {
+        try { return await handoff.startGuardian(); }
+        catch (error) {
+          // A matching CIM receipt proves refusal. An exit status alone could
+          // also be a transport failure after the child was already created.
+          const code = error?.status;
+          if (Number.isInteger(code) && code > 0 && !error.signal &&
+              String(error.stdout ?? "").trim() === "guardian-create:" + code) return false;
+          throw error;
+        }
+      },
       activateRuntime: async () => {
         await verifyPrevious();
         attempted = true;
