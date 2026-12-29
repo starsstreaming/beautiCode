@@ -99,9 +99,13 @@ export async function pickLocalMediaFile(kind, { platform = process.platform, sp
 
 function runNodeChild(script, args, { cwd, env, timeoutMs = INSTALL_TIMEOUT_MS, spawnFn = spawn } = {}) {
   return new Promise((resolve, reject) => {
+    const aggregate = args[0] === "all" && args[1] === "install";
+    const deadline = Date.now() + timeoutMs;
+    const childEnv = { ...process.env, ...(env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" };
+    if (aggregate) childEnv.BEAUTICODE_REPAIR_DEADLINE_MS = String(deadline);
     const child = spawnFn(process.execPath, [script, ...args], {
       cwd,
-      env: { ...process.env, ...(env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" },
+      env: childEnv,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -115,14 +119,25 @@ function runNodeChild(script, args, { cwd, env, timeoutMs = INSTALL_TIMEOUT_MS, 
       if (ok) resolve(value);
       else reject(value);
     };
+    let timedOut = false;
     const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
-      done(false, new Error("安装或修复操作超时，请检查客户端状态后重试。"));
-    }, timeoutMs);
+      timedOut = true;
+      // An aggregate CLI owns the synchronous setup child. Let it enforce
+      // the shared deadline and reap that writer before releasing worker.lock.
+      if (!aggregate) {
+        try { child.kill("SIGKILL"); } catch { /* keep the lease until close */ }
+      }
+    }, Math.max(0, deadline - Date.now()));
     child.stdout?.setEncoding("utf8").on("data", chunk => { if (stdout.length < 32768) stdout += chunk; });
     child.stderr?.setEncoding("utf8").on("data", chunk => { if (stderr.length < 32768) stderr += chunk; });
-    child.once("error", () => done(false, new Error("无法启动修复进程，请检查本机环境。")));
-    child.once("close", code => done(true, { code, stdout, stderr }));
+    child.once("error", () => {
+      if (!timedOut) done(false, new Error("无法启动修复进程，请检查本机环境。"));
+    });
+    child.once("close", code => {
+      if (timedOut || Date.now() >= deadline) {
+        done(false, new Error("安装或修复操作超时，请检查客户端状态后重试。"));
+      } else done(true, { code, stdout, stderr });
+    });
   });
 }
 
@@ -249,6 +264,7 @@ export async function executeRepairAction(request, deps = {}) {
       if (!cliPath) throw new Error("未检测到 beautiCode 命令行入口。");
       return runNodeChild(cliPath, ["all", "install"], {
         cwd: path.dirname(cliPath),
+        timeoutMs: deps.installTimeoutMs,
         env: deps.env,
         spawnFn: deps.spawnFn,
       });
@@ -279,6 +295,7 @@ export async function executeRepairAction(request, deps = {}) {
     const route = resolveRoute(host, "install", { runtimeRoot });
     const result = await (deps.runHostInstallAsync || (() => runNodeChild(route.script, route.args, {
       cwd: runtimeRoot,
+      timeoutMs: deps.installTimeoutMs,
       env: deps.env,
       spawnFn: deps.spawnFn,
     })))();

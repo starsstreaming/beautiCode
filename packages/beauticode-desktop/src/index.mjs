@@ -482,9 +482,15 @@ export function runHostCommand(host, command, options = {}) {
   if (command === "health") throw new Error("Use the asynchronous runHostHealth API for health checks.");
   if (route.readOnly) return getHostStatus(host, options);
   const runtimeRoot = options.runtimeRoot || path.resolve(here, "..", "runtime");
+  const env = { ...process.env, ...(options.env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" };
+  const deadline = Number(env.BEAUTICODE_REPAIR_DEADLINE_MS);
+  delete env.BEAUTICODE_REPAIR_DEADLINE_MS;
+  const remaining = command === "install" && Number.isSafeInteger(deadline) ? deadline - Date.now() : null;
+  if (remaining !== null && remaining <= 0) throw new Error("安装或修复操作超时。");
   const result = (options.spawnSync || spawnSync)(process.execPath, [route.script, ...route.args], {
     cwd: runtimeRoot,
-    env: { ...process.env, ...(options.env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" },
+    env,
+    ...(remaining !== null ? { timeout: remaining, killSignal: "SIGKILL" } : {}),
     stdio: "inherit",
     windowsHide: true,
   });
