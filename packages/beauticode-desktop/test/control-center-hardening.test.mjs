@@ -46,12 +46,16 @@ test("Review-1: backup & backup-config unify and detached spawn failures never r
       { action: act, host: "cursor" },
       {
         env: { LOCALAPPDATA: root, XDG_DATA_HOME: root },
+        platform: "darwin",
+        home: root,
         openStore: () => ({ stateFile }),
       },
     );
     assert.equal(res.ok, true);
     assert.equal(res.action, "backup-config");
     assert.equal(res.backupFiles, 1);
+    const backups = path.join(root, "Library", "Application Support", "beautiCode", "backups");
+    assert.ok((await fsp.readdir(backups)).some(name => name.startsWith("emergency-cursor-")));
     assert.equal(await fsp.readFile(stateFile, "utf8"), originalContent);
   }
 
