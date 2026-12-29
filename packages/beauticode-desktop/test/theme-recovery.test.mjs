@@ -55,6 +55,14 @@ test("snapshot list ignores unrelated files and redirected entries without losin
   await fs.symlink(other, path.join(dir, "redirect"), process.platform === "win32" ? "junction" : "dir");
   const rows = await listRecoverySnapshots(store);
   assert.deepEqual(rows.find(row => row.snapshot === snapshot).themes.map(theme => theme.id), [id]);
+  await fs.rm(path.join(store.paths.savedDir, id), { recursive: true });
+  for (const confirm of [false, true]) {
+    const result = await recoverDeleted(store, { snapshot, confirm });
+    assert.deepEqual(result.items, [{ id, action: "restore" }]);
+    await assert.rejects(recoverDeleted(store, { snapshot, ids: ["redirect"], confirm }));
+  }
+  assert.equal(await fs.readFile(path.join(dir, "notes.txt"), "utf8"), "not a theme");
+  assert.deepEqual(await fs.readdir(other), []);
 });
 
 test("all-keep confirmation creates no new snapshot and preserves newer existing items", async t => {

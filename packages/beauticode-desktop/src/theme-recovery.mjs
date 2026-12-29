@@ -243,6 +243,24 @@ async function inspectSnapshotTheme(dir) {
   return { files, mediaBytes, meta, manifest };
 }
 
+async function snapshotThemeIds(dir, entries, bundled) {
+  const ids = [];
+  for (const id of entries) {
+    try {
+      assertSafeBasename(id, "id");
+    } catch {
+      continue;
+    }
+    if (bundled.has(key(id))) continue;
+    const info = await lstatOrNull(path.join(dir, id)).catch(error => {
+      if (error.code === "ENOTDIR") return null;
+      throw error;
+    });
+    if (info?.isDirectory() && !info.isSymbolicLink()) ids.push(id);
+  }
+  return ids;
+}
+
 // This is an undo operation for a local deletion. It never imports external
 // directories, replaces a live id, or follows a path from a manifest.
 export async function recoverDeleted(store, { snapshot, ids, confirm = false } = {}) {
@@ -281,9 +299,9 @@ export async function recoverDeleted(store, { snapshot, ids, confirm = false } =
     await directory(source, true);
     const available = (await fs.readdir(source)).sort();
     if (available.length > 512) throw new Error("选择无效。");
-    const selected = ids ?? available;
     const seen = new Set();
     const bundled = new Set([BUNDLED_GALLERY_THEME_ID, ...(store.bundledThemes ?? []).map(t => t.id)].map(key));
+    const selected = ids ?? await snapshotThemeIds(source, available, bundled);
     for (const id of selected) {
       assertSafeBasename(id, "id");
       const norm = key(id);
@@ -378,19 +396,8 @@ export async function listRecoverySnapshots(store) {
     if (!snapInfo?.isDirectory() || snapInfo.isSymbolicLink()) continue;
     const ids = (await fs.readdir(snapDir).catch(() => [])).sort().slice(0, 512);
     const themes = [];
-    for (const id of ids) {
-      try {
-        assertSafeBasename(id, "id");
-      } catch {
-        continue;
-      }
-      if (bundled.has(key(id))) continue;
+    for (const id of await snapshotThemeIds(snapDir, ids, bundled)) {
       const themeDir = path.join(snapDir, id);
-      const themeInfo = await lstatOrNull(themeDir).catch(error => {
-        if (error.code === "ENOTDIR") return null;
-        throw error;
-      });
-      if (!themeInfo?.isDirectory() || themeInfo.isSymbolicLink()) continue;
       let name = id;
       const metaPath = path.join(themeDir, SAVED_META_NAME);
       try {
