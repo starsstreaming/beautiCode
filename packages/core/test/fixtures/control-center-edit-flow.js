@@ -45,6 +45,25 @@ export async function exerciseControlCenterEditFlow(install) {
   save();
   await wait(() => edits.length === 3 && !q("[data-bcc-lib-grid]").closest("[data-bcc-busy]"));
   const answer = { retained, renameTags, afterAdd: [...theme.tags], name: theme.name, renamedPayload: edits[1] };
+  edit();
+  answer.rejected = [];
+  for (const value of ["abc/def", "a".repeat(25), '""']) {
+    tags().value = value;
+    save();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    answer.rejected.push(!sub().hidden && tags()?.value === value && edits.length === 3 &&
+      Boolean(q("[data-tag-error]")?.textContent));
+    if (sub().hidden) edit();
+  }
+  tags().value = '"a"b, "night sky", "say ""hello"""';
+  save();
+  await wait(() => sub().hidden && !q("[data-bcc-lib-grid]").closest("[data-bcc-busy]"));
+  answer.parsed = [...theme.tags];
+  edit();
+  tags().value = "";
+  save();
+  await wait(() => sub().hidden);
+  answer.cleared = [...theme.tags];
   window.__beauticodeControlCenterDispose();
   return answer;
 }

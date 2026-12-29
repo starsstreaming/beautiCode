@@ -267,7 +267,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         const patch = validatePatch({
           ...(payload.name !== undefined ? { name: String(payload.name) } : {}),
           ...(payload.favorite !== undefined ? { favorite: Boolean(payload.favorite) } : {}),
-          ...(Array.isArray(payload.tags) ? { tags: payload.tags.map(String) } : {}),
+            ...(Object.hasOwn(payload, "tags") ? { tags: payload.tags } : {}),
         });
         if (targetHost === adapter.host && adapter.editCurrentHostTheme) {
           return await adapter.editCurrentHostTheme(themeId, patch);

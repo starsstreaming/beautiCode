@@ -453,6 +453,9 @@ test("Edit form preserves a draft on a temporary failure and round-trips valid l
   const expected = ["Night Sky", "项目 A", "Warm, Red", 'A "quoted" tag'];
   assert.deepEqual(out.renameTags, expected);
   assert.deepEqual(out.afterAdd, [...expected, "New"]);
+  assert.deepEqual(out.rejected, [true, true, true]);
+  assert.deepEqual(out.parsed, ['"a"b', "night sky", 'say "hello"']);
+  assert.deepEqual(out.cleared, []);
 });
 
 test("closed sessions discard late picker and snapshot results and never copy a stale doctor report", async t => {

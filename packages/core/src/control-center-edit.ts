@@ -7,8 +7,9 @@ import { mutateLibrary } from "./library-transaction.js";
 import { assertSafeBasename } from "./media-validation.js";
 import { type ControlCenterThemePatch, storeRootForHost } from "./control-center-contract.js";
 import { safeLstat } from "./control-center-library.js";
+import { VALID_THEME_TAG } from "./control-center-name.js";
 
-export function validatePatch(patch: ControlCenterThemePatch): ControlCenterThemePatch {
+export function validatePatch(patch: Omit<ControlCenterThemePatch, "tags"> & { tags?: unknown }): ControlCenterThemePatch {
   const out: ControlCenterThemePatch = {};
   if (patch.name !== undefined) {
     const trimmed = String(patch.name).trim();
@@ -24,10 +25,10 @@ export function validatePatch(patch: ControlCenterThemePatch): ControlCenterThem
     if (!Array.isArray(patch.tags) || patch.tags.length > 12) {
       throw new Error("最多 12 个标签。");
     }
-    const clean = patch.tags
-      .map((tag) => String(tag).trim())
-      .filter((tag) => tag.length > 0 && tag.length <= 24 && !/[\x00-\x1f\x7f/\\]/.test(tag));
-    out.tags = [...new Set(clean)];
+    if (patch.tags.some(tag => typeof tag !== "string" || !tag.trim() || !VALID_THEME_TAG.test(tag))) {
+      throw new Error("标签须为 1–24 个字符，不能包含斜杠或控制字符。");
+    }
+    out.tags = [...new Set(patch.tags.map(tag => tag.trim()))];
   }
   if (Object.keys(out).length === 0) throw new Error("未提供需要修改的主题属性。");
   return out;

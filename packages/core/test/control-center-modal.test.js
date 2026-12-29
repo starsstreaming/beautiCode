@@ -41,6 +41,23 @@ test("buildControlCenterModalScript produces valid idempotent scripts for all 6 
   }
 });
 
+test("invalid tag edits preserve the whole draft and only an explicit empty list clears tags", async () => {
+  const saved = { name: "unchanged", tags: ["Before"] };
+  const backend = createControlCenterBackend({
+    host: "workbuddy",
+    editCurrentHostTheme: async (_id, patch) => { Object.assign(saved, patch); return { ok: true }; },
+  });
+  const edit = tags => backend.handle({
+    action: "edit", payload: { themeId: "stored", name: "changed", tags },
+  });
+  for (const tags of [["abc/def"], ["a".repeat(25)], ["good", " "], [42], [null], "tag"]) {
+    assert.equal((await edit(tags)).ok, false);
+    assert.deepEqual(saved, { name: "unchanged", tags: ["Before"] });
+  }
+  assert.equal((await edit([])).ok, true);
+  assert.deepEqual(saved.tags, []);
+});
+
 test("createControlCenterBackend supports local library, pick->import, preview, edit, delete, clear, and isolated online fallback", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-cc-backend-"));
   const imgPath = path.join(dir, "sample-wall.png");
