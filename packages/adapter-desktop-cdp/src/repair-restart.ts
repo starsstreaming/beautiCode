@@ -268,6 +268,7 @@ export async function repairDesktopProcess(
             return expired();
           }
           if (spec.canRepairExecutable?.(row.executablePath) === false) return "deferred";
+          if (image && operations.executableIdentity?.(row.executablePath) !== image) return "deferred";
           stopped = (await operations.forceTerminate(row)) || stopped;
           forceAttempted.add(key);
           reportElapsed("force-terminate", "attempted");
@@ -368,6 +369,8 @@ export async function repairDesktopProcess(
       log?.warn(`${spec.displayName} 程序文件已变更或无法核实，取消启动，请手动打开客户端。`);
       return "failed";
     }
+    // Empty snapshots alone cannot distinguish a user quit from our stop.
+    if (!stopped) return "deferred";
     if (spec.canRepairExecutable?.(executable) === false) return expired();
     await operations.launch(
       executable,

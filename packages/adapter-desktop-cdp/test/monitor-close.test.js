@@ -104,6 +104,19 @@ for (const different of [true, false]) {
   });
 }
 
+for (const mode of ['image replaced', 'exited independently']) {
+  test('an unconfirmed close does not authorize another repair action: ' + mode, async () => {
+    const { ops, row, spec, actions } = repairHarness();
+    let attempted = false;
+    ops.listProcesses = async () => attempted && mode === 'exited independently' ? [] : [row];
+    ops.executableIdentity = () => attempted && mode === 'image replaced' ? 'replacement' : 'original';
+    ops.terminate = async () => { actions.push('close'); attempted = true; return false; };
+    ops.forceTerminate = async () => { actions.push('force'); return false; };
+    assert.equal(await api.repairDesktopProcess(spec, row, undefined, ops), 'deferred');
+    assert.deepEqual(actions, ['close']);
+  });
+}
+
 test('Linux repair uses actual argv for profile identity and relaunch',async()=>{
   const {ops,actions,row,spec}=repairHarness();
   assert.equal(await api.repairDesktopProcess(spec,row,undefined,ops),'launched');
