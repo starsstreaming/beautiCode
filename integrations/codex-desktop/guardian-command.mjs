@@ -150,8 +150,10 @@ export function configuredNodeExecutables(roots = [], env = process.env, platfor
     if (typeof candidate !== "string" || !candidate.trim()) return;
     const norm = normalizeComparablePath(candidate, platform);
     if (norm) paths.add(norm);
-    const base = basenameAny(candidate);
-    if (base) names.add(isWindowsStylePath(candidate, platform) ? base.toLowerCase() : base);
+    // Derive both keys from the same normalized value, including outer
+    // quotes and padding commonly copied into environment variables.
+    const base = basenameAny(norm);
+    if (base) names.add(base);
   };
   add(env?.BEAUTICODE_NODE_PATH);
   add(env?.BEAUTICODE_STABLE_NODE_PATH);
@@ -173,7 +175,7 @@ function classifyInterpreterName(exe, extraNodes = null, platform = process.plat
   if (extraNodes && (extraNodes.paths.size > 0 || extraNodes.names.size > 0)) {
     const norm = normalizeComparablePath(exe, platform);
     if (norm && extraNodes.paths.has(norm)) return "node";
-    const key = isWindowsStylePath(exe, platform) ? base.toLowerCase() : base;
+    const key = basenameAny(norm);
     // A bare process name can be all a probe returned. A full path must
     // match the configured location, even if the basename is identical.
     if (key && extraNodes.names.has(key)) return base === exe ? "node" : "unverified-node";
