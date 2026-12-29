@@ -578,10 +578,10 @@ async function removeWebPackageDep(webPackage) {
 }
 
 async function install(opts) {
+  const activeProfiles = uiProfileDirs(opts.dshHome).filter((profile) => fs.existsSync(profile.pkg));
   const dest = path.resolve(opts.pluginHome);
   const dshHome = path.resolve(opts.dshHome);
   const homePatch = path.join(dshHome, "cordis.patch.yml");
-  const activeProfiles = uiProfileDirs(dshHome).filter((profile) => fs.existsSync(profile.pkg));
 
   const copied = await copyPackage(dest);
   await ensureEngine(dest);
