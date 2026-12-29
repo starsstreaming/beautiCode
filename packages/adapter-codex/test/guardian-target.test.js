@@ -3,7 +3,9 @@ import test from "node:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { lockCore, recoverStaleCodexLock } from "../../../integrations/codex-desktop/guardian-lock.mjs";
+import {
+  classifyCodexLock, inspectCodexGuardianLock, lockCore, recoverStaleCodexGuardianLock, recoverStaleCodexLock,
+} from "../../../integrations/codex-desktop/guardian-lock.mjs";
 import { isCodexGuardianCommand } from "../../../integrations/codex-desktop/guardian-command.mjs";
 import { stopInstalledCodexGuardiansVerified } from "../../../integrations/codex-desktop/guardian-process.mjs";
 
@@ -18,6 +20,83 @@ test("the configured stable interpreter remains recognizable by its absolute pat
   assert.equal(matches(interpreter), true);
   assert.equal(matches("C:\\other\\my-runtime.exe"), false);
   assert.equal(matches("C:\\other\\other.exe"), false);
+});
+
+test("a moved custom runtime blocks handoff without becoming a termination target", async () => {
+  const old = "C:\\Old Tools\\custom-node.exe";
+  const inputs = [
+    ["win32", home, env, old, '"' + old + '" "' + script + '"'],
+    ["win32", home, env, old, 'custom-node.exe "' + script + '"'],
+    ["win32", home, env, "", '"' + old + '" "' + script + '"'],
+    ["linux", "/app", { BEAUTICODE_NODE_PATH: "/new/my-runtime" }, "/old/my-runtime",
+      "/old/my-runtime --trace-warnings /app/codex-watchdog.mjs",
+      ["/old/my-runtime", "--trace-warnings", "/app/codex-watchdog.mjs"]],
+  ];
+  for (const [platform, root, config, executablePath, commandLine, argv] of inputs) {
+    const row = { pid: 331, executablePath, commandLine, argv, createdAtMs: 1200 };
+    const signals = [];
+    const result = await stopInstalledCodexGuardiansVerified(root, root, {
+      platform, env: config, excludePids: [], timeoutMs: 0, listProcesses: () => [row],
+      killProcess: pid => { signals.push(pid); },
+    });
+    assert.deepEqual(signals, []);
+    assert.equal(result.status, "uncertain", commandLine);
+  }
+});
+
+test("interpreter ambiguity is limited to a managed entry point", async () => {
+  const exe = "C:\\Old Tools\\custom-node.exe";
+  for (const tail of [
+    'other.js "' + script + '"', '--eval 1 "' + script + '"',
+    '"' + script + '" --quick-launch', '"C:\\outside\\codex-watchdog.mjs"',
+  ]) {
+    const commandLine = '"' + exe + '" ' + tail;
+    const result = await stopInstalledCodexGuardiansVerified(home, home, {
+      platform: "win32", env, inspectOnly: true, excludePids: [], timeoutMs: 0,
+      listProcesses: () => [{ pid: 331, commandLine, executablePath: exe, createdAtMs: 1200 }],
+    });
+    assert.equal(result.status, "stopped", tail);
+  }
+});
+
+test("a conflicting full runtime path at final inspection cancels the stop", async () => {
+  const row = { pid: 331, commandLine: 'custom-node.exe "' + script + '"', createdAtMs: 1200 };
+  let signals = 0, scans = 0;
+  const result = await stopInstalledCodexGuardiansVerified(home, home, {
+    platform: "win32", env, excludePids: [], timeoutMs: 0, listProcesses: () => ++scans === 1 ? [row] : [],
+    inspectProcess: () => ({ ...row, executablePath: "C:\\Old Tools\\custom-node.exe" }),
+    killProcess: () => { signals++; },
+  });
+  assert.equal(signals, 0);
+  assert.equal(result.status, "uncertain");
+});
+
+test("both locks survive an interpreter move until there is independent evidence of PID reuse", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-runtime-moved-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const ns = path.join(dir, "hosts", "codex");
+  await fs.mkdir(ns, { recursive: true });
+  const now = Date.now();
+  const raw = JSON.stringify({ pid: 331, startedAt: new Date(now).toISOString() });
+  const exe = "C:\\Old Tools\\custom-node.exe";
+  for (const name of ["guardian", "injector"]) {
+    const file = path.join(ns, name + ".lock");
+    await fs.writeFile(file, raw);
+    const target = name === "guardian" ? script : home + "\\watch-host.mjs";
+    const commandLine = '"' + exe + '" "' + target + '"';
+    const probe = createdAtMs => ({
+      platform: "win32", env, pidAlive: () => true, commandLine, executablePath: exe,
+      helperHome: home, createdAtMs, inspectProcess: () => ({ commandLine, executablePath: exe, createdAtMs }),
+    });
+    const status = async at => name === "guardian"
+      ? (await inspectCodexGuardianLock(file, [home], probe(at))).status
+      : classifyCodexLock(raw, probe(at)).status;
+    assert.equal(await status(now - 300), "uncertain", name);
+    const recover = name === "guardian" ? recoverStaleCodexGuardianLock : recoverStaleCodexLock;
+    assert.equal(await recover(file, home, probe(now - 300)), false);
+    assert.equal(await fs.readFile(file, "utf8"), raw);
+    assert.equal(await status(now + 20_000), "stale");
+  }
 });
 
 test("the injector uses the creation time from the same probe as the command", async t => {

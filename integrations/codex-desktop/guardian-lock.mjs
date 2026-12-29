@@ -1,4 +1,4 @@
-import { PID_REUSE_CLOCK_SKEW_MS, FRESH_PARTIAL_LOCK_MS, LINUX_CLOCK_TICKS_PER_SECOND, WINDOWS_CIM_TIMEOUT_MS, parseCodexLockOwner, isCodexHelperCommand, isCodexGuardianCommand } from "./guardian-command.mjs";
+import { PID_REUSE_CLOCK_SKEW_MS, FRESH_PARTIAL_LOCK_MS, LINUX_CLOCK_TICKS_PER_SECOND, WINDOWS_CIM_TIMEOUT_MS, parseCodexLockOwner, hasUnverifiedCodexInterpreter, isCodexHelperCommand, isCodexGuardianCommand } from "./guardian-command.mjs";
 import fs from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -29,8 +29,10 @@ export function classifyCodexLock(raw, opts = {}) {
   ) {
     return { status: "stale", owner };
   }
-  if (!isCodexHelperCommand(commandLine, opts.helperHome, { executablePath: opts.executablePath, argv: opts.argv, platform: opts.platform, env: opts.env })) {
-    return { status: "stale", owner };
+  const command = { executablePath: opts.executablePath, argv: opts.argv, platform: opts.platform, env: opts.env };
+  if (!isCodexHelperCommand(commandLine, opts.helperHome, command)) {
+    const uncertain = hasUnverifiedCodexInterpreter(commandLine, opts.helperHome, { ...command, includeWatchHost: true });
+    return { status: uncertain ? "uncertain" : "stale", owner };
   }
   return { status: "owned", owner };
 }
@@ -273,16 +275,12 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
     return { status: "stale", reason: "pid-reused-created-after-lock", owner, raw };
   }
 
-  if (
-    !isCodexGuardianCommand(commandLine, helperHomes, {
-      executablePath,
-      argv,
-      platform: probes.platform,
-      env: probes.env,
-      expectedGuardian: probes.expectedGuardian,
-    })
-  ) {
+  const command = { executablePath, argv, platform: probes.platform, env: probes.env, expectedGuardian: probes.expectedGuardian };
+  if (!isCodexGuardianCommand(commandLine, helperHomes, command)) {
     if (probes.expectedGuardian) return { status: "uncertain", reason: "guardian-version-mismatch", owner, raw };
+    if (hasUnverifiedCodexInterpreter(commandLine, helperHomes, command)) {
+      return { status: "uncertain", reason: "guardian-interpreter-unverified", owner, raw };
+    }
     return { status: "stale", reason: "pid-reused-unrelated", owner, raw };
   }
 
