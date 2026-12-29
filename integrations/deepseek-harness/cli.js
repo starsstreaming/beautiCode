@@ -689,7 +689,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (new Set(actions).size > 1) throw new Error('Conflicting actions. Use --help.');
   const action = actions[0] || 'install';
   if (action === '--help') {
-    const help = 'Usage: beauticode-dsh [--remove] [--dsh-home PATH] [--plugin-home PATH]\nNo action: install. --help: show help. --version: show version. --status: inspect plugin files without writing.\nInstallation does not launch DeepSeek Harness.';
+    const help = 'Usage: beauticode-dsh [--remove] [--dsh-home PATH] [--plugin-home PATH]\nNo action: install. --help: show help. --version: show version. --status: inspect plugin files without writing.\nUse a dedicated plugin directory. It must never be the DSH home or its parent.\nInstallation does not launch DeepSeek Harness.';
     console.log(help);
     return { help };
   }
@@ -724,6 +724,12 @@ export async function runCli(argv = process.argv.slice(2)) {
 // A custom target can be shared by multiple DSH homes and vice versa.
 async function withInstallationLocks(opts, removing) {
   const target = path.resolve(opts.pluginHome);
+  // The entire plugin directory may be replaced or removed. Neither the
+  // profile root nor its wiring lock can safely live inside that directory.
+  const relative = path.relative(target, path.resolve(opts.dshHome));
+  if (!relative || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep))) {
+    throw new Error("--plugin-home 不能等于或包含 --dsh-home，请使用独立的插件子目录。");
+  }
   await assertPluginHomeTarget(target, {forRemoval:removing});
   await checkProfileWiring(opts);
   const vendor = new URL("./vendor/core/file-lock.js", import.meta.url);
