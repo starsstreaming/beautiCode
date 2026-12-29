@@ -133,6 +133,43 @@ function psQuote(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
+// A successful dispatch still needs a live guardian. Never remove a
+// lock on this read-only path: it may have changed while Windows was starting.
+export async function waitForWindowsGuardian(runtime, options = {}) {
+  const { commandLine = (await import("./lifecycle.mjs")).processCommandLine,
+    pause = ms => new Promise(resolve => setTimeout(resolve, ms)), attempts = 24 } = options;
+  const file = path.join(runtime.hostRoot, "..", "hosts", "codex", "guardian.lock");
+  const expected = path.join(runtime.activeRoot, "codex-watchdog.mjs").toLowerCase();
+  const read = async () => {
+    try {
+      const stat = await fsp.lstat(file);
+      if (!stat.isFile() || stat.size > 16_384) return null;
+      const { pid, nonce } = JSON.parse(await fsp.readFile(file, "utf8"));
+      if (!Number.isSafeInteger(pid) || pid < 1 || typeof nonce !== "string" || !/^[a-f0-9-]{16,80}$/i.test(nonce)) return null;
+      process.kill(pid, 0);
+      return { pid, nonce };
+    } catch { return null; }
+  };
+  const deadline = performance.now() + 12_000;
+  let previous;
+  for (let i = 0; i < attempts && performance.now() < deadline; i++) {
+    if (i) await pause(400);
+    const owner = await read();
+    if (owner && owner.pid === previous?.pid && owner.nonce === previous.nonce) {
+      const cmd = commandLine(owner.pid).trim();
+      const match = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|(\S+))$/.exec(cmd);
+      const exe = path.win32.basename(match?.[1] ?? match?.[2] ?? "");
+      if (/^node(?:-v[\d.]+)?(?:\.exe)?$/i.test(exe) &&
+          (match?.[3] ?? match?.[4])?.toLowerCase() === expected) {
+        const current = await read();
+        if (current?.pid === owner.pid && current.nonce === owner.nonce) return owner.pid;
+      }
+    }
+    previous = owner;
+  }
+  throw new Error("Codex guardian 启动未确认，请检查后台进程及守护日志。");
+}
+
 function startIndependentWindows(starter) {
   const commandLine =
     `powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ${JSON.stringify(starter)}`;
@@ -296,6 +333,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     const node = await portable.resolveNodeExecutable({ stableRoot: runtime.hostRoot });
     startHidden(node.path, watch);
   }
+  if (process.platform === "win32") await waitForWindowsGuardian(runtime);
   console.log("已安装 Codex 后台注入。");
   console.log("打开 Codex Desktop 后，侧栏「探索」下方会出现「背景」。");
   console.log(`常驻目录：${home}`);
