@@ -147,6 +147,9 @@ export async function ensureInProcessSession(options) {
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     while (closing.has(key)) await closing.get(key);
+    // A bridge may have been disposed during the readiness probe or while
+    // waiting for an older session to finish closing.
+    if (options.signal?.aborted) throw createDisposedError();
     const baseUrl = resolveBaseUrlOption(options);
     const current = sessions.get(key);
     let previousToStop = null;

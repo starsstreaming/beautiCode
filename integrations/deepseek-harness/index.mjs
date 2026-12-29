@@ -716,7 +716,7 @@ export function apply(ctx, config = {}) {
       for (const response of clients.values()) response.destroy();
       clients.clear();
       clientStates.clear();
-      void ui.dispose();
+      return ui.dispose();
     };
   }, "beauticode-bridge: routes and browser injection");
 }
