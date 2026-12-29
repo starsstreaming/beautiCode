@@ -153,6 +153,24 @@ test("B06: backend force doctor bypasses pre-repair in-flight doctor and rejects
   assert.equal(cached.report.hosts[0].code, "OK");
 });
 
+test("direct openings focus the visible tab and restore the previous focus on close", async t => {
+  const script = buildControlCenterModalScript({ host: "codex", transport: "binding" });
+  const result = await runInHeadlessBrowser(t, `(() => {
+    const external = document.createElement("button");
+    document.body.appendChild(external);
+    external.focus();
+    ${script}
+    return ["doctor", "online", "library"].map(tab => {
+      window.BeauticodeControlCenter.open({ tab });
+      const pane = document.activeElement.closest("[data-bcc-pane]");
+      const active = pane && !pane.hidden && pane.dataset.bccPane === tab;
+      window.BeauticodeControlCenter.close();
+      return active && document.activeElement === external;
+    });
+  })()`);
+  if (result) assert.deepEqual(result, [true, true, true]);
+});
+
 test("a refiltered binding preview dispatches without waiting for the stale RPC", async t => {
   const script = buildControlCenterModalScript({ host: "codex", transport: "binding" });
   const result = await runInHeadlessBrowser(t, `(async () => {

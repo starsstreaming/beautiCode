@@ -364,7 +364,9 @@ ${PREVIEW_SCRIPT}${VIEWS_SCRIPT}${ACTIONS_SCRIPT}function open(opts = {}) {
   void loadLibrary().then(() => {
     if (session === modalSession && !disposed && !root.hidden && !state.doctor && nextTab !== "doctor") void loadDoctor(true, false);
   });
-  searchInput.focus();
+  const initial = nextTab === "doctor" ? root.querySelector('[data-bcc-pane="doctor"] [data-bcc-act="doctor-refresh"]')
+    : nextTab === "online" ? onlineInput : searchInput;
+  initial.focus();
   return true;
 }
 
