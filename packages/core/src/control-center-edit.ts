@@ -9,17 +9,19 @@ import { type ControlCenterThemePatch, storeRootForHost } from "./control-center
 import { safeLstat } from "./control-center-library.js";
 import { VALID_THEME_TAG } from "./control-center-name.js";
 
-export function validatePatch(patch: Omit<ControlCenterThemePatch, "tags"> & { tags?: unknown }): ControlCenterThemePatch {
+export function validatePatch(patch: { name?: unknown; favorite?: unknown; tags?: unknown }): ControlCenterThemePatch {
   const out: ControlCenterThemePatch = {};
   if (patch.name !== undefined) {
-    const trimmed = String(patch.name).trim();
+    if (typeof patch.name !== "string") throw new Error("主题名称必须是文本。");
+    const trimmed = patch.name.trim();
     if (!trimmed || trimmed.length > 80 || /[<>:"/\\|?*\x00-\x1f\x7f]/.test(trimmed)) {
       throw new Error("名称须为 1–80 个字符且不含路径符号。");
     }
     out.name = trimmed;
   }
   if (patch.favorite !== undefined) {
-    out.favorite = Boolean(patch.favorite);
+    if (typeof patch.favorite !== "boolean") throw new Error("收藏状态必须是布尔值。");
+    out.favorite = patch.favorite;
   }
   if (patch.tags !== undefined) {
     if (!Array.isArray(patch.tags) || patch.tags.length > 12) {

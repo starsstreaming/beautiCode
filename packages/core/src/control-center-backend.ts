@@ -264,11 +264,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         const targetHost = isHostId(payload.host) ? payload.host : adapter.host;
         const themeId = typeof payload.themeId === "string" ? payload.themeId.trim() : "";
         if (!themeId) return { ok: false, error: "主题 ID 无效。" };
-        const patch = validatePatch({
-          ...(payload.name !== undefined ? { name: String(payload.name) } : {}),
-          ...(payload.favorite !== undefined ? { favorite: Boolean(payload.favorite) } : {}),
-            ...(Object.hasOwn(payload, "tags") ? { tags: payload.tags } : {}),
-        });
+        const patch = validatePatch(payload);
         if (targetHost === adapter.host && adapter.editCurrentHostTheme) {
           return await adapter.editCurrentHostTheme(themeId, patch);
         }

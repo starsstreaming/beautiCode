@@ -41,6 +41,22 @@ test("buildControlCenterModalScript produces valid idempotent scripts for all 6 
   }
 });
 
+test("reject malformed theme fields without coercion or partial edits", async () => {
+  const calls = [];
+  const backend = createControlCenterBackend({
+    host: "cursor",
+    editCurrentHostTheme: async (_id, patch) => { calls.push(patch); return { ok: true }; },
+  });
+  const edit = patch => backend.handle({ action: "edit", payload: { themeId: "item", ...patch } });
+  for (const patch of [{ name: null }, { name: 2 }, { name: ["name"] }, { favorite: "false" },
+    { favorite: 1 }, { favorite: null }, { favorite: [], tags: ["new"] }]) {
+    assert.equal((await edit(patch)).ok, false);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await edit({ name: "renamed", favorite: false })).ok, true);
+  assert.deepEqual(calls, [{ name: "renamed", favorite: false }]);
+});
+
 test("invalid tag edits preserve the whole draft and only an explicit empty list clears tags", async () => {
   const saved = { name: "unchanged", tags: ["Before"] };
   const backend = createControlCenterBackend({
