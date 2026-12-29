@@ -417,3 +417,7 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
     remaining: finalPass.matched,
   };
 }
+
+export function stopManagedGuardians(home, timeoutMs = 6_000) {
+  return stopInstalledCodexGuardiansVerified(home, home, { timeoutMs });
+}

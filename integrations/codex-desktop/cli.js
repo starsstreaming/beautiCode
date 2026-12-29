@@ -12,13 +12,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   recoverStaleCodexGuardianLock,
   recoverStaleCodexLock,
-  stopInstalledCodexGuardians,
-  stopInstalledCodexGuardiansVerified,
 } from "./lifecycle.mjs";
 import { createCodexAutostartAdapter, createCodexRunKeyAdapter, createCodexTaskAdapter, uninstallCodexWiring } from "./task-wiring.mjs";
 import { installWindowsRuntime } from "./windows-upgrade.mjs";
 import { installLinuxRuntime } from "./linux-upgrade.mjs";
 import { probeLocalCodexHealth } from "./health.mjs";
+import { stopManagedGuardians } from "./guardian-process.mjs";
 
 function findPackageRoot(startDir) {
   let dir = startDir;
@@ -157,10 +156,6 @@ function startIndependentWindows(starter) {
 }
 
 /** Stop the previous guardian and verify that every matched process exited. */
-async function stopManagedGuardians(home, timeoutMs = 6_000) {
-  return stopInstalledCodexGuardiansVerified(home, home, { timeoutMs });
-}
-
 // Same teardown the renderer runs on a host handoff: background stage, rail
 // entry and console go away without touching the saved theme on disk.
 const CODEX_PAGE_RESTORE = `(() => {
