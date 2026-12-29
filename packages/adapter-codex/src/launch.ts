@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import net from "node:net";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DEFAULT_CDP_CANDIDATE_PORTS, discoverCdpEndpoints, type DiscoveredCdpEndpoint } from "./host-discover.js";
@@ -99,12 +100,27 @@ export async function stopCodexProcesses(
 export interface CodexLaunchCommand {
   file: string;
   args: string[];
+  packaged?: true;
 }
 
 export function buildCodexLaunchCommand(
   port: number,
   executable: string,
 ): CodexLaunchCommand {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Codex CDP port");
+  if (/[\\/]WindowsApps[\\/]/i.test(executable)) {
+    const normalized = executable.replaceAll("/", "\\");
+    if (!/^[A-Z]:\\(?:[^\\]+\\)*WindowsApps\\OpenAI\.Codex_\d+\.\d+\.\d+\.\d+_(?:x64|x86|arm64)__2p2nqsd0c76g0\\app\\ChatGPT\.exe$/i.test(normalized) ||
+        /\\\.\.?\\/.test(normalized)) {
+      throw new Error("Unrecognized WindowsApps Codex path");
+    }
+    return {
+      packaged: true,
+      file: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-File", fileURLToPath(new URL("./codex-package.ps1", import.meta.url)),
+        "-Executable", normalized, "-CdpPort", String(port)],
+    };
+  }
   return {
     file: executable,
     args: [
@@ -114,11 +130,49 @@ export function buildCodexLaunchCommand(
   };
 }
 
+async function runPackageCommand(command: CodexLaunchCommand, checkOnly = false): Promise<void> {
+  const args = checkOnly ? [...command.args, "-CheckOnly"] : command.args;
+  try {
+    const { stdout } = await execFileAsync(command.file, args, { windowsHide: true, timeout: 15_000, maxBuffer: 16_384 });
+    if (checkOnly ? stdout.trim() === "ready" : /^[1-9]\d{0,9}$/.test(stdout.trim())) return;
+  } catch {
+    // Do not leak arbitrary PowerShell stderr or fall back to the unregistered executable.
+  }
+  throw new Error("Codex package activation failed. Check the current user's Store installation.");
+}
+
+// The monitor and the explicit ensure path can observe the same replacement.
+// A package activation that drops arguments must never cause a relaunch loop.
+let packageRepairAfter = 0;
+export async function verifyWindowsRepair(
+  observed: CodexProcess, executable: string, windowMs: number,
+  deps = { list: listCodexProcesses, preflight: (cmd: CodexLaunchCommand) => runPackageCommand(cmd, true), now: Date.now },
+): Promise<boolean> {
+  const command = buildCodexLaunchCommand(DEFAULT_CODEX_CDP_PORT, executable);
+  if (!observed.executablePath || observed.executablePath.toLowerCase() !== executable.toLowerCase()) return false;
+  if (command.packaged) {
+    if (deps.now() < packageRepairAfter) return false;
+    await deps.preflight(command);
+  }
+  const live = await deps.list();
+  const proc = live[0];
+  const now = deps.now();
+  if (live.length !== 1 || !proc || proc.pid !== observed.pid || proc.createdAtMs !== observed.createdAtMs ||
+      proc.executablePath.toLowerCase() !== executable.toLowerCase() ||
+      classifyCodexStartupProcess(proc, now, Math.min(windowMs, 10_000)) !== "repair-now") return false;
+  if (command.packaged) {
+    if (now < packageRepairAfter) return false;
+    packageRepairAfter = now + 30_000;
+  }
+  return true;
+}
+
 export async function launchCodexWithCdp(
   port: number,
   executable: string,
 ): Promise<void> {
   const command = buildCodexLaunchCommand(port, executable);
+  if (command.packaged) return runPackageCommand(command);
   const child = spawn(command.file, command.args, {
     detached: true,
     stdio: "ignore",
@@ -229,6 +283,9 @@ async function ensureCodexCdpUnqueued(
         );
       }
       const proc = repairable[0]!;
+      if (process.platform === "win32" && !(await verifyWindowsRepair(proc, exe, 10_000))) {
+        throw new Error("Codex 启动身份或重启条件已变化，保留当前进程。");
+      }
       log?.warn(
         `Codex 新主进程 ${proc.pid} 未带 CDP 参数，立即修复性重启…`,
       );
@@ -274,7 +331,7 @@ async function ensureCodexCdpUnqueued(
   const ready = await waitForCodexCdp(port, timeoutMs);
   if (!ready) {
     throw new Error(
-      `已直接启动 Codex，但 ${timeoutMs}ms 内未出现带 app:// 主页面的本机 CDP。`,
+      `已请求启动 Codex，但 ${timeoutMs}ms 内未出现带 app:// 主页面的本机 CDP。`,
     );
   }
   return { ...ready, launched: true, restarted };

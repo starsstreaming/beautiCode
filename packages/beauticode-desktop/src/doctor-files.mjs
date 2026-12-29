@@ -331,6 +331,8 @@ export function inspectDoctorFiles(host, options) {
       wb ? "packages/adapter-workbuddy/dist/contract.js" : "packages/adapter-desktop-cdp/dist/runtime.js"];
   const active = path.join(directory, "versions", pointer.version);
   const bundled = path.join(runtimeRoot, codex || wb ? host : "desktop");
+  const packageHelper = "vendor/adapter-codex/codex-package.ps1";
+  if (codex && fs.existsSync(path.join(bundled, packageHelper))) files.push(packageHelper);
   if (wb) files.push("packages/adapter-workbuddy/dist/background-bar.js");
   const runtime = compareRuntime(active, bundled, files);
   // Snapshot IDs contain an installation timestamp and PID. Report only

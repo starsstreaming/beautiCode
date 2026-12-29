@@ -63,6 +63,7 @@ export async function stageCodexPlugin(destRoot = defaultStageDir(), opts = {}) 
   const vendorAdapter = path.join(destRoot, "vendor", "adapter-codex");
   await stageWorkspaceRuntime(path.join(repoRoot, "packages", "core", "dist"), path.join(destRoot, "vendor", "core"));
   await stageWorkspaceRuntime(path.join(repoRoot, "packages", "adapter-codex", "dist"), vendorAdapter, { codexRenderer: true });
+  await fsp.copyFile(path.join(repoRoot, "scripts", "codex-package.ps1"), path.join(vendorAdapter, "codex-package.ps1"));
   for (const name of await fsp.readdir(vendorAdapter)) {
     if (!name.endsWith(".js")) continue;
     const filePath = path.join(vendorAdapter, name);

@@ -60,6 +60,7 @@ export const HOST_RUNTIME = Object.freeze({
       "codex/vendor/core/index.js",
       "codex/vendor/core/skin-catalog.js",
       "codex/vendor/adapter-codex/index.js",
+      "codex/vendor/adapter-codex/codex-package.ps1",
       "codex/quick-launch.mjs",
       "codex/vendor/adapter-codex/renderer/background-runtime.js",
     ]),

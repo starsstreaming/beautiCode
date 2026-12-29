@@ -21,6 +21,7 @@ test("packed Codex and WorkBuddy runtimes include new recovery modules", async (
       "workbuddy/scripts/wb-runner-log.mjs",
       "workbuddy/scripts/wb-theme-name-diagnostic.mjs",
       "workbuddy/packages/adapter-workbuddy/dist/background-stage.js",
+      "codex/vendor/adapter-codex/codex-package.ps1",
     ]) await fs.access(path.join(dest, "runtime", relative));
     for (const relative of [
       "codex/vendor/adapter-codex/msix-activation.js",
@@ -29,6 +30,20 @@ test("packed Codex and WorkBuddy runtimes include new recovery modules", async (
       "codex/vendor/core/windows-process-generation.js",
       "workbuddy/packages/adapter-workbuddy/dist/persist-state.js",
     ]) await assert.rejects(fs.access(path.join(dest, "runtime", relative)), { code: "ENOENT" });
+    const codex = path.join(dest, "runtime", "codex");
+    const source = path.join(codex, "vendor", "adapter-codex");
+    const installed = path.join(dest, "test-install");
+    await fs.writeFile(path.join(source, "unexpected.ps1"), "should not ship");
+    const { ensureVendor } = await import(pathToFileURL(path.join(codex, "cli.js")).href);
+    await ensureVendor(installed);
+    const target = path.join(installed, "vendor", "adapter-codex");
+    assert.deepEqual(await fs.readFile(path.join(target, "codex-package.ps1")),
+      await fs.readFile(path.join(source, "codex-package.ps1")));
+    await assert.rejects(fs.access(path.join(target, "unexpected.ps1")), { code: "ENOENT" });
+    await fs.unlink(path.join(source, "codex-package.ps1"));
+    await assert.rejects(ensureVendor(installed), /codex-package\.ps1/);
+    await fs.access(path.join(target, "codex-package.ps1"));
+    assert.deepEqual((await fs.readdir(installed)).sort(), ["vendor"]);
   } finally { await fs.rm(dest, { recursive: true, force: true }); }
 });
 

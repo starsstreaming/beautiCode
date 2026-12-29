@@ -3,7 +3,7 @@ import readline from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DEFAULT_CDP_CANDIDATE_PORTS, parseRemoteDebuggingFlags } from "./host-discover.js";
-import { DEFAULT_CODEX_CDP_PORT, launchCodexWithCdp, pickAvailableCodexPort, type EnsureCodexLog } from "./launch.js";
+import { DEFAULT_CODEX_CDP_PORT, launchCodexWithCdp, pickAvailableCodexPort, verifyWindowsRepair, type EnsureCodexLog } from "./launch.js";
 import {
   findCodexExecutable,
   findPackagedCodexExecutable,
@@ -82,7 +82,7 @@ async function repairFreshBlindCodexProcess(
     opts.repairWindowMs ?? DEFAULT_CODEX_REPAIR_WINDOW_MS;
   const live = await listCodexProcesses();
   const exact = live.find((proc) => proc.pid === observed.pid);
-  if (!exact) return;
+  if (!exact || exact.createdAtMs !== observed.createdAtMs || exact.executablePath !== observed.executablePath) return;
   if (
     classifyCodexStartupProcess(exact, Date.now(), repairWindowMs) !==
     "repair-now"
@@ -111,6 +111,7 @@ async function repairFreshBlindCodexProcess(
   const preferred = opts.preferredPort ?? DEFAULT_CODEX_CDP_PORT;
   const candidates = opts.candidatePorts ?? DEFAULT_CDP_CANDIDATE_PORTS;
   const port = await pickAvailableCodexPort(preferred, candidates);
+  if (process.platform === "win32" && !(await verifyWindowsRepair(observed, executable, repairWindowMs))) return;
   opts.log?.warn(
     `Codex 新主进程 ${exact.pid} 未带 CDP 参数，立即使用 :${port} 修复性重启。`,
   );
