@@ -38,6 +38,7 @@ export const COMMANDS = Object.freeze(["install", "status", "uninstall"]);
 export const HOST_RUNTIME = Object.freeze({
   dsh: Object.freeze({
     required: Object.freeze([
+      "dsh/bin/beauticode-dsh",
       "dsh/index.mjs",
       "dsh/cli.js",
       "dsh/profile-patch.mjs",
@@ -51,6 +52,7 @@ export const HOST_RUNTIME = Object.freeze({
   codex: Object.freeze({
     required: Object.freeze([
       "codex/cli.js",
+      "codex/xdg-autostart.mjs",
       "codex/watch-host.mjs",
       "codex/codex-watchdog.mjs",
       "codex/lifecycle.mjs",
@@ -72,6 +74,14 @@ export const HOST_RUNTIME = Object.freeze({
       "workbuddy/scripts/wb-runner-log.mjs",
       "workbuddy/scripts/wb-theme-name-diagnostic.mjs",
       "workbuddy/scripts/wb-setup.mjs",
+      "workbuddy/scripts/workbuddy-guardian.mjs",
+      "workbuddy/scripts/guardian-process.mjs",
+      "workbuddy/scripts/workbuddy-install-transaction.mjs",
+      "workbuddy/scripts/workbuddy-windows-wiring.mjs",
+      "workbuddy/scripts/workbuddy-linux-wiring.mjs",
+      "workbuddy/scripts/windows-owned-env.mjs",
+      "workbuddy/scripts/owned-file.mjs",
+      "workbuddy/scripts/xdg-autostart.mjs",
       "workbuddy/scripts/portable-runtime.mjs",
       "workbuddy/packages/beauticode-desktop/src/windows-host-install.mjs",
       "workbuddy/packages/core/dist/index.js",
@@ -84,6 +94,7 @@ export const HOST_RUNTIME = Object.freeze({
   cursor: Object.freeze({
     required: Object.freeze([
       "desktop/scripts/desktop-cdp-runner.mjs",
+      "desktop/scripts/xdg-autostart.mjs",
       "desktop/scripts/quick-launch.mjs",
       "desktop/scripts/desktop-cdp-setup.mjs",
       "desktop/scripts/desktop-runner-identity.mjs",
@@ -99,6 +110,7 @@ export const HOST_RUNTIME = Object.freeze({
   doubao: Object.freeze({
     required: Object.freeze([
       "desktop/scripts/desktop-cdp-runner.mjs",
+      "desktop/scripts/xdg-autostart.mjs",
       "desktop/scripts/quick-launch.mjs",
       "desktop/scripts/desktop-cdp-setup.mjs",
       "desktop/scripts/desktop-runner-identity.mjs",
@@ -114,6 +126,7 @@ export const HOST_RUNTIME = Object.freeze({
   doubaowork: Object.freeze({
     required: Object.freeze([
       "desktop/scripts/desktop-cdp-runner.mjs",
+      "desktop/scripts/xdg-autostart.mjs",
       "desktop/scripts/quick-launch.mjs",
       "desktop/scripts/desktop-cdp-setup.mjs",
       "desktop/scripts/desktop-runner-identity.mjs",
