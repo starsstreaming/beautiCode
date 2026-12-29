@@ -329,6 +329,7 @@ export async function repairDesktopProcess(
   while (operations.now() < deadline) {
     const currentKey = processIdentity(current);
     if (!killed.has(currentKey)) {
+      if (spec.canRepairExecutable?.(current.executablePath) === false) return "deferred";
       await operations.terminate(current);
       killed.add(currentKey);
       gracefulAt.set(currentKey, operations.now());
@@ -354,6 +355,7 @@ export async function repairDesktopProcess(
         operations.now() - closedAt >= 500 &&
         !forceAttempted.has(currentKey)
       ) {
+        if (spec.canRepairExecutable?.(sameGeneration.executablePath) === false) return "deferred";
         await operations.forceTerminate(sameGeneration);
         forceAttempted.add(currentKey);
         reportElapsed("force-terminate", "attempted");
@@ -369,6 +371,7 @@ export async function repairDesktopProcess(
     // No fixed host-specific delay: launch only after two consecutive snapshots
     // confirm the old process tree is gone, then verify CDP without holding the
     // startup-event controller queue.
+    if (spec.canRepairExecutable?.(executable) === false) return "failed";
     await operations.launch(
       executable,
       port,
