@@ -97,6 +97,16 @@ async function checkPluginVersions(opts) {
   }
 }
 
+async function checkProfileOverlays(home, profiles) {
+  const overlays = [path.join(home, "cordis.patch.yml"), ...profiles.map(profile => profile.patch)];
+  for (const file of overlays) {
+    await assertNoSymlinkAncestors(file);
+    if (!(await entryExists(file))) continue;
+    if ((await fsp.lstat(file)).isSymbolicLink()) throw new Error("拒绝读取链接配置。");
+    checkOverlayForInstall(await fsp.readFile(file, "utf8"));
+  }
+}
+
 function isPathRoot(target) {
   return path.resolve(target) === path.parse(path.resolve(target)).root;
 }
@@ -450,13 +460,7 @@ async function removeWebPackageDep(webPackage) {
 async function install(opts) {
   const activeProfiles = uiProfileDirs(opts.dshHome).filter((profile) => fs.existsSync(profile.pkg));
   const dest = path.resolve(opts.pluginHome);
-  const overlays = [path.join(opts.dshHome, "cordis.patch.yml"), ...activeProfiles.map(profile => profile.patch)];
-  for (const file of overlays) {
-    await assertNoSymlinkAncestors(file);
-    if (!(await entryExists(file))) continue;
-    if ((await fsp.lstat(file)).isSymbolicLink()) throw new Error("拒绝读取链接配置。");
-    checkOverlayForInstall(await fsp.readFile(file, "utf8"));
-  }
+  await checkProfileOverlays(opts.dshHome, activeProfiles);
   await checkPluginVersions(opts);
   const dshHome = path.resolve(opts.dshHome);
   const webProfile = path.join(dshHome, "profiles", "web");
@@ -583,7 +587,14 @@ export async function runCli(argv = process.argv.slice(2)) {
     pluginHome,
     legacyPluginHome: requestedPluginHome ? null : legacyDefaultPluginHome(),
   };
-  if (action === "install") await checkPluginVersions(opts);
+  if (action === "install") {
+    await checkPluginVersions(opts);
+    // Installation locks create their parent. Reject malformed profiles
+    // before making a new directory, then recheck under the actual locks.
+    if (!fs.existsSync(path.dirname(path.resolve(pluginHome)))) {
+      await checkProfileOverlays(dshHome, uiProfileDirs(dshHome).filter(profile => fs.existsSync(profile.pkg)));
+    }
+  }
   if (action === '--status') {
     const filesPresent = await isManagedPluginDirectory(path.resolve(pluginHome));
     const result = {ok:true,pluginHome:path.resolve(pluginHome),filesPresent,state:filesPresent?'plugin-files-present':'not-installed',wiring:'not-verified',liveVerified:false};

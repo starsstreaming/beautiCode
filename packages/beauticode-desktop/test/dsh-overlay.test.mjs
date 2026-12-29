@@ -44,7 +44,7 @@ for (const [label, original, notes] of [
   });
 }
 
-test("DSH validates both profiles before touching a shared plugin or the first valid profile", async t => {
+for (const broken of ["web", "desktop"]) test("DSH rejects an invalid " + broken + " overlay before creating a plugin directory", async t => {
   const { runCli } = await import(new URL("cli.js", plugin));
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "bc-dual-profile-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
@@ -53,11 +53,11 @@ test("DSH validates both profiles before touching a shared plugin or the first v
     const dir = path.join("profiles", name);
     await fs.mkdir(path.join(home, dir), { recursive: true });
     original.set(path.join(dir, "package.json"), '{ "private": true }\r\n');
-    original.set(path.join(dir, "cordis.patch.yml"), name === "web" ? "[]\n" : "[{id: existing}]\r\n");
+    original.set(path.join(dir, "cordis.patch.yml"), name === broken ? "[{id: existing}]\r\n" : "[]\n");
   }
   for (const [file, text] of original) await fs.writeFile(path.join(home, file), text);
   const before = (await fs.readdir(home, { recursive: true })).sort();
-  await assert.rejects(runCli(["--dsh-home", home, "--plugin-home", path.join(home, "plugin")]), /overlay/);
+  await assert.rejects(runCli(["--dsh-home", home, "--plugin-home", path.join(home, "plugins", "beauticode-dsh")]), /overlay/);
   assert.deepEqual((await fs.readdir(home, { recursive: true })).sort(), before);
   for (const [file, text] of original) assert.deepEqual(await fs.readFile(path.join(home, file)), Buffer.from(text));
 });
