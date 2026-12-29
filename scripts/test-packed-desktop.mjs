@@ -94,4 +94,26 @@ test("native npm archive installs offline and runs without workspace modules", a
   assert.match(md.text, /^## doubaowork \[(?:UNSUPPORTED|NOT_CONFIGURED|NOT_INSTALLED)\]/m);
   assert.deepEqual(await fs.readdir(home, { recursive: true }), before);
   t.diagnostic(artifact.filename + " " + artifact.integrity);
+  await t.test("packed DSH keeps profile notes through an editor rewrite, repair and uninstall", async () => {
+    const dshHome = path.join(root, "profile roundtrip");
+    env.DSH_HOME = dshHome;
+    const web = path.join(dshHome, "profiles", "web");
+    const patch = path.join(web, "cordis.patch.yml");
+    await fs.mkdir(web, { recursive: true });
+    await fs.writeFile(path.join(web, "package.json"), '{"private":true}\n');
+    await fs.writeFile(patch, "# My profile\r\n[ ] # Empty list\r\n");
+    cli("dsh", "install");
+    const wired = await fs.readFile(patch, "utf8");
+    assert.doesNotMatch(wired, /^\s*\[\s*\]/m);
+    assert.match(wired, /\[webServer\]/);
+    await fs.writeFile(patch, wired.replace("[webServer]", "[ webServer ]"));
+    assert.equal(JSON.parse(cli("dsh", "status").text).installed, true);
+    cli("dsh", "install");
+    const repaired = await fs.readFile(patch, "utf8");
+    assert.equal(repaired.match(/id: beauticode-bridge/g)?.length, 1);
+    cli("dsh", "uninstall");
+    const restored = await fs.readFile(patch, "utf8");
+    assert.equal(restored, "# My profile\r\n# Empty list\r\n[]\r\n");
+    assert.equal(JSON.parse(cli("dsh", "status").text).installed, false);
+  });
 });
