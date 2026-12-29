@@ -761,7 +761,12 @@ async function enableControlCenter(connection) {
     },
     relinkCurrentHostTheme: async (themeId, filePath) => {
       const checked = await validateMedia(filePath);
-      return await evaluate(connection, `window.__bcDesktopControlRelinkTheme ? window.__bcDesktopControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`);
+      const plan = await evaluate(connection, `window.__bcDesktopControlRelinkTheme ? window.__bcDesktopControlRelinkTheme(${JSON.stringify(themeId)}, ${JSON.stringify(checked.path)}) : { ok: false, error: "入口未就绪。" }`);
+      if (!plan?.ok || !plan.apply) return plan;
+      await enqueueGalleryApply(() => setFileInput(connection, checked.path, {
+        mode: 'relink', themeId, previous: plan.previous, save: false,
+      }));
+      return { ok: true, message: '已重新关联并应用壁纸文件。' };
     },
     attachPreviewFile: (filePath, inputId) => attachPreviewFileDesktop(connection, filePath, inputId),
     onlineCatalog: async (query, signal) => {

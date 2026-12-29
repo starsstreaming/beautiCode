@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.29";
+export const DESKTOP_BACKGROUND_VERSION = "v1.30";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
@@ -508,10 +508,16 @@ async function applyFile(file,meta){
   var themeName=meta.save?String(meta.name||'').trim().slice(0,80):'';
   if(meta.save&&!themeName){if(meta&&activeApplyRequestId===meta.requestId)activeApplyRequestId=null;throw new Error('theme name required')}
   var framed=kind==='video'&&CFG.videoFrame;
+  var relink=null;
   var el=document.createElement(framed?'iframe':kind==='video'?'video':'img');
   try{
     await mountMedia(file,kind,el,framed);
     if(disposed||generation!==mediaGeneration)throw new Error('stale media selection');
+    if(meta.mode==='relink'){
+      relink=planRelink(meta.themeId,meta.path);
+      if(!relink.ok||!relink.active||relink.previous!==meta.previous||relink.kind!==kind)
+        throw new Error('主题已变化，未重新关联。');
+    }
   }catch(error){if(meta&&activeApplyRequestId===meta.requestId)activeApplyRequestId=null;releaseMedia(el);throw error}
   var old=[].slice.call(stage.querySelectorAll('.bc-media'));
   el.className='bc-media';el.hidden=false;
@@ -529,7 +535,9 @@ async function applyFile(file,meta){
   var previousPath=old.length?PERSIST.wallpaper:null;
   var next=Object.assign({},PERSIST,{schema:CFG.schema,wallpaper:storedPath,cleared:false,themes:PERSIST.themes.slice()});
   var warning='';
-  if(meta.save){
+  if(relink){
+    next=relink.next;
+  }else if(meta.save){
     var index=next.themes.findIndex(function(t){return t.path===storedPath||(meta.provenance&&t.provenance&&t.provenance.source==='hnnulwh'&&t.provenance.sourceSkinId===meta.provenance.sourceSkinId)});
     var found=index<0?null:(next.themes[index]=Object.assign({},next.themes[index]));
     if(!found&&PERSIST.themes.length<200){found={id:meta.themeId||('theme-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7))};next.themes.push(found)}
@@ -876,7 +884,7 @@ window.__bcDesktopControlDeleteTheme=function(id){
   syncThemes();persist();
   return {ok:true,message:'已删除主题。'};
 };
-window.__bcDesktopControlRelinkTheme=function(id,nextPath){
+function planRelink(id,nextPath){
   var idx=PERSIST.themes.findIndex(function(t){return t.id===id});
   if(idx<0)return {ok:false,error:'未找到主题。'};
   var prev=PERSIST.themes[idx].path;
@@ -884,9 +892,17 @@ window.__bcDesktopControlRelinkTheme=function(id,nextPath){
   var rows=PERSIST.themes.slice();
   rows[idx]=Object.assign({},rows[idx],{path:String(nextPath)});
   var next=Object.assign({},PERSIST,{themes:rows});
-  if(PERSIST.activeThemeId===id||PERSIST.wallpaper===prev)next.wallpaper=String(nextPath);
+  var active=!PERSIST.cleared&&(PERSIST.activeThemeId?PERSIST.activeThemeId===id:PERSIST.wallpaper===prev);
+  if(active)next.wallpaper=String(nextPath);
   if(new TextEncoder().encode(JSON.stringify(next)).length>256*1024)return {ok:false,error:'配置容量不足，未重新关联。'};
-  Object.assign(PERSIST,next);
+  return {ok:true,active:active,next:next,previous:prev,kind:rows[idx].type};
+}
+window.__bcDesktopControlRelinkTheme=function(id,nextPath){
+  var plan=planRelink(id,nextPath);
+  if(!plan.ok)return plan;
+  // An active replacement must go through the runner's trusted file input.
+  if(plan.active)return {ok:true,apply:true,previous:plan.previous};
+  Object.assign(PERSIST,plan.next);
   syncThemes();persist();
   return {ok:true,message:'已重新关联壁纸文件。'};
 };

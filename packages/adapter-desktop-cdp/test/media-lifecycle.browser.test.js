@@ -398,6 +398,54 @@ for(const wb of [true,false]) browserTest((wb?'WorkBuddy':'Desktop')+' rejects o
   assert.deepEqual(out,[false,'old.png',false,false,true,'one']);
 });
 
+browserTest('desktop relinks apply the active replacement only after it decodes', async t => {
+  const page = await fixture(t);
+  await apply(page, 'old.png', 'old');
+  await page.waitForFunction(() => window.__bcDesktopApplyResult.old?.status === 'ok');
+  const active = await page.evaluate(() => {
+    const store = window.__bcDesktopPersistStore;
+    store.themes.push({ id: 'other', type: 'image', path: 'missing.png', name: 'Other' });
+    window.oldMedia = document.querySelector('img.bc-media');
+    return store.activeThemeId;
+  });
+  const state = () => page.evaluate(() => JSON.parse(window.__bcDesktopPersistGet()));
+  const source = await fs.readFile(new URL('../../../scripts/desktop-cdp-runner.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('relinkCurrentHostTheme: async');
+  const end = source.indexOf('attachPreviewFile:', start);
+  assert.ok(start >= 0 && end > start);
+  const create = new Function('connection', 'validateMedia', 'evaluate', 'enqueueGalleryApply', 'setFileInput',
+    'return ({' + source.slice(start, end) + '}).relinkCurrentHostTheme');
+  let loads = 0;
+  const relink = create(page, async path => ({ path }), (p, expr) => p.evaluate(expr), fn => fn(),
+    async (p, path, meta) => {
+      const requestId = 'relink-' + (++loads);
+      await p.evaluate(meta => window.__bcDesktopPrepareFile(meta), { ...meta, path, requestId });
+      await p.locator('[data-id="fileInput"]').setInputFiles({
+        name: path, mimeType: 'image/png', buffer: path === 'bad.png' ? png.subarray(0, 12) : png,
+      });
+      await p.waitForFunction(id => !!window.__bcDesktopApplyResult[id], requestId);
+      const result = await p.evaluate(id => window.__bcDesktopApplyResult[id], requestId);
+      if (result.status !== 'ok') throw new Error('decode failed');
+      return result;
+    });
+  assert.equal((await relink('other', 'old.png')).ok, true);
+  assert.equal((await relink('other', 'other.png')).ok, true);
+  assert.equal(loads, 0);
+  const before = await state();
+  assert.equal(before.wallpaper, 'old.png');
+  assert.equal(before.activeThemeId, active);
+  await assert.rejects(relink(active, 'bad.png'), /decode failed/);
+  assert.deepEqual(await state(), before);
+  assert.ok(await page.evaluate(() => window.oldMedia.isConnected));
+  assert.equal((await relink(active, 'new.png')).ok, true);
+  assert.equal(loads, 2);
+  const after = await state();
+  assert.equal(after.activeThemeId, active);
+  assert.equal(after.wallpaper, 'new.png');
+  assert.equal(after.themes.find(row => row.id === active).path, 'new.png');
+  assert.ok(await page.evaluate(() => !window.oldMedia.isConnected && document.querySelector('img.bc-media').naturalWidth > 0));
+});
+
 browserTest('WorkBuddy relinks never activate an inactive theme with the same path', async t => {
   const { page, dir } = await workBuddyFixture(t);
   const good = path.join(dir, 'wallpaper.png');
