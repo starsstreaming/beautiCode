@@ -262,6 +262,9 @@ export async function inspectCodexGuardianLock(lockPath, helperHomes, probes = {
   }
 
   const startedAtMs = Date.parse(owner.startedAt);
+  if (probes.expectedGuardian && (!Number.isFinite(startedAtMs) || !Number.isFinite(createdAtMs))) {
+    return { status: "uncertain", reason: "guardian-generation-unavailable", owner, raw };
+  }
   if (
     createdAtMs != null &&
     Number.isFinite(startedAtMs) &&
