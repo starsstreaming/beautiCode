@@ -664,8 +664,7 @@ async function runSession(endpoint, handoff) {
     let pageChecks = 0;
     let library;
     const snapshotExpression = `(() => {
-      const a = document.querySelector(${JSON.stringify(spec.anchorSelector)});
-      const label = a ? String(a.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase() : '';
+      const mountPoint = ${shared.buildDesktopAnchorExpression(spec)};
       return {
         pick: window.__bcDesktopPickRequest || 0, apply: window.__bcDesktopApplyRequest || null,
         skin: window.__bcDesktopSkinCenterRequest || 0, library: window.__bcDesktopLibraryRequest || null,
@@ -675,9 +674,8 @@ async function runSession(endpoint, handoff) {
         entry: !!document.getElementById('beauticode-${args.host}-background-entry'),
         style: !!document.getElementById('beauticode-${args.host}-background-style'),
         stage: !!document.getElementById('beauticode-bg-stage'),
-        anchor: !!a,
-        anchorTextMatches: !!a && (${Boolean(spec.settings)} ||
-          ${JSON.stringify((spec.anchorTexts || [spec.anchorText]).map(t => t.toLowerCase()))}.some(text => label.includes(text))),
+        anchor: !!mountPoint.node,
+        anchorTextMatches: mountPoint.matches,
       };
     })()`;
 

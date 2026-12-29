@@ -1,4 +1,5 @@
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
+import { buildDesktopAnchorExpression } from "./anchor.js";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
@@ -16,9 +17,6 @@ export function buildDesktopBackgroundInjection(
   const config = {
     kind: spec.kind,
     build: DESKTOP_BACKGROUND_VERSION,
-    anchorSelector: spec.anchorSelector,
-    anchorText: spec.anchorText,
-    anchorTexts: spec.anchorTexts || [spec.anchorText],
     imageExtensions: IMAGE_EXTENSIONS,
     videoExtensions: VIDEO_EXTENSIONS,
     mount: spec.mount,
@@ -47,12 +45,10 @@ var aborter=new AbortController();window.__bcDesktopAbort=aborter;
 document.querySelectorAll('[data-bc-desktop="'+CFG.kind+'"]').forEach(function(n){if(n.id!=='beauticode-bg-stage')n.remove()});
 
 var settingsMode=!!CFG.settings;
-var anchor=document.querySelector(CFG.anchorSelector);
+var mountPoint=${buildDesktopAnchorExpression(spec)};
+var anchor=mountPoint.node;
 if(!anchor)return 'no-anchor';
-if(!settingsMode){
-  var anchorLabel=CFG.mount==='cursor'?(anchor.querySelector('.ui-sidebar-menu-button-label')||anchor.querySelector('.agent-sidebar-cell-text')):anchor.querySelector('span.font-medium');
-  if(!anchorLabel||CFG.anchorTexts.indexOf(anchorLabel.textContent.trim())===-1)return 'anchor-text-mismatch';
-}
+if(!mountPoint.matches)return 'anchor-text-mismatch';
 
 function node(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
 function icon(){var ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg');[['viewBox','0 0 24 24'],['width','20'],['height','20'],['fill','none'],['stroke','currentColor'],['stroke-width','1.8'],['stroke-linecap','round'],['stroke-linejoin','round'],['aria-hidden','true']].forEach(function(a){s.setAttribute(a[0],a[1])});var r=document.createElementNS(ns,'rect');[['x','3'],['y','4'],['width','18'],['height','16'],['rx','2']].forEach(function(a){r.setAttribute(a[0],a[1])});var p=document.createElementNS(ns,'path');p.setAttribute('d','m7 15 3-3 2.5 2.5L15 12l3 3');var c=document.createElementNS(ns,'circle');[['cx','8'],['cy','9'],['r','1']].forEach(function(a){c.setAttribute(a[0],a[1])});s.append(r,p,c);return s}
@@ -60,6 +56,10 @@ function glyph(kind){var ns='http://www.w3.org/2000/svg',s=document.createElemen
 var entry;
 if(settingsMode){
   entry=document.createElement('span');entry.id=ENTRY;entry.hidden=true;entry.setAttribute('aria-hidden','true');
+}else if(mountPoint.footer){
+  entry=node('button','bc-doubao-footer');entry.id=ENTRY;entry.type='button';
+  entry.style.cssText='display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:none;padding:0;border:0;border-radius:8px;background:transparent;color:inherit;cursor:pointer';
+  entry.setAttribute('aria-label',CFG.strings.entry);entry.title=CFG.strings.entry;entry.append(icon());
 }else if(CFG.mount==='cursor'){
   entry=anchor.cloneNode(true);entry.id=ENTRY;entry.setAttribute('role','button');entry.setAttribute('tabindex','0');entry.setAttribute('aria-label',CFG.strings.entry);entry.setAttribute('data-selected','false');entry.setAttribute('data-action-id','beauticode-background');
   var label=entry.querySelector('.ui-sidebar-menu-button-label')||entry.querySelector('.agent-sidebar-cell-text');if(label)label.textContent=CFG.strings.entry;
@@ -70,7 +70,9 @@ if(settingsMode){
   entry.appendChild(navRow);
 }
 entry.setAttribute('data-bc-desktop',CFG.kind);
-if(settingsMode)document.documentElement.appendChild(entry);else anchor.insertAdjacentElement('afterend',entry);
+if(settingsMode)document.documentElement.appendChild(entry);
+else if(mountPoint.footer)anchor.insertAdjacentElement('beforebegin',entry);
+else anchor.insertAdjacentElement('afterend',entry);
 
 function themeNodes(){return [CFG.theme&&CFG.theme.classElementSelector?document.querySelector(CFG.theme.classElementSelector):null,root,document.body].filter(Boolean)}
 function hasToken(tokens,n){return Array.isArray(tokens)&&tokens.some(function(t){return n.classList.contains(t)})}
@@ -585,7 +587,7 @@ function closePop(){if(!settingsMode)pop.style.display='none'}
 function openPop(){if(settingsMode)return;pop.style.display='block';var safeTop=Math.max(0,Number(CFG.popupTopInset)||12),safeMin=safeTop+1,bottom=12;pop.style.maxHeight=Math.max(0,innerHeight-safeMin-bottom)+'px';var r=entry.getBoundingClientRect(),w=pop.offsetWidth||340,h=pop.offsetHeight||520,x=Math.max(12,Math.min(r.left,innerWidth-w-12)),y=r.bottom+8;if(y+h>innerHeight-bottom)y=r.top-h-8;y=Math.max(safeMin,Math.min(y,innerHeight-bottom-h));pop.style.left=x+'px';pop.style.top=y+'px'}
 if(!settingsMode){
   entry.addEventListener('click',function(e){e.preventDefault();e.stopImmediatePropagation();pop.style.display==='block'?closePop():openPop()},{capture:true,signal:aborter.signal});
-  entry.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();entry.click()}},{capture:true,signal:aborter.signal});
+  if(!mountPoint.footer)entry.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();entry.click()}},{capture:true,signal:aborter.signal});
   document.addEventListener('mousedown',function(e){if(pop.style.display==='block'&&!pop.contains(e.target)&&!entry.contains(e.target))closePop()},{signal:aborter.signal});
 }
 
