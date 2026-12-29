@@ -57,8 +57,8 @@ export function preparePointerRemoval(options) {
         typeof p.updatedAt !== "string" || !Number.isFinite(Date.parse(p.updatedAt))) return null;
     const current = p.schema === CONTROL_CENTER_POINTER_SCHEMA && p.packageRoot === path.dirname(src);
     const legacy = !Object.hasOwn(p, "schema") && !Object.hasOwn(p, "packageRoot") && p.nodePath === process.execPath;
-    const active = owners(p);
-    if ((!current && !legacy) || !active) return null;
+    const before = owners(p);
+    if ((!current && !legacy) || !before) return null;
     const owner = options.host === "dsh" && dshOwner(options);
     return ({ dshStillUsed, stillUsed }) => {
       if (dshStillUsed) return false;
@@ -66,11 +66,21 @@ export function preparePointerRemoval(options) {
         if (!ready()) return false;
         return withPointerLock(root, () => {
           const latest = fs.lstatSync(file, { bigint: true });
-          if (!latest.isFile() || latest.dev !== st.dev || latest.ino !== st.ino ||
-              latest.nlink !== 1n || latest.size !== st.size || fs.readFileSync(file, "utf8") !== raw) return false;
+          if (!latest.isFile() || latest.nlink !== 1n || latest.size > 65_536n) return false;
+          const text = fs.readFileSync(file, "utf8");
+          const record = JSON.parse(text);
+          const active = owners(record);
+          if (!active) return false;
+          if (latest.dev !== st.dev || latest.ino !== st.ino || text !== raw) {
+            // Other removals retain the install generation and only subtract
+            // owners. An install, even of this same home, starts a new one.
+            if (!owner || !active.has(owner) || !p.installationId ||
+                active.size >= before.size || [...active].some(id => !before.has(id)) ||
+                JSON.stringify({ ...record, dshOwners: p.dshOwners }) !== JSON.stringify(p)) return false;
+          }
           const dropped = owner && active.delete(owner);
           if (stillUsed || active.size) {
-            if (dropped) publishPointer(file, { ...p, dshOwners: [...active] });
+            if (dropped) publishPointer(file, { ...record, dshOwners: [...active] });
             return false;
           }
           fs.unlinkSync(file);
@@ -167,6 +177,7 @@ export function writeControlCenterPackagePointer(options = {}) {
       if (options.host === "dsh") active.add(dshOwner(options));
       publishPointer(pointerFile, {
         schema: CONTROL_CENTER_POINTER_SCHEMA,
+        installationId: crypto.randomUUID(),
         ...(active.size ? { dshOwners: [...active] } : {}),
         packageRoot: path.resolve(srcDir, ".."),
         srcDir,

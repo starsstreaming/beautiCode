@@ -250,6 +250,47 @@ test("an interrupted pointer update recovers only an exited owner's claim", t =>
   assert.equal(fs.readFileSync(foreign, "utf8"), "retain");
 });
 
+test("separate DSH removals that capture one pointer each retire their own owner", t => {
+  const { home, options, pointer } = fixture(t);
+  const homes = ["one", "two", "three"].map(name => ({
+    ...options, env: { ...options.env, DSH_HOME: path.join(home, name) },
+  }));
+  for (const opts of homes) runHostCommand("dsh", "install", opts);
+  assert.equal(json(pointer).dshOwners.length, 3);
+  function remove(i) {
+    runHostCommand("dsh", "uninstall", {
+      ...homes[i],
+      spawnSync() {
+        if (i + 1 < homes.length) {
+          remove(i + 1);
+          assert.equal(json(pointer).dshOwners.length, i + 1);
+        }
+        return { status: 0 };
+      },
+    });
+  }
+  remove(0);
+  assert.ok(!fs.existsSync(pointer));
+});
+
+test("a reinstall of the same home survives an overlapping removal even if a second owner leaves", t => {
+  const { home, options, pointer, act } = fixture(t);
+  const other = { ...options, env: { ...options.env, DSH_HOME: path.join(home, "another") } };
+  act("dsh", "install");
+  runHostCommand("dsh", "install", other);
+  runHostCommand("dsh", "uninstall", {
+    ...options,
+    spawnSync() {
+      act("dsh", "install");
+      runHostCommand("dsh", "uninstall", other);
+      return { status: 0 };
+    },
+  });
+  assert.equal(json(pointer).dshOwners.length, 1);
+  act("dsh", "uninstall");
+  assert.ok(!fs.existsSync(pointer));
+});
+
 test("an abandoned empty pointer lock is recoverable without taking a fresh claim", t => {
   const { home, options, pointer, act } = fixture(t);
   const lock = path.join(home, "beautiCode", ".control-center-package.lock");
