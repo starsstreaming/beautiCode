@@ -28,4 +28,21 @@ test("a successful launcher exit is insufficient without a stable live guardian 
   await assert.rejects(check(() => command, () => fs.unlink(lock)), /guardian/);
   await write(first);
   assert.equal(await check(() => command), process.pid);
+  const withNode = file => command.replace("node.exe", file);
+  // The portable resolver suffixes its private copy if the first path is occupied.
+  assert.equal(await check(() => withNode("node-v22.14.0-a1b2c3d4.exe")), process.pid);
+  assert.equal(await check(() => withNode("node-v24.16.0.exe")), process.pid);
+  const configured = "C:\\Special runtime\\custom-node.exe";
+  const watchdog = path.join(activeRoot, "codex-watchdog.mjs");
+  for (const key of ["BEAUTICODE_NODE_PATH", "BEAUTICODE_STABLE_NODE_PATH"]) {
+    const probe = executable => cli.waitForWindowsGuardian(runtime, {
+      commandLine: () => '"' + executable + '" "' + watchdog + '"',
+      env: { [key]: configured }, pause: async () => {}, attempts: 2,
+    });
+    assert.equal(await probe(configured.toUpperCase()), process.pid);
+    await assert.rejects(probe("C:\\other\\custom-node.exe"), /guardian/);
+  }
+  for (const name of ["node-v22.14.0-short.exe", "node-v22.14.0-123456789.exe", "node-v22.14.0-1234567g.exe"]) {
+    await assert.rejects(check(() => withNode(name)), /guardian/);
+  }
 });

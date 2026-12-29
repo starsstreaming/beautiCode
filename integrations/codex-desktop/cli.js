@@ -167,6 +167,10 @@ export async function waitForWindowsGuardian(runtime, options = {}) {
     pause = ms => new Promise(resolve => setTimeout(resolve, ms)), attempts = 24 } = options;
   const file = path.join(runtime.hostRoot, "..", "hosts", "codex", "guardian.lock");
   const expected = path.join(runtime.activeRoot, "codex-watchdog.mjs").toLowerCase();
+  const env = options.env ?? process.env;
+  const configured = [env.BEAUTICODE_NODE_PATH, env.BEAUTICODE_STABLE_NODE_PATH]
+    .filter(file => typeof file === "string" && path.win32.isAbsolute(file))
+    .map(file => path.win32.normalize(file).toLowerCase());
   const read = async () => {
     try {
       const stat = await fsp.lstat(file);
@@ -185,9 +189,11 @@ export async function waitForWindowsGuardian(runtime, options = {}) {
     if (owner && owner.pid === previous?.pid && owner.nonce === previous.nonce) {
       const cmd = commandLine(owner.pid).trim();
       const match = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|(\S+))$/.exec(cmd);
-      const exe = path.win32.basename(match?.[1] ?? match?.[2] ?? "");
-      if (/^node(?:-v[\d.]+)?(?:\.exe)?$/i.test(exe) &&
-          (match?.[3] ?? match?.[4])?.toLowerCase() === expected) {
+      const executable = match?.[1] ?? match?.[2] ?? "";
+      // The portable runtime can use a suffixed private copy when the normal path is busy.
+      const node = /^node(?:-v\d+\.\d+\.\d+(?:-[a-f0-9]{8})?)?(?:\.exe)?$/i.test(path.win32.basename(executable)) ||
+        configured.includes(path.win32.normalize(executable).toLowerCase());
+      if (node && (match?.[3] ?? match?.[4])?.toLowerCase() === expected) {
         const current = await read();
         if (current?.pid === owner.pid && current.nonce === owner.nonce) return owner.pid;
       }
