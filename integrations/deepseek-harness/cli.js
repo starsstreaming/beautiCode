@@ -643,8 +643,15 @@ async function uninstall(opts) {
   const dshHome = path.resolve(opts.dshHome);
   const dest = path.resolve(opts.pluginHome);
   const pluginTarget = await assertPluginHomeTarget(dest, { forRemoval: true });
+  const profiles = uiProfileDirs(dshHome);
+  const homePatch = path.join(dshHome, "cordis.patch.yml");
+  // Parse every document before removing the first dependency or link.
+  // hasBridge uses the same single-document parser as removePatch.
+  for (const patch of [homePatch, ...profiles.map(profile => profile.patch)]) {
+    if (await entryExists(patch)) hasBridge(await fsp.readFile(patch, "utf8"));
+  }
   const removed = [];
-  for (const profile of uiProfileDirs(dshHome)) {
+  for (const profile of profiles) {
     if (await removePatch(profile.patch)) {
       removed.push(`${profile.name} patch`);
     }
@@ -661,7 +668,7 @@ async function uninstall(opts) {
       }
     }
   }
-  if (await removePatch(path.join(dshHome, "cordis.patch.yml"))) {
+  if (await removePatch(homePatch)) {
     removed.push("home patch");
   }
   if (pluginTarget.exists) {
