@@ -51,3 +51,33 @@ test("the Windows activation helper rejects an unregistered path before COM acti
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /package-path-mismatch/);
   });
+
+test("a confirmed Store launch allows a second user start within the old cooldown", async () => {
+  const { CodexStartupRepairController } = await import("../dist/startup-policy.js");
+  const launch = await import("../dist/launch.js");
+  let time = 200_000;
+  let current = { pid: 201, executablePath: exe, createdAtMs: time - 100, port: null };
+  const deps = { now: () => time, preflight: async () => {}, list: async () => [current] };
+  const calls = [];
+  const controller = new CodexStartupRepairController({
+    now: deps.now, repair: async proc => {
+      if (!await verifyWindowsRepair(proc, exe, 10000, deps)) return false;
+      calls.push(proc.pid);
+    },
+  });
+  const first = current;
+  assert.equal(await controller.observe(first), "repaired");
+  time += 500;
+  current = { ...current, pid: 202, createdAtMs: time - 100 };
+  assert.equal(await controller.observe(current), "deferred");
+  assert.deepEqual(calls, [201]);
+  time += 14500;
+  current = { ...current, pid: 203, createdAtMs: time - 100 };
+  assert.equal(await controller.observe(current), "deferred");
+  launch.confirmPackageRepair(first);
+  assert.equal(await controller.observe(current), "repaired");
+  launch.confirmPackageRepair(first); // late receipt must not release the newer attempt
+  current = { ...current, pid: 204, createdAtMs: time };
+  assert.equal(await controller.observe(current), "deferred");
+  assert.deepEqual(calls, [201, 203]);
+});

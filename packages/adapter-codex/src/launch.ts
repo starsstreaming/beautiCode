@@ -143,7 +143,20 @@ async function runPackageCommand(command: CodexLaunchCommand, checkOnly = false)
 
 // The monitor and the explicit ensure path can observe the same replacement.
 // A package activation that drops arguments must never cause a relaunch loop.
-let packageRepairAfter = 0;
+let pendingPackageRepair: { owner: CodexProcess; until: number } | undefined;
+
+// Only the launch that reserved this slot can release it after CDP verification.
+export function confirmPackageRepair(owner: CodexProcess): void {
+  if (pendingPackageRepair?.owner === owner) pendingPackageRepair = undefined;
+}
+
+export function watchPackageRepair(owner: CodexProcess, port: number): void {
+  if (pendingPackageRepair?.owner !== owner) return;
+  void waitForCodexCdp(port, 10_000).then(ready => {
+    if (ready) confirmPackageRepair(owner);
+  }).catch(() => { /* Keep the loop guard on missing or inconclusive CDP. */ });
+}
+
 export async function verifyWindowsRepair(
   observed: CodexProcess, executable: string, windowMs: number,
   deps = { list: listCodexProcesses, preflight: (cmd: CodexLaunchCommand) => runPackageCommand(cmd, true), now: Date.now },
@@ -151,7 +164,7 @@ export async function verifyWindowsRepair(
   const command = buildCodexLaunchCommand(DEFAULT_CODEX_CDP_PORT, executable);
   if (!observed.executablePath || observed.executablePath.toLowerCase() !== executable.toLowerCase()) return false;
   if (command.packaged) {
-    if (deps.now() < packageRepairAfter) return false;
+    if (deps.now() < (pendingPackageRepair?.until ?? 0)) return false;
     await deps.preflight(command);
   }
   const live = await deps.list();
@@ -161,8 +174,8 @@ export async function verifyWindowsRepair(
       proc.executablePath.toLowerCase() !== executable.toLowerCase() ||
       classifyCodexStartupProcess(proc, now, Math.min(windowMs, 10_000)) !== "repair-now") return false;
   if (command.packaged) {
-    if (now < packageRepairAfter) return false;
-    packageRepairAfter = now + 30_000;
+    if (now < (pendingPackageRepair?.until ?? 0)) return false;
+    pendingPackageRepair = { owner: observed, until: now + 30_000 };
   }
   return true;
 }
@@ -334,6 +347,7 @@ async function ensureCodexCdpUnqueued(
       `已请求启动 Codex，但 ${timeoutMs}ms 内未出现带 app:// 主页面的本机 CDP。`,
     );
   }
+  if (restarted && procs[0]) confirmPackageRepair(procs[0]);
   return { ...ready, launched: true, restarted };
 }
 

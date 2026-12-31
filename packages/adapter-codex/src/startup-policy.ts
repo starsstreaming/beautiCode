@@ -30,10 +30,11 @@ export function classifyCodexStartupProcess(
 export interface CodexStartupRepairControllerOptions {
   now?: () => number;
   repairWindowMs?: number;
-  repair: (proc: CodexProcess) => Promise<void>;
+  repair: (proc: CodexProcess) => Promise<void | false>;
 }
 
 export type CodexStartupRepairResult =
+  | "deferred"
   | "repaired"
   | "already-handled"
   | "wait-for-cdp"
@@ -45,7 +46,7 @@ export class CodexStartupRepairController {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly now: () => number;
   private readonly repairWindowMs: number;
-  private readonly repair: (proc: CodexProcess) => Promise<void>;
+  private readonly repair: (proc: CodexProcess) => Promise<void | false>;
 
   constructor(opts: CodexStartupRepairControllerOptions) {
     this.now = opts.now ?? Date.now;
@@ -67,7 +68,10 @@ export class CodexStartupRepairController {
     this.seen.add(generation);
 
     const run = async (): Promise<CodexStartupRepairResult> => {
-      await this.repair(proc);
+      if (await this.repair(proc) === false) {
+        this.seen.delete(generation);
+        return "deferred";
+      }
       return "repaired";
     };
     const next = this.chain.then(run, run);

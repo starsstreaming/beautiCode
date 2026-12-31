@@ -3,7 +3,7 @@ import readline from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DEFAULT_CDP_CANDIDATE_PORTS, parseRemoteDebuggingFlags } from "./host-discover.js";
-import { DEFAULT_CODEX_CDP_PORT, launchCodexWithCdp, pickAvailableCodexPort, verifyWindowsRepair, type EnsureCodexLog } from "./launch.js";
+import { DEFAULT_CODEX_CDP_PORT, launchCodexWithCdp, pickAvailableCodexPort, verifyWindowsRepair, watchPackageRepair, type EnsureCodexLog } from "./launch.js";
 import {
   findCodexExecutable,
   findPackagedCodexExecutable,
@@ -77,17 +77,17 @@ export function buildWindowsCodexProcessStartScript(parentPid: number): string {
 async function repairFreshBlindCodexProcess(
   observed: CodexProcess,
   opts: CodexStartupRepairMonitorOptions,
-): Promise<void> {
+): Promise<void | false> {
   const repairWindowMs =
     opts.repairWindowMs ?? DEFAULT_CODEX_REPAIR_WINDOW_MS;
   const live = await listCodexProcesses();
   const exact = live.find((proc) => proc.pid === observed.pid);
-  if (!exact || exact.createdAtMs !== observed.createdAtMs || exact.executablePath !== observed.executablePath) return;
+  if (!exact || exact.createdAtMs !== observed.createdAtMs || exact.executablePath !== observed.executablePath) return false;
   if (
     classifyCodexStartupProcess(exact, Date.now(), repairWindowMs) !==
     "repair-now"
   ) {
-    return;
+    return false;
   }
 
   // Never recycle a newly spawned secondary instance while an older primary
@@ -96,7 +96,7 @@ async function repairFreshBlindCodexProcess(
     opts.log?.warn(
       `检测到 Codex 新进程 ${exact.pid}，但已有主进程；跳过自动重启以保护正在运行的任务。`,
     );
-    return;
+    return false;
   }
 
   const executable =
@@ -105,13 +105,13 @@ async function repairFreshBlindCodexProcess(
     findCodexExecutable();
   if (!executable) {
     opts.log?.warn("检测到新的 Codex 进程，但无法确认可执行文件；跳过自动重启。");
-    return;
+    return false;
   }
 
   const preferred = opts.preferredPort ?? DEFAULT_CODEX_CDP_PORT;
   const candidates = opts.candidatePorts ?? DEFAULT_CDP_CANDIDATE_PORTS;
   const port = await pickAvailableCodexPort(preferred, candidates);
-  if (process.platform === "win32" && !(await verifyWindowsRepair(observed, executable, repairWindowMs))) return;
+  if (process.platform === "win32" && !(await verifyWindowsRepair(observed, executable, repairWindowMs))) return false;
   opts.log?.warn(
     `Codex 新主进程 ${exact.pid} 未带 CDP 参数，立即使用 :${port} 修复性重启。`,
   );
@@ -119,7 +119,7 @@ async function repairFreshBlindCodexProcess(
   if (process.platform === "linux") {
     // SIGTERM is Chromium's fast clean exit; wait so the relaunch is not
     // swallowed by the still-running singleton.
-    if (!(await stopLinuxCodexProcess(exact, true, 5_000))) return;
+    if (!(await stopLinuxCodexProcess(exact, true, 5_000))) return false;
   } else try {
     // Exact fresh PID only: no /T and no name-wide kill. At <10s there is no
     // established user task to preserve, and /F avoids the old 8s stop delay.
@@ -128,10 +128,11 @@ async function repairFreshBlindCodexProcess(
       timeout: 2_000,
     });
   } catch {
-    return;
+    return false;
   }
   await delay(120);
   await launchCodexWithCdp(port, executable);
+  watchPackageRepair(observed, port);
   opts.log?.info(`已立即带 --remote-debugging-port=${port} 重启 Codex`);
 }
 
