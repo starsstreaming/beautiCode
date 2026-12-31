@@ -59,7 +59,9 @@ function windowsGuardianProcessRows(roots = [], env = process.env) {
   }
   const parsed = JSON.parse(raw);
   const rows = Array.isArray(parsed) ? parsed : [parsed];
-  if (rows.some(row => !Number.isInteger(row?.ProcessId) || row.ProcessId <= 0)) {
+  if (rows.some(row => !Number.isInteger(row?.ProcessId) || row.ProcessId <= 0 ||
+      typeof row.CommandLine !== "string" || typeof row.ExecutablePath !== "string" ||
+      typeof row.Name !== "string" || !Number.isFinite(row.CreatedAtMs))) {
     throw new Error("invalid-process-enumeration");
   }
   return rows;

@@ -35,7 +35,7 @@ async function fixture(t) {
   return { home, marker, active, receipt, current, installed };
 }
 
-for (const scenario of ["query failed", "still running", "confirmed exit"]) {
+for (const scenario of ["query failed", "incomplete row", "still running", "confirmed exit"]) {
   test("Windows --remove retains its marker until verified exit: " + scenario, async t => {
     const { home, marker } = await fixture(t);
     const original = Object.getOwnPropertyDescriptor(process, "platform");
@@ -47,7 +47,7 @@ for (const scenario of ["query failed", "still running", "confirmed exit"]) {
       if (local === undefined) delete process.env.LOCALAPPDATA;
       else process.env.LOCALAPPDATA = local;
     });
-    const row = { ProcessId: 8123, Name: "node.exe", CreatedAtMs: 12345,
+    const row = { ProcessId: 8123, Name: "node.exe", ExecutablePath: "node.exe", CreatedAtMs: 12345,
       CommandLine: 'node "' + marker + '"' };
     let scans = 0, clock = 50000;
     t.mock.method(Date, "now", () => clock);
@@ -59,6 +59,7 @@ for (const scenario of ["query failed", "still running", "confirmed exit"]) {
       if (script.includes("Get-CimInstance Win32_Process |")) {
         scans++;
         if (scenario === "query failed") throw new Error("query timeout");
+        if (scenario === "incomplete row") return JSON.stringify([{ ProcessId: row.ProcessId }]);
         if (scenario === "confirmed exit" && scans > 1) return "[]";
         if (scenario === "still running") clock += 5000;
         return JSON.stringify([row]);
