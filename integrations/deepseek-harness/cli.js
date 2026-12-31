@@ -608,7 +608,7 @@ async function install(opts) {
         // existing bundle mount and back up any redundant overlay entry.
         if (fs.existsSync(profile.patch)) {
           const profilePatch = await fsp.readFile(profile.patch, "utf8");
-          if (hasBridge(profilePatch) && !/^\s*config\s*:/m.test(profilePatch)) {
+          if (hasBridge(profilePatch, { unconfiguredOnly: true })) {
             await backupPatch(profile.patch);
             await removePatch(profile.patch);
           }
@@ -620,9 +620,9 @@ async function install(opts) {
     }
     if (opts.web && fs.existsSync(homePatch)) {
       const homeRaw = await fsp.readFile(homePatch, "utf8");
-      if (hasBridge(homeRaw) && !/^\s*config\s*:/m.test(homeRaw)) await removePatch(homePatch);
+      if (hasBridge(homeRaw, { unconfiguredOnly: true })) await removePatch(homePatch);
     }
-    const migrated = await removeLegacyManagedPlugin(opts.legacyPluginHome, dest);
+    const migrated = await migrateLegacyPlugin(opts, dest);
     for (const patchFile of writtenPatches) {
       console.log(`已写入 ${patchFile}`);
     }
@@ -636,7 +636,7 @@ async function install(opts) {
 
   await fsp.mkdir(dshHome, { recursive: true });
   await writePatch(homePatch, fileUriInsert(pathToFileURL(indexFile).href));
-  const migrated = await removeLegacyManagedPlugin(opts.legacyPluginHome, dest);
+  const migrated = await migrateLegacyPlugin(opts, dest);
   console.log(`DSH web profile 还不存在，已写入 ${homePatch}`);
   console.log(copied ? `插件已安装到 ${dest}` : `已复用已安装的插件 ${dest}`);
   if (migrated) console.log("已迁移 1.0.5 的旧插件目录，已保留主题数据。");
@@ -649,15 +649,25 @@ async function install(opts) {
 async function sharedPluginInUse(opts, dest) {
   for (const profile of uiProfileDirs(opts.dshHome, "all")) {
     if (opts.profiles.some(selected => selected.name === profile.name)) continue;
-    if (await sameLinkTarget(pluginLinkPath(profile.dir), dest)) return true;
+    for (const link of [pluginLinkPath(profile.dir), legacyPluginLinkPath(profile.dir)]) {
+      if (await sameLinkTarget(link, dest)) return true;
+    }
     try {
       const pkg = JSON.parse(await fsp.readFile(profile.pkg, "utf8"));
-      const dep = pkg.dependencies?.[pluginName];
-      if (typeof dep === "string" && dep.startsWith("link:") &&
-          await sameDirectory(path.resolve(profile.dir, dep.slice(5)), dest)) return true;
+      for (const name of [pluginName, "@beauticode/dsh-plugin"]) {
+        const dep = pkg.dependencies?.[name];
+        if (typeof dep === "string" && dep.startsWith("link:") &&
+            await sameDirectory(path.resolve(profile.dir, dep.slice(5)), dest)) return true;
+      }
     } catch (error) { if (error.code !== "ENOENT") return true; }
   }
   return !opts.web && fs.existsSync(path.join(opts.dshHome, "cordis.patch.yml"));
+}
+
+async function migrateLegacyPlugin(opts, dest) {
+  if (!opts.legacyPluginHome || !await entryExists(opts.legacyPluginHome)) return false;
+  if (await sharedPluginInUse(opts, opts.legacyPluginHome)) return false;
+  return removeLegacyManagedPlugin(opts.legacyPluginHome, dest);
 }
 
 async function uninstall(opts) {
