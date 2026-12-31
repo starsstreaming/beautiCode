@@ -95,8 +95,12 @@ function inspectWindowsProcessByPid(pid) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Number(parsed.ProcessId) !== targetPid) {
     throw new Error("invalid-process-output");
   }
-  const executablePath = String(parsed.ExecutablePath || "");
-  const commandLine = String(parsed.CommandLine || "");
+  if (typeof parsed.CommandLine !== "string" || !parsed.CommandLine.trim() ||
+      typeof parsed.ExecutablePath !== "string") {
+    throw new Error("invalid-process-output");
+  }
+  const executablePath = parsed.ExecutablePath;
+  const commandLine = parsed.CommandLine;
   if (hasUnreadableProcessText(executablePath) || hasUnreadableProcessText(commandLine)) {
     throw new Error("unreadable-process-output");
   }
