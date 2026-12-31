@@ -1,6 +1,5 @@
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
@@ -85,11 +84,7 @@ export function processCommandLine(pid) {
   }
 }
 
-/**
- * Reclaim only the Codex host namespace lock.  The rename is conditional on
- * the bytes staying unchanged, so a concurrently starting helper is never
- * deleted.  A quarantined file is removed only after the comparison succeeds.
- */
+/** A stale observation can only be removed under the shared core lease guard. */
 export async function recoverStaleCodexLock(lockPath, helperHome) {
   if (!isCodexNamespaceLock(lockPath)) return false;
   let raw;
@@ -100,7 +95,12 @@ export async function recoverStaleCodexLock(lockPath, helperHome) {
     throw error;
   }
   const owner = parseCodexLockOwner(raw);
+  if (!owner) {
+    const info = await fs.stat(lockPath).catch(() => null);
+    if (!info || Date.now() - info.mtimeMs < 10_000) return false;
+  }
   const commandLine = owner ? processCommandLine(owner.pid) : "";
+  if (owner && pidAlive(owner.pid) && (!commandLine || commandLine.includes("\uFFFD"))) return false;
   const state = classifyCodexLock(raw, {
     helperHome,
     pidAlive,
@@ -108,7 +108,7 @@ export async function recoverStaleCodexLock(lockPath, helperHome) {
   });
   if (state.status === "owned") return false;
 
-  return quarantineUnchanged(lockPath, raw);
+  return removeObservedLock(lockPath, raw);
 }
 
 /** A reused PID is safe to reclaim only when its actual command is unrelated. */
@@ -126,30 +126,23 @@ export async function recoverStaleCodexGuardianLock(lockPath, helperHomes, probe
   const readCommand = probes.commandLine ?? processCommandLine;
   if (owner && alive(owner.pid)) {
     const command = readCommand(owner.pid);
-    if (!command) return false;
+    if (!command || command.includes("\uFFFD")) return false;
     const normalized = command.replaceAll("\\", "/").toLowerCase();
     const homes = (Array.isArray(helperHomes) ? helperHomes : [helperHomes])
       .map((home) => path.resolve(home).replaceAll("\\", "/").toLowerCase());
     if (homes.some((home) => normalized.includes(`${home}/`) && normalized.includes("/codex-watchdog.mjs"))) return false;
   }
-  return quarantineUnchanged(lockPath, raw);
+  return removeObservedLock(lockPath, raw);
 }
 
-async function quarantineUnchanged(lockPath, raw) {
-  const quarantine = `${lockPath}.stale-${process.pid}-${crypto.randomUUID()}`;
-  try {
-    await fs.rename(lockPath, quarantine);
-    const moved = await fs.readFile(quarantine, "utf8").catch(() => "");
-    if (moved !== raw) {
-      await fs.rename(quarantine, lockPath).catch(() => {});
-      return false;
-    }
-    await fs.rm(quarantine, { force: true });
-    return true;
-  } catch {
-    await fs.rm(quarantine, { force: true }).catch(() => {});
-    return false;
-  }
+async function lockCore() {
+  const vendor = new URL("./vendor/core/file-lock.js", import.meta.url);
+  return import(existsSync(vendor) ? vendor.href : new URL("../../packages/core/dist/file-lock.js", import.meta.url).href);
+}
+
+async function removeObservedLock(lockPath, raw) {
+  const { removeStaleLockIfUnchanged } = await lockCore();
+  return removeStaleLockIfUnchanged(lockPath, raw);
 }
 
 export function shouldRestartCodexHelper({ stopping = false } = {}) {
