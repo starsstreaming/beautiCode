@@ -52,9 +52,10 @@ test("A01: ordinary scripts referencing managed paths as arguments are never mat
   const killed = [];
   const count = stopInstalledCodexGuardians(chineseHome, chineseHome, {
     platform: "win32",
-    listProcesses: () => [...unrelatedRows, ...managedRows],
+    // The actual test runner can have one of the fixture PIDs on Windows.
+    listProcesses: () => [...unrelatedRows, ...managedRows, { ...managedRows[0], ProcessId: 2006 }],
     killProcess: (pid) => { killed.push(pid); },
-    excludePids: [process.pid],
+    excludePids: [2006],
   });
   assert.equal(count, managedRows.length);
   assert.deepEqual(killed, [2001, 2002, 2003, 2004, 2005]);
