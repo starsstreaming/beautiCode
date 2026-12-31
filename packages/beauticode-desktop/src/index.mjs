@@ -1,3 +1,4 @@
+import { missingRuntimeFiles } from "./runtime-files.mjs";
 import os from "node:os";
 import path from "node:path";
 import { inspectDshInstallation } from "./dsh-installation.mjs";
@@ -130,8 +131,7 @@ function installationMarkers(host, options) {
 export function getHostStatus(host, options = {}) {
   if (!HOSTS.includes(host)) throw new Error(`未知宿主：${host}`);
   const resolved = defaultOptions(options);
-  const required = HOST_RUNTIME[host].required;
-  const missingRuntime = required.filter((relative) => !resolved.exists(path.join(resolved.runtimeRoot, relative)));
+  const missingRuntime = missingRuntimeFiles(host, HOST_RUNTIME[host].required, resolved);
   const installed = host === "dsh" ? inspectDshInstallation(resolved).installed : installationMarkers(host, resolved).some((marker) => resolved.exists(marker));
   return {
     host,
