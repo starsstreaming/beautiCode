@@ -203,7 +203,9 @@ export async function repairDesktopProcess(
           classifyDesktopStartupProcess(current, operations.now()) !== "repair-now")) return "deferred";
       if (image && operations.executableIdentity?.(executable) !== image) return "deferred";
       if (spec.canRepairExecutable?.(current.executablePath) === false) return "deferred";
-      stopped = (await operations.terminate(current)) || stopped;
+      // A previous generation cannot authorize following a newly opened window.
+      if (!await operations.terminate(current)) return isOverBudget() ? "failed" : "deferred";
+      stopped = true;
       killed.add(currentKey);
       gracefulAt.set(currentKey, operations.now());
       if (isOverBudget()) {

@@ -187,3 +187,19 @@ test("the Linux snapshot producer carries literal quotes all the way to the laun
   const [, file, port, args] = actions.at(-1);
   assert.equal(buildDesktopLaunchCommand(file, port, args).args[0], '--user-data-dir=/tmp/Team"One"');
 });
+
+for (const delayed of [false, true]) {
+  for (const priorSuccess of [false, true]) {
+    test('failed stop defers replacement, delayed=' + delayed + ', prior stop=' + priorSuccess, async () => {
+      const { ops, row, spec, actions } = repairHarness();
+      spec.restartDelayMs = 300;
+      const next = { ...row, pid: 76, createdAtMs: 1000 };
+      const last = { ...row, pid: 77, createdAtMs: 1001 };
+      const snapshots = [[row], ...(priorSuccess ? [[next]] : []), ...(delayed ? [[], []] : []), [last]];
+      ops.listProcesses = async () => snapshots.shift() ?? [];
+      ops.terminate = async p => { actions.push(p.pid); return priorSuccess && p.pid === row.pid; };
+      assert.equal(await api.repairDesktopProcess(spec, row, undefined, ops), 'deferred');
+      assert.deepEqual(actions, priorSuccess ? [row.pid, next.pid] : [row.pid]);
+    });
+  }
+}
