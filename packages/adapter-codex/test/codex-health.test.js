@@ -61,8 +61,13 @@ test("wrong host and offscreen entry are not reported as visible", async () => {
   assert.equal(classifyEntry({ exists: false }), "not-mounted");
 });
 
-test("stage-specific timeout preserves independent observations without leaking errors", async () => {
-  const result = await probeCodexHealth({ installation: () => new Promise(() => {}), guardian, host: () => [] }, 20);
+test("stage-specific timeout preserves independent observations without leaking errors", async t => {
+  // Keep the scheduling of the three probes independent of runner load.
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const pending = probeCodexHealth({ installation: () => new Promise(() => {}), guardian, host: () => [] }, 20);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(20);
+  const result = await pending;
   assert.equal(result.installation, "incomplete");
   assert.equal(result.reason, "probe-timeout:installation");
   assert.equal(result.host, "closed");
@@ -70,13 +75,17 @@ test("stage-specific timeout preserves independent observations without leaking 
   assert.doesNotMatch(JSON.stringify(result), /Users|private|http/);
 });
 
-test("independent slow Windows probes run concurrently within one health deadline", async () => {
+test("independent slow Windows probes run concurrently within one health deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const delay = () => new Promise((resolve) => setTimeout(resolve, 70));
-  const result = await probeCodexHealth({
+  const pending = probeCodexHealth({
     installation: async () => { await delay(); return ready(); },
     guardian: async () => { await delay(); return "running"; },
     host: async () => { await delay(); return []; },
   }, 180);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(70);
+  const result = await pending;
   assert.equal(result.installation, "ready");
   assert.equal(result.guardian, "running");
   assert.equal(result.host, "closed");
