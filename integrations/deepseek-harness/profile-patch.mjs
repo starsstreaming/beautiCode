@@ -150,6 +150,9 @@ async function writePatch(filePath, body) {
   const raw = await fsp.readFile(filePath, "utf8");
   const { header, content, footer } = splitDocument(raw);
   const rewrite = stripBridge(content);
+  // A customized bridge belongs to the user. Reinstalling must not replace
+  // its nested settings with the minimal installer template.
+  if (rewrite.count === 1 && /^\s*config\s*:/m.test(content)) return;
   if (rewrite.count > 1) {
     await backupPatch(filePath);
   }
@@ -166,6 +169,7 @@ async function removePatch(filePath) {
   const { header, content, footer } = splitDocument(raw);
   const rewrite = stripBridge(content);
   if (!rewrite.count) return false;
+  if (/^\s*config\s*:/m.test(content)) await backupPatch(filePath);
   const kept = keptOverlay(rewrite.text);
   if (!kept) {
     await fsp.writeFile(

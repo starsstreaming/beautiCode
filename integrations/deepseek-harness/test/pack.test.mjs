@@ -306,18 +306,18 @@ test("A04: packaged reinstall verifies actual file hashes, repairs tampered/miss
   const { runCli: runPackagedCli } = await import(pathToFileURL(path.join(pkgDir, "cli.js")).href);
 
   // 1. Fresh install copies and wires both web & desktop profiles.
-  const first = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  const first = await runPackagedCli(["--profile", "all", "--dsh-home", dshHome, "--plugin-home", pluginHome]);
   assert.equal(first.copied, true);
   assert.equal(first.patches.length, 2);
 
   // 2. Intact same-version reinstall reuses verified installation.
-  const intact = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  const intact = await runPackagedCli(["--profile", "all", "--dsh-home", dshHome, "--plugin-home", pluginHome]);
   assert.equal(intact.copied, false);
 
   // 3. Single-file corruption (console.js) with identical package.json & build-manifest.json triggers reinstall.
   const originalConsole = await fs.readFile(path.join(pluginHome, "console.js"), "utf8");
   await fs.writeFile(path.join(pluginHome, "console.js"), "// tampered\n", "utf8");
-  const repairedConsole = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  const repairedConsole = await runPackagedCli(["--profile", "all", "--dsh-home", dshHome, "--plugin-home", pluginHome]);
   assert.equal(repairedConsole.copied, true);
   assert.equal(await fs.readFile(path.join(pluginHome, "console.js"), "utf8"), originalConsole);
 
@@ -325,19 +325,19 @@ test("A04: packaged reinstall verifies actual file hashes, repairs tampered/miss
   const vendorFile = path.join(pluginHome, "vendor", "core", "index.js");
   const originalVendor = await fs.readFile(vendorFile, "utf8");
   await fs.writeFile(vendorFile, "// broken vendor\n", "utf8");
-  const repairedVendor = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  const repairedVendor = await runPackagedCli(["--profile", "all", "--dsh-home", dshHome, "--plugin-home", pluginHome]);
   assert.equal(repairedVendor.copied, true);
   assert.equal(await fs.readFile(vendorFile, "utf8"), originalVendor);
 
   // 5. Missing file triggers reinstall.
   await fs.rm(path.join(pluginHome, "client.js"));
-  const repairedMissing = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  const repairedMissing = await runPackagedCli(["--profile", "all", "--dsh-home", dshHome, "--plugin-home", pluginHome]);
   assert.equal(repairedMissing.copied, true);
   await fs.access(path.join(pluginHome, "client.js"));
 
   // 6. Corrupted installed build-manifest.json triggers reinstall.
   await fs.writeFile(path.join(pluginHome, "build-manifest.json"), "{broken", "utf8");
-  const repairedManifest = await runPackagedCli(["--dsh-home", dshHome, "--plugin-home", pluginHome]);
+  const repairedManifest = await runPackagedCli(["--profile", "all", "--dsh-home", dshHome, "--plugin-home", pluginHome]);
   assert.equal(repairedManifest.copied, true);
 
   // 7a. Corrupted incoming build-manifest.json aborts BEFORE replacing existing working install.

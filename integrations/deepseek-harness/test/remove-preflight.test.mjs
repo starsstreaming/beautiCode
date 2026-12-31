@@ -25,7 +25,7 @@ for (const bad of ["web", "desktop", "home"]) {
     for (const [file, text] of files) await fs.writeFile(file, text);
     const list = async () => (await fs.readdir(home, { recursive: true })).sort();
     const before = await list();
-    await assert.rejects(runCli(["--remove", "--dsh-home", home, "--plugin-home", dest]), /one DSH overlay/);
+    await assert.rejects(runCli(["--remove", "--profile", "all", "--dsh-home", home, "--plugin-home", dest]), /one DSH overlay/);
     for (const [file, text] of files) assert.deepEqual(await fs.readFile(file), Buffer.from(text));
     assert.deepEqual(await list(), before);
   });

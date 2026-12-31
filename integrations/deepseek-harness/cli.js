@@ -502,8 +502,9 @@ async function ensureWebPackageDep(webPackage, pluginHome) {
 
 const DSH_UI_PROFILES = ["web", "desktop"];
 
-function uiProfileDirs(dshHome) {
-  return DSH_UI_PROFILES.map((name) => ({
+function uiProfileDirs(dshHome, selection) {
+  const names = selection === "all" ? DSH_UI_PROFILES : [selection];
+  return names.map((name) => ({
     name,
     dir: path.join(dshHome, "profiles", name),
     patch: path.join(dshHome, "profiles", name, "cordis.patch.yml"),
@@ -513,11 +514,11 @@ function uiProfileDirs(dshHome) {
 
 async function checkProfileWiring(opts) {
   const homePatch = path.join(opts.dshHome, "cordis.patch.yml");
-  await assertNoSymlinkAncestors(homePatch);
-  if (await entryExists(homePatch) && (await fsp.lstat(homePatch)).isSymbolicLink()) {
+  if (opts.web) await assertNoSymlinkAncestors(homePatch);
+  if (opts.web && await entryExists(homePatch) && (await fsp.lstat(homePatch)).isSymbolicLink()) {
     throw new Error("拒绝改写链接指向的 DSH 配置：" + homePatch);
   }
-  for (const { dir: profile, pkg: manifest, patch: profilePatch } of uiProfileDirs(opts.dshHome)) {
+  for (const { dir: profile, pkg: manifest, patch: profilePatch } of opts.profiles) {
     const link = pluginLinkPath(profile);
     const legacy = legacyPluginLinkPath(profile);
     for (const entry of [link, legacy, manifest, profilePatch]) {
@@ -531,6 +532,7 @@ async function checkProfileWiring(opts) {
         throw new Error("DSH 插件链接属于其他安装：" + entry);
       }
     }
+    if (fs.existsSync(profilePatch)) hasBridge(await fsp.readFile(profilePatch, "utf8"));
     if (!fs.existsSync(manifest)) continue;
     const pkg = JSON.parse(await fsp.readFile(manifest, "utf8"));
     if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
@@ -578,7 +580,10 @@ async function removeWebPackageDep(webPackage) {
 }
 
 async function install(opts) {
-  const activeProfiles = uiProfileDirs(opts.dshHome).filter((profile) => fs.existsSync(profile.pkg));
+  const activeProfiles = opts.profiles.filter((profile) => fs.existsSync(profile.pkg));
+  if ((!opts.web || opts.profiles.length > 1) && activeProfiles.length !== opts.profiles.length) {
+    throw new Error("Create all selected profiles before installing.");
+  }
   const dest = path.resolve(opts.pluginHome);
   const dshHome = path.resolve(opts.dshHome);
   const homePatch = path.join(dshHome, "cordis.patch.yml");
@@ -603,7 +608,7 @@ async function install(opts) {
         // existing bundle mount and back up any redundant overlay entry.
         if (fs.existsSync(profile.patch)) {
           const profilePatch = await fsp.readFile(profile.patch, "utf8");
-          if (hasBridge(profilePatch)) {
+          if (hasBridge(profilePatch) && !/^\s*config\s*:/m.test(profilePatch)) {
             await backupPatch(profile.patch);
             await removePatch(profile.patch);
           }
@@ -613,9 +618,9 @@ async function install(opts) {
       }
       writtenPatches.push(profile.patch);
     }
-    if (fs.existsSync(homePatch)) {
+    if (opts.web && fs.existsSync(homePatch)) {
       const homeRaw = await fsp.readFile(homePatch, "utf8");
-      if (hasBridge(homeRaw)) await removePatch(homePatch);
+      if (hasBridge(homeRaw) && !/^\s*config\s*:/m.test(homeRaw)) await removePatch(homePatch);
     }
     const migrated = await removeLegacyManagedPlugin(opts.legacyPluginHome, dest);
     for (const patchFile of writtenPatches) {
@@ -639,15 +644,31 @@ async function install(opts) {
   return { dest, copied, patch: homePatch };
 }
 
+// An unselected profile may still use the same physical plugin. Reading its
+// references here never makes its overlay or dependency a preflight gate.
+async function sharedPluginInUse(opts, dest) {
+  for (const profile of uiProfileDirs(opts.dshHome, "all")) {
+    if (opts.profiles.some(selected => selected.name === profile.name)) continue;
+    if (await sameLinkTarget(pluginLinkPath(profile.dir), dest)) return true;
+    try {
+      const pkg = JSON.parse(await fsp.readFile(profile.pkg, "utf8"));
+      const dep = pkg.dependencies?.[pluginName];
+      if (typeof dep === "string" && dep.startsWith("link:") &&
+          await sameDirectory(path.resolve(profile.dir, dep.slice(5)), dest)) return true;
+    } catch (error) { if (error.code !== "ENOENT") return true; }
+  }
+  return !opts.web && fs.existsSync(path.join(opts.dshHome, "cordis.patch.yml"));
+}
+
 async function uninstall(opts) {
   const dshHome = path.resolve(opts.dshHome);
   const dest = path.resolve(opts.pluginHome);
   const pluginTarget = await assertPluginHomeTarget(dest, { forRemoval: true });
-  const profiles = uiProfileDirs(dshHome);
+  const profiles = opts.profiles;
   const homePatch = path.join(dshHome, "cordis.patch.yml");
   // Parse every document before removing the first dependency or link.
   // hasBridge uses the same single-document parser as removePatch.
-  for (const patch of [homePatch, ...profiles.map(profile => profile.patch)]) {
+  for (const patch of [...(opts.web ? [homePatch] : []), ...profiles.map(profile => profile.patch)]) {
     if (await entryExists(patch)) hasBridge(await fsp.readFile(patch, "utf8"));
   }
   const removed = [];
@@ -668,10 +689,10 @@ async function uninstall(opts) {
       }
     }
   }
-  if (await removePatch(homePatch)) {
+  if (opts.web && await removePatch(homePatch)) {
     removed.push("home patch");
   }
-  if (pluginTarget.exists) {
+  if (pluginTarget.exists && !await sharedPluginInUse(opts, dest)) {
     await removeOwnedPluginEntry(dest);
     removed.push(dest);
   }
@@ -684,7 +705,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   const actions = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--dsh-home' || arg === '--plugin-home') {
+    if (arg === '--dsh-home' || arg === '--plugin-home' || arg === '--profile') {
       if (!argv[i + 1] || argv[i + 1].startsWith('-')) throw new Error(`Missing value for ${arg}`);
       i += 1;
     } else if (['--help', '-h', '--version', '-v', '--remove', '--status'].includes(arg)) {
@@ -696,7 +717,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (new Set(actions).size > 1) throw new Error('Conflicting actions. Use --help.');
   const action = actions[0] || 'install';
   if (action === '--help') {
-    const help = 'Usage: beauticode-dsh [--remove] [--dsh-home PATH] [--plugin-home PATH]\nNo action: install. --help: show help. --version: show version. --status: inspect plugin files without writing.\nUse a dedicated plugin directory. It must never be the DSH home or its parent.\nInstallation does not launch DeepSeek Harness.';
+    const help = 'Usage: beauticode-dsh [--remove] [--profile web|desktop|all] [--dsh-home PATH] [--plugin-home PATH]\nDefault profile: web. No action: install. --help: show help. --version: show version. --status: inspect plugin files without writing.\nUse a dedicated plugin directory. It must never be the DSH home or its parent.\nInstallation does not launch DeepSeek Harness.';
     console.log(help);
     return { help };
   }
@@ -704,6 +725,10 @@ export async function runCli(argv = process.argv.slice(2)) {
     const { version } = JSON.parse(await fsp.readFile(path.join(here, 'package.json'), 'utf8'));
     console.log(version);
     return { version };
+  }
+  const selection = argValue(argv, "--profile") || "web";
+  if (![...DSH_UI_PROFILES, "all"].includes(selection) || argv.filter(value => value === "--profile").length > 1) {
+    throw new Error("Specify --profile web, desktop or all once.");
   }
   const selectedHome = argValue(argv, "--dsh-home") || defaultDshHome();
   // A relocated DSH home defines the installation boundary. Guard its child paths separately.
@@ -714,6 +739,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   const requestedPluginHome = argValue(argv, "--plugin-home");
   const pluginHome = requestedPluginHome || defaultPluginHome(dshHome);
   const opts = {
+    profiles: uiProfileDirs(dshHome, selection), web: selection !== "desktop",
     dshHome,
     pluginHome,
     legacyPluginHome: requestedPluginHome ? null : legacyDefaultPluginHome(),
@@ -779,8 +805,8 @@ async function wiringState(opts) {
     }
   }
   await record("插件目录", path.resolve(opts.pluginHome));
-  await record("全局补丁", path.join(opts.dshHome, "cordis.patch.yml"));
-  for (const profile of uiProfileDirs(opts.dshHome)) {
+  if (opts.web) await record("全局补丁", path.join(opts.dshHome, "cordis.patch.yml"));
+  for (const profile of opts.profiles) {
     await record(profile.name + " package.json", profile.pkg);
     await record(profile.name + " 补丁", profile.patch);
     await record(profile.name + " 链接", pluginLinkPath(profile.dir));

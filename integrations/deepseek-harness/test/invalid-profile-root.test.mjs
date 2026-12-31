@@ -9,7 +9,7 @@ for (const remove of [false,true]) {
   test("reports changed web wiring if desktop write fails, remove="+remove,async t=>{
     const root=await fs.mkdtemp(path.join(os.tmpdir(),"bc-profile-partial-"));
     t.after(()=>fs.rm(root,{recursive:true,force:true}));
-    const args=["--dsh-home",root,"--plugin-home",path.join(root,"plugin")];
+    const args=["--profile","all","--dsh-home",root,"--plugin-home",path.join(root,"plugin")];
     const desktop=path.join(root,"profiles","desktop","package.json");
     for(const name of ["web","desktop"]){
       const dir=path.join(root,"profiles",name);
@@ -57,7 +57,7 @@ test('invalid desktop manifest root fails before changing the valid web profile 
   for (const value of ['[]', '42', '"profile"', 'null']) {
     await fs.writeFile(path.join(desktop, 'package.json'), value);
     for (const action of [[], ['--remove']]) {
-      await assert.rejects(runCli([...action, '--dsh-home', home, '--plugin-home', dest]), /DSH package\.json/);
+      await assert.rejects(runCli([...action, '--profile', 'all', '--dsh-home', home, '--plugin-home', dest]), /DSH package\.json/);
       assert.equal(await fs.readFile(path.join(web, 'package.json'), 'utf8'), webManifest);
       assert.equal(await fs.readFile(path.join(desktop, 'package.json'), 'utf8'), value);
       assert.deepEqual(await fs.readdir(web), ['package.json']);

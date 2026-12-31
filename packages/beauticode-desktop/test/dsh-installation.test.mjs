@@ -98,7 +98,7 @@ test("desktop-only wiring is detected and does not imply web is configured", asy
   fs.mkdirSync(profile,{recursive:true});
   fs.writeFileSync(path.join(profile,"package.json"),"{}");
   const {runCli} = await import("../../../integrations/deepseek-harness/cli.js");
-  const args = ["--dsh-home",root,"--plugin-home",path.join(root,"plugin")];
+  const args = ["--profile","desktop","--dsh-home",root,"--plugin-home",path.join(root,"plugin")];
   const status = () => getHostStatus("dsh",{home:root,env:{DSH_HOME:root},platform:process.platform,runtimeRoot:root});
   assert.equal((await runCli(args)).webConfigured,false);
   assert.equal(status().installed,true);
@@ -120,13 +120,13 @@ test('DSH CLI wires and cleans both web and desktop profiles when present', asyn
   }
   const { runCli } = await import(pathToFileURL(path.join(plugin, 'cli.js')).href);
   const installedPlugin = path.join(root, 'installed-plugin');
-  await runCli(['--dsh-home', home, '--plugin-home', installedPlugin]);
+  await runCli(['--profile', 'all', '--dsh-home', home, '--plugin-home', installedPlugin]);
   assert.match(fs.readFileSync(path.join(webProfile, 'cordis.patch.yml'), 'utf8'), /id: beauticode-bridge/);
   assert.match(fs.readFileSync(path.join(desktopProfile, 'cordis.patch.yml'), 'utf8'), /id: beauticode-bridge/);
   assert.equal(fs.existsSync(path.join(desktopProfile, 'node_modules', 'beauticode-dsh')), true);
   assert.equal(getHostStatus('dsh', { home: root, env: { DSH_HOME: home }, platform: process.platform, runtimeRoot: root }).installed, true);
 
-  await runCli(['--remove', '--dsh-home', home, '--plugin-home', installedPlugin]);
+  await runCli(['--remove', '--profile', 'all', '--dsh-home', home, '--plugin-home', installedPlugin]);
   assert.doesNotMatch(fs.readFileSync(path.join(desktopProfile, 'cordis.patch.yml'), 'utf8'), /id: beauticode-bridge/);
   assert.equal(fs.existsSync(path.join(desktopProfile, 'node_modules', 'beauticode-dsh')), false);
 });
