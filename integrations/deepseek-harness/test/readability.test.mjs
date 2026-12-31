@@ -733,3 +733,191 @@ test("stylesheet: the old global alias-token rule is gone, the material-root rul
   assert.ok(css.includes("--bc-text-halo:#000"));
   assert.ok(css.includes("--bc-text-halo:#fff"));
 });
+
+test("A10: Windows titlebar shell flattening keeps top-level dialogs and global panels opaque while preserving non-Windows/inactive/cleared states", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const fsp = await import("node:fs/promises");
+  const net = await import("node:net");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const clientSource = fs.readFileSync(new URL("../client.js", import.meta.url), "utf8");
+  const clientCss = clientSource.match(/style\.textContent = `([\s\S]*?)`;/)[1].replaceAll("${CROSSFADE_MS}", "180");
+
+  // Static check: #root > div and ::before must carry semantic exclusions.
+  assert.match(clientCss, /#root > div:not\(\[data-global-panel\]\):not\(\[data-bc-material-root\]\):not\(\[data-bc-material-layer\]\):not\(\[data-shell-overlay\]\):not\(\[role\]\)/);
+
+  async function connectBrowser() {
+    if (process.env.BEAUTICODE_PLAYWRIGHT_MODULE) {
+      const { chromium } = await import(process.env.BEAUTICODE_PLAYWRIGHT_MODULE);
+      const instance = await chromium.launch({
+        channel: process.env.BEAUTICODE_BROWSER_CHANNEL || "msedge", headless: true,
+      });
+      t.after(() => instance.close());
+      const page = await instance.newPage({viewport:{width:1200,height:800}});
+      const session = await page.context().newCDPSession(page);
+      return (method, params) => session.send(method, params);
+    }
+    const browser = [
+      process.env.BEAUTICODE_TEST_BROWSER,
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "/usr/bin/chromium",
+      "/usr/bin/google-chrome",
+    ].find((file) => file && fs.existsSync(file));
+    if (!browser) return null;
+
+    const port = await new Promise((resolve, reject) => {
+      const server = net.createServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        server.close(() => resolve(addr.port));
+      });
+    });
+    const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-a10-edge-"));
+    const child = spawn(browser, [
+      "--headless=new",
+      "--disable-gpu",
+      ...(process.platform === "linux"
+        ? [
+            // Only isolated Linux CI fixtures need the runner-specific Chrome flags.
+            ...(process.env.GITHUB_ACTIONS === "true"
+              ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+            "--disable-dev-shm-usage",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-crash-reporter",
+            "--no-pings",
+            "--mute-audio",
+          ]
+        : []),
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--window-size=1200,800",
+      "--remote-debugging-address=127.0.0.1",
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profile}`,
+      "about:blank",
+    ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    let stderr = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk;
+    });
+
+    let ws = null;
+    t.after(async () => {
+      try { ws?.close(); } catch {}
+      try { child.kill(); } catch {}
+      await new Promise((r) => setTimeout(r, 200));
+      await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});
+    });
+
+    let wsUrl = null;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) break;
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        const target = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
+        if (target) { wsUrl = target.webSocketDebuggerUrl; break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(wsUrl, `headless browser CDP page target must be reachable (exit=${child.exitCode}, stderr=${stderr.trim().slice(0, 300)})`);
+
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    let reqSeq = 0;
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++reqSeq;
+      const onMessage = (event) => {
+        const msg = JSON.parse(String(event.data));
+        if (msg.id !== id) return;
+        ws.removeEventListener("message", onMessage);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      };
+      ws.addEventListener("message", onMessage);
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    return cdp;
+  }
+  const cdp = await connectBrowser();
+  if (!cdp) return t.skip("No browser configured for A10");
+  await cdp("Page.enable");
+  const { frameTree } = await cdp("Page.getFrameTree");
+  const frameId = frameTree.frame.id;
+
+  const evalStyles = async (htmlAttrs) => {
+    await cdp("Page.setDocumentContent", {
+      frameId,
+      html: `<!doctype html><html ${htmlAttrs}><head><style>${clientCss}
+        #shell { background: rgb(30, 40, 50); }
+        #shell::before { content: ""; display: block; height: 28px; background: rgb(30, 40, 50); }
+        #col { background: rgb(31, 41, 51); }
+        #nested-dialog { background: rgb(40, 50, 60); }
+        #nested-panel { background: rgb(45, 55, 65); }
+        #top-dialog { background: rgb(60, 70, 80); }
+        #top-dialog::before { content: ""; display: block; height: 10px; background: rgb(61, 71, 81); }
+        #top-dialog-inner { background: rgb(62, 72, 82); }
+        #top-panel { background: rgb(70, 80, 90); }
+        #top-modal { background: rgb(80, 90, 100); }
+      </style></head><body>
+        <div id="root">
+          <div id="shell">
+            <div id="col">column</div>
+            <div id="nested-dialog" role="dialog">nested dialog</div>
+            <div id="nested-panel" data-global-panel>nested panel</div>
+          </div>
+          <div id="top-dialog" role="dialog"><div id="top-dialog-inner">top dialog</div></div>
+          <div id="top-panel" data-global-panel>top panel</div>
+          <div id="top-modal" aria-modal="true">top modal</div>
+        </div>
+      </body></html>`,
+    });
+    const out = await cdp("Runtime.evaluate", {
+      expression: `({
+        shell: getComputedStyle(document.getElementById("shell")).backgroundColor,
+        shellBefore: getComputedStyle(document.getElementById("shell"), "::before").backgroundColor,
+        col: getComputedStyle(document.getElementById("col")).backgroundColor,
+        nestedDialog: getComputedStyle(document.getElementById("nested-dialog")).backgroundColor,
+        nestedPanel: getComputedStyle(document.getElementById("nested-panel")).backgroundColor,
+        topDialog: getComputedStyle(document.getElementById("top-dialog")).backgroundColor,
+        topDialogBefore: getComputedStyle(document.getElementById("top-dialog"), "::before").backgroundColor,
+        topDialogInner: getComputedStyle(document.getElementById("top-dialog-inner")).backgroundColor,
+        topPanel: getComputedStyle(document.getElementById("top-panel")).backgroundColor,
+        topModal: getComputedStyle(document.getElementById("top-modal")).backgroundColor,
+      })`,
+      returnByValue: true,
+    });
+    return out.result.value;
+  };
+
+  // 1. Windows + wallpaper active: redundant shell/::before/col transparent; dialogs & panels keep original backgrounds!
+  const activeWin = await evalStyles('data-bc-active="true" data-windows-titlebar="true"');
+  assert.equal(activeWin.shell, "rgba(0, 0, 0, 0)");
+  assert.equal(activeWin.shellBefore, "rgba(0, 0, 0, 0)");
+  assert.equal(activeWin.col, "rgba(0, 0, 0, 0)");
+  assert.equal(activeWin.nestedDialog, "rgb(40, 50, 60)");
+  assert.equal(activeWin.nestedPanel, "rgb(45, 55, 65)");
+  assert.equal(activeWin.topDialog, "rgb(60, 70, 80)");
+  assert.equal(activeWin.topDialogBefore, "rgb(61, 71, 81)");
+  assert.equal(activeWin.topDialogInner, "rgb(62, 72, 82)");
+  assert.equal(activeWin.topPanel, "rgb(70, 80, 90)");
+  assert.equal(activeWin.topModal, "rgb(80, 90, 100)");
+
+  // 2. Non-Windows, inactive wallpaper, and cleared state leave shell background untouched.
+  for (const attrs of ['data-bc-active="true"', 'data-windows-titlebar="true"', 'data-bc-active="false" data-windows-titlebar="true"']) {
+    const unchanged = await evalStyles(attrs);
+    assert.equal(unchanged.shell, "rgb(30, 40, 50)", attrs);
+    assert.equal(unchanged.shellBefore, "rgb(30, 40, 50)", attrs);
+    assert.equal(unchanged.col, "rgb(31, 41, 51)", attrs);
+    assert.equal(unchanged.topDialog, "rgb(60, 70, 80)", attrs);
+  }
+});

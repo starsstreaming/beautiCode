@@ -763,9 +763,18 @@ export function registerAgentSurfaces(ctx, options = {}) {
   if (!ctx || typeof ctx.inject !== "function") return;
   const dataRoot = options.dataRoot;
   if (typeof dataRoot !== "string" || !dataRoot) return;
+  // Preserve lazy baseUrl resolution so ephemeral listening ports (port=0)
+  // observed after registration reach tools, commands, and in-process sessions.
   const actionOptions = {
     dataRoot,
-    baseUrl: options.baseUrl,
+    ...(typeof options.getBaseUrl === "function"
+      ? { getBaseUrl: options.getBaseUrl }
+      : {}),
+    get baseUrl() {
+      return typeof options.getBaseUrl === "function"
+        ? options.getBaseUrl()
+        : options.baseUrl;
+    },
   };
   if (typeof ctx.effect === "function") {
     ctx.effect(() => () => {

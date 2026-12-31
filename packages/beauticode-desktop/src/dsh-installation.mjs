@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 /** Files + installer wiring are installation evidence, never a live UI handshake. */
 export function inspectDshInstallation({ home, env, exists = fs.existsSync, readFile = fs.readFileSync }) {
   const root = env.DSH_HOME || path.join(home, '.dsh');
-  const profiles = [root, path.join(root, 'profiles', 'web')];
+  const profiles = [root, path.join(root, 'profiles', 'web'), path.join(root, 'profiles', 'desktop')];
   for (const profile of profiles) {
     let profilePatch = '';
     try { profilePatch = readFile(path.join(profile, 'cordis.patch.yml'), 'utf8'); }
