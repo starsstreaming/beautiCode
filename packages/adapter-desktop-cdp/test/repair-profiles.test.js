@@ -1,34 +1,8 @@
+import { spec } from './repair-fixture.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { repairDesktopProcess } from '../dist/index.js';
 import { extractDesktopProfileIdentity } from '../dist/startup-repair.js';
-const spec = {
-  kind: 'cursor', displayName: 'Cursor', processName: 'Cursor.exe',
-  executableCandidates: ['C:\\Apps\\Cursor\\Cursor.exe'],
-  defaultPort: 9341, candidatePorts: [9351],
-  popupTopInset: 44,
-  targetUrl: 'vscode-file://vscode-app/measured/workbench.html',
-  targetRuntimeUrl: 'vscode-file://vscode-app/', mount: 'cursor',
-  anchorSelector: '[data-action-id="marketplace"]', anchorText: 'Customize',
-  strings: {},
-  theme: {
-    highContrastClassTokens: ['cursor-high-contrast', 'hc-black'],
-    darkClassTokens: ['cursor-dark', 'vs-dark'],
-    lightClassTokens: ['cursor-light'],
-    rootAttribute: 'data-theme',
-    darkAttributeValues: ['dark'],
-    lightAttributeValues: ['light'],
-    observeAttributes: ['class', 'data-theme'],
-  },
-  contract: { backdropSelectors: [], surfaceSelectors: [], flattenSelectors: [] },
-};
-
-const processRow = (createdAtMs, port = null) => ({
-  pid: 42, name: 'Cursor.exe', executablePath: 'C:\\Apps\\Cursor\\Cursor.exe',
-  commandLine: '"C:\\Apps\\Cursor\\Cursor.exe"', port, createdAtMs,
-});
-
-const withPid = (row, pid) => ({ ...row, pid });
 
 test('A02 v5n: rejects earlier same-profile, newer different-profile (quotes/spaces/separate flags), and enforces total budget across slow sleep/list/terminate', async () => {
   const dwSpec = {
