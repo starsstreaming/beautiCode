@@ -60,7 +60,7 @@ export function buildWindowsCodexProcessStartScript(parentPid: number): string {
     "$name=[string]$p.Name;",
     "$cmd=[string]$p.CommandLine;",
     "$path=[string]$p.ExecutablePath;",
-    "if(-not $cmd){continue};",
+    "if([string]::IsNullOrWhiteSpace($cmd) -or [string]::IsNullOrWhiteSpace($path)){continue};",
     "$created=0;",
     "try{$created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}catch{};",
     "if($created -le 0 -or ($stamp -gt 0 -and $stamp -ne $created)){continue};",

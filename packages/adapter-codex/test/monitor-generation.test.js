@@ -36,3 +36,19 @@ test("Windows monitor caches helper generations, retries missing evidence and no
     assert.deepEqual(counts, { renderer: 2, helper: 1, empty: 2, retry: 2 });
     assert.deepEqual(rows.map(row => [row.pid, row.created]), [[30, 1000], [40, 1000], [10, 2000]]);
   });
+
+test("a main process with a temporarily empty executable path is retried",
+  { skip: process.platform !== "win32" }, () => {
+    const rows = powershell([
+      "$script:round=0;",
+      "function Get-Process { param($Id,$Name,$ErrorAction);",
+      "if($Id){return ($script:round -lt 3)};",
+      "[pscustomobject]@{Id=51;StartTime=[DateTimeOffset]::FromUnixTimeMilliseconds(1000).LocalDateTime}};",
+      "function Get-CimInstance { param($ClassName,$Filter,$ErrorAction);",
+      "$image=if($script:round -eq 0){''}else{'C:\\App\\ChatGPT.exe'};",
+      "[pscustomobject]@{Name='ChatGPT.exe';ProcessId=51;CommandLine='ChatGPT.exe';ExecutablePath=$image;CreationDate=[DateTimeOffset]::FromUnixTimeMilliseconds(1000).LocalDateTime}};",
+      "function Start-Sleep { param($Milliseconds);$script:round++ };",
+      buildWindowsCodexProcessStartScript(9999),
+    ].join(" "));
+    assert.deepEqual(rows.map(row => [row.pid, row.exe]), [[51, "C:\\App\\ChatGPT.exe"]]);
+  });
