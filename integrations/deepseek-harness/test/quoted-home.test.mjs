@@ -28,3 +28,17 @@ test("the fallback YAML overlay quotes file URIs in a home containing apostrophe
   assert.equal(state(), "not-installed");
   assert.doesNotMatch(await fs.readFile(file, "utf8"), /beauticode-bridge/);
 });
+
+test("a quoted URI can have an inline comment, but a nested config name is not bridge wiring", async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "bc O'Brien-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const dest = path.join(home, "plugin");
+  await runCli(["--dsh-home", home, "--plugin-home", dest]);
+  const file = path.join(home, "cordis.patch.yml");
+  const raw = await fs.readFile(file, "utf8");
+  const state = () => inspectDshInstallation({ home, env: { DSH_HOME: home } }).installed;
+  await fs.writeFile(file, raw.replace(/name: [^\r\n]+/, "$& # retained by editor"));
+  const commented = state();
+  await fs.writeFile(file, raw.replace("      name:", "      config:\n        name:"));
+  assert.deepEqual([commented, state()], [true, false]);
+});
