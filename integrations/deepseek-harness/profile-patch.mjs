@@ -37,8 +37,9 @@ function splitDocument(text) {
   return { header, content, footer };
 }
 
-function hasBridge(text) {
-  return stripBridge(splitDocument(text).content).count > 0;
+function hasBridge(text, { unconfiguredOnly = false } = {}) {
+  const bridge = stripBridge(splitDocument(text).content);
+  return bridge.count > 0 && (!unconfiguredOnly || !bridge.configured);
 }
 
 async function backupPatch(filePath) {
@@ -57,6 +58,7 @@ function stripBridge(text) {
   const content = (line) => line.trim() && !line.trimStart().startsWith("#");
   const rootIndent = indentOf(lines.find(content) ?? "");
   let count = 0;
+  let configured = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const insert = lines[i].match(/^([ \t]*)-\s*insert:\s*(?:#.*)?$/);
@@ -89,6 +91,9 @@ function stripBridge(text) {
         if (line.trim() && indentOf(line) <= itemIndent) break;
         itemEnd += 1;
       }
+      // Only options belonging to this bridge protect its entry. Another
+      // plugin in the same insert block can also have a config section.
+      if (lines.slice(j + 1, itemEnd).some(line => /^\s+config\s*:/.test(line))) configured = true;
       for (let k = j; k < itemEnd; k += 1) removed[k] = true;
       j = itemEnd;
     }
@@ -110,7 +115,7 @@ function stripBridge(text) {
     i = blockEnd - 1;
   }
 
-  return { count, rootIndent, text: lines.filter((_, index) => !removed[index]).join("\n") };
+  return { count, configured, rootIndent, text: lines.filter((_, index) => !removed[index]).join("\n") };
 }
 
 function overlayPayload(text) {
@@ -174,7 +179,7 @@ async function writePatch(filePath, body) {
   const rewrite = stripBridge(content);
   // A customized bridge belongs to the user. Reinstalling must not replace
   // its nested settings with the minimal installer template.
-  if (rewrite.count === 1 && /^\s*config\s*:/m.test(content)) return;
+  if (rewrite.count === 1 && rewrite.configured) return;
   if (rewrite.count > 1) {
     await backupPatch(filePath);
   }
@@ -192,7 +197,7 @@ async function removePatch(filePath) {
   const { header, content, footer } = splitDocument(raw);
   const rewrite = stripBridge(content);
   if (!rewrite.count) return false;
-  if (/^\s*config\s*:/m.test(content)) await backupPatch(filePath);
+  if (rewrite.configured) await backupPatch(filePath);
   const kept = keptOverlay(rewrite.text);
   if (isEmptyOverlay(kept)) {
     const notes = kept.trim() ? withTrailingNewline(kept) : "# Your patch layer for this dsh profile.\n";
