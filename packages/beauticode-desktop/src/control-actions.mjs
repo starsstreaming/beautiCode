@@ -332,9 +332,17 @@ export async function executeRepairAction(request, deps = {}) {
       return { ok: true, action, host, cancelled: true, message: "已取消选择壁纸文件。" };
     }
     const store = openStore(host);
+    const before = await store.readActiveManifest?.();
     const result = await (deps.relinkTheme || relink)(store, host, { ids: [id], file: picked.path, confirm: true });
-    const diagnosis = await diagnose();
-    const reapplyRequired = result?.changes?.some(item => item.id === id && item.reapplyRequired) === true;
+    // Diagnosis is advisory. The library change is already committed and
+    // a slow probe must not switch the user back to an older wallpaper.
+    let diagnosis;
+    try { diagnosis = await diagnose(); } catch { /* still finish the relink */ }
+    let reapplyRequired = result?.changes?.some(item => item.id === id && item.reapplyRequired) === true;
+    if (reapplyRequired && before) {
+      const current = await store.readActiveManifest();
+      reapplyRequired = current.generation === before.generation && current.updatedAt === before.updatedAt;
+    }
     return { ok: true, action, host, relinked: true, reapplyRequired, diagnosis,
       message: reapplyRequired ? "已更新主题文件，请在对应客户端重新应用。" : "已重新关联壁纸文件。" };
   }

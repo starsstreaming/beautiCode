@@ -22,16 +22,18 @@ export async function pageForProfile(profile, child, { timeout = 25_000, read = 
       stage = "HTTP " + response.status;
       if (response.ok) {
         const targets = await response.json();
-        stage += ", pages=" + targets.filter(row => row.type === "page").length;
+        stage += ", pages=" + targets.filter(row => row?.type === "page").length;
         for (const target of targets) {
-          if (target.type !== "page" || !target.webSocketDebuggerUrl) continue;
-          const url = new URL(target.webSocketDebuggerUrl);
+          if (target?.type !== "page" || typeof target.webSocketDebuggerUrl !== "string") continue;
+          let url;
+          try { url = new URL(target.webSocketDebuggerUrl); }
+          catch { continue; }
           if (url.protocol === "ws:" && url.host === host && !url.username && !url.password &&
-              url.pathname.startsWith("/devtools/page/")) return url.href;
+              /^\/devtools\/page\/[^/]+$/.test(url.pathname)) return url.href;
         }
       }
     } catch (error) {
-      stage = "discovery " + (error.cause?.code || error.code || error.name);
+      stage = "discovery " + (error.cause?.code || error.name || error.code);
     }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
