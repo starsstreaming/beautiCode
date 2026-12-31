@@ -57,7 +57,7 @@ for (const broken of ["web", "desktop"]) test("DSH rejects an invalid " + broken
   }
   for (const [file, text] of original) await fs.writeFile(path.join(home, file), text);
   const before = (await fs.readdir(home, { recursive: true })).sort();
-  await assert.rejects(runCli(["--dsh-home", home, "--plugin-home", path.join(home, "plugins", "beauticode-dsh")]), /overlay/);
+  await assert.rejects(runCli(["--profile", "all", "--dsh-home", home, "--plugin-home", path.join(home, "plugins", "beauticode-dsh")]), /overlay/);
   assert.deepEqual((await fs.readdir(home, { recursive: true })).sort(), before);
   for (const [file, text] of original) assert.deepEqual(await fs.readFile(path.join(home, file)), Buffer.from(text));
 });
