@@ -326,6 +326,12 @@ test("Codex health-to-Doctor pipeline classifies actively cleared background as 
   assert.equal(clearedReport.hosts[0].actionRequired, false);
   assert.equal(doctorExitCode(clearedReport), 0);
 
+  const helper = "vendor/adapter-codex/codex-package.ps1";
+  write(path.join(runtimeRoot, "codex", helper), "helper");
+  assert.equal((await doctor("codex")).hosts[0].code, "RUNTIME_MISSING");
+  write(path.join(current, helper), "helper");
+  assert.equal((await doctor("codex")).hosts[0].code, "NO_BACKGROUND");
+
   // 2. Saved theme exists on disk while page has selected=false, style=false, stage=false -> RESTORE_FAILED.
   write(path.join(activeDir, "bg.png"), "png-bytes");
   saveBg({ type: "image", image: "bg.png" });

@@ -80,11 +80,12 @@ The tray auto-discovers a healthy loopback endpoint unless you pass `-Port`.
 --remote-debugging-port=9335
 ```
 
-**Microsoft Store / AppX** builds must be started with a direct process call.
-Wrapping `ChatGPT.exe` in PowerShell `UseShellExecute=true` activates the package
-but drops Chromium's debugging flags; beautiCode therefore launches the resolved
-executable directly and verifies that an `app://` main page appears on the chosen
-loopback port.
+For **Microsoft Store / AppX** builds, beautiCode verifies the current user's
+registered install path and manifest entry before requesting activation through
+`IApplicationActivationManager`. Directly spawning the WindowsApps executable
+can lose package identity. Activation alone does not prove that the host honored
+the flags. The Node launcher also waits for the main page on the selected
+loopback port. If activation fails, check the Store registration before retrying.
 
 Windows AppX AppId observed in the field:
 

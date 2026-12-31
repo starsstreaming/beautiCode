@@ -231,6 +231,7 @@ foreach ($relativeFile in @(
     "apps\tray\start-tray.ps1",
     "assets\beauticode-icon-borderless.png",
     "scripts\codex-launch.ps1",
+    "scripts\codex-package.ps1",
     "scripts\start-beauticode.ps1",
     "scripts\start-beauticode-engine.ps1",
     "scripts\install-dsh-plugin.ps1",

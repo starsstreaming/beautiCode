@@ -31,6 +31,7 @@ function Wait-BcCodexMainProcessesExit([int]$WaitSeconds = 8) {
 # CloseMainWindow, so also fall back to Stop-Process (non-force) which still
 # prefers a graceful close on Windows GUI apps.
 function Stop-BcCodexGracefully([int]$WaitSeconds = 8) {
+  if (-not (Test-BcCodexRelaunch)) { throw "Codex package preflight failed" }
   $targets = @(Get-BcCodexMainProcesses)
   if ($targets.Count -eq 0) { return $true }
 
@@ -59,6 +60,7 @@ function Stop-BcCodexGracefully([int]$WaitSeconds = 8) {
 # Last resort after the user already agreed to restart / force-close.
 # Kills main ChatGPT/Codex.exe only (not helper processes under \resources\).
 function Stop-BcCodexForcefully([int]$WaitSeconds = 3) {
+  if (-not (Test-BcCodexRelaunch)) { throw "Codex package preflight failed" }
   foreach ($target in @(Get-BcCodexMainProcesses)) {
     try {
       Stop-Process -Id $target.Process.Id -Force -ErrorAction Stop
@@ -197,11 +199,29 @@ function Get-BcLoopbackCdpPort([int]$Preferred = 9335) {
   }
 }
 
+function Test-BcCodexRelaunch {
+  $executable = Find-BcCodexExecutable
+  if (-not $executable) { return $false }
+  if ($executable -notmatch '[\\/]WindowsApps[\\/]') { return $true }
+  $check = & (Join-Path $PSScriptRoot 'codex-package.ps1') -Executable $executable -CheckOnly
+  return ($check -eq 'ready')
+}
+
 function Start-BcCodexWithCdp([int]$CdpPort = 9335) {
   if ($CdpPort -le 0 -or $CdpPort -gt 65535) {
     $CdpPort = Get-BcLoopbackCdpPort
   }
   $executable = Find-BcCodexExecutable
+  if ($executable -match '[\\/]WindowsApps[\\/]') {
+    $activation = & (Join-Path $PSScriptRoot 'codex-package.ps1') -Executable $executable -CdpPort $CdpPort
+    if ($activation -notmatch '^[1-9][0-9]*$') { throw "Codex package activation failed" }
+    return [pscustomobject]@{
+      Method = "appx"
+      Executable = $executable
+      AppUserModelId = $script:BeautiCodeKnownCodexAppUserModelId
+      Port = $CdpPort
+    }
+  }
   if ($executable) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $executable

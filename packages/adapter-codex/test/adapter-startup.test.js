@@ -286,9 +286,8 @@ test("Codex CDP launch avoids a preferred port already used by WorkBuddy", async
   }
 });
 
-test("Windows Store Codex is launched directly so Chromium receives CDP flags", () => {
-  const executable =
-    "C:\\Program Files\\WindowsApps\\OpenAI.Codex_1.0.0.0_x64__test\\app\\ChatGPT.exe";
+test("unpackaged Codex still launches directly with both loopback flags", () => {
+  const executable = "C:\\Programs\\ChatGPT\\ChatGPT.exe";
   const command = buildCodexLaunchCommand(9222, executable);
   assert.equal(command.file, executable);
   assert.deepEqual(command.args, [

@@ -91,13 +91,22 @@ function rewriteCoreImports(text) {
     .replaceAll("from '@beauticode/core'", "from '../core/index.js'");
 }
 
-async function ensureVendor(destRoot) {
+async function stagePackageHelper(adapter, temporaryAdapter) {
+  // Keep copyJsTree restricted to JS/CSS. Only this one script belongs beside launch.js.
+  const helper = path.join(adapter, "codex-package.ps1");
+  if (!(await fsp.lstat(helper)).isFile()) throw new Error("Invalid codex-package.ps1");
+  await fsp.mkdir(temporaryAdapter, { recursive: true });
+  await fsp.copyFile(helper, path.join(temporaryAdapter, "codex-package.ps1"));
+}
+
+export async function ensureVendor(destRoot) {
   const vendorRoot = path.join(destRoot, "vendor");
-  const vendorAdapter = path.join(vendorRoot, "adapter-codex");
   const temporaryVendor = `${vendorRoot}.tmp-${process.pid}-${crypto.randomUUID()}`;
   await fsp.rm(temporaryVendor, { recursive: true, force: true });
   const packed = path.join(here, "vendor", "adapter-codex");
+  const temporaryAdapter = path.join(temporaryVendor, "adapter-codex");
   if (fs.existsSync(path.join(packed, "index.js"))) {
+    await stagePackageHelper(packed, temporaryAdapter);
     await copyJsTree(path.join(here, "vendor"), temporaryVendor);
     await fsp.rm(vendorRoot, { recursive: true, force: true });
     await fsp.rename(temporaryVendor, vendorRoot);
@@ -108,7 +117,7 @@ async function ensureVendor(destRoot) {
   if (!fs.existsSync(path.join(repoAdapter, "index.js"))) {
     throw new Error("缺少 adapter-codex 产物。请先运行 npm run build。");
   }
-  const temporaryAdapter = path.join(temporaryVendor, "adapter-codex");
+  await stagePackageHelper(repoAdapter, temporaryAdapter);
   await copyJsTree(repoCore, path.join(temporaryVendor, "core"));
   await copyJsTree(repoAdapter, temporaryAdapter);
   for (const name of await fsp.readdir(temporaryAdapter)) {
