@@ -49,7 +49,11 @@ function openWs(wsUrl, openTimeoutMs = 0) {
       if (openTimer) clearTimeout(openTimer);
       resolve({ ws, send, onEvent, close: () => ws.close() });
     }, { once: true });
-    ws.addEventListener('error', (e) => { if (openTimer) clearTimeout(openTimer); reject(new Error(`WS error: ${e.message || e}`)); }, { once: true });
+    ws.addEventListener('error', (event) => {
+      if (openTimer) clearTimeout(openTimer);
+      const detail = 'message' in event && typeof event.message === 'string' && event.message;
+      reject(new Error(`WS error: ${detail || 'connection failed'}`));
+    }, { once: true });
     ws.addEventListener('close', () => {
       for (const p of pending.values()) { if (p.timer) clearTimeout(p.timer); p.rej(new Error('CDP WebSocket disconnected')); }
       pending.clear();

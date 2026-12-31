@@ -3,6 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { evaluate } from './wb-connection.mjs';
 
+/**
+ * @param {object} options
+ * @param {typeof import('../packages/core/dist/index.js')} options.core
+ * @param {ReturnType<typeof import('./wb-runner-log.mjs').createWorkBuddyLogger>} options.log
+ * @param {(error: unknown) => string} options.safeErrorCode
+ * @param {string} options.DATA_DIR
+ * @param {number} options.GALLERY_PORT_BASE
+ * @param {string} options.GALLERY_TOKEN
+ * @param {string} options.CENTER_URL
+ * @param {{ pending: object | null }} options.diagnostics
+ */
 export function createWorkBuddyGallery({
   core, log, safeErrorCode, DATA_DIR, GALLERY_PORT_BASE, GALLERY_TOKEN, CENTER_URL, diagnostics,
 }) {
@@ -33,9 +44,12 @@ function assertStableMedia(file, expectedIdentity) {
 async function validateLocalMedia(file) {
   const logical = path.resolve(String(file || ''));
   const ext = path.extname(logical).toLowerCase();
-  if (![...core.IMAGE_EXTENSIONS, ...core.VIDEO_EXTENSIONS].includes(ext)) throw new Error('不支持的媒体格式。');
+  const video = core.isVideoExtension(ext);
+  if (!video && !core.IMAGE_EXTENSIONS.some(allowed => allowed === ext)) {
+    throw new Error('不支持的媒体格式。');
+  }
   const first = assertStableMedia(logical);
-  const checked = core.isVideoExtension(ext)
+  const checked = video
     ? await core.validateVideoFile(first.path, { mode: 'fast' })
     : await core.validateImageFile(first.path, { mode: 'fast' });
   const stable = assertStableMedia(checked.filePath, first.identity);
@@ -258,7 +272,7 @@ function startGalleryServer(applyFn) {
       const port = p++;
       const server = createServer(core.guardHttpHandler(galleryHandler));
       server.once('error', (e) => {
-        if (e.code === 'EADDRINUSE') { log.info(`皮肤商城端口 ${port} 被占，换下一个…`); tryNext(); }
+        if ('code' in e && e.code === 'EADDRINUSE') { log.info(`皮肤商城端口 ${port} 被占，换下一个…`); tryNext(); }
         else { log.warn('skin-center-service-error', safeErrorCode(e)); resolve(null); }
       });
       server.listen(port, '127.0.0.1', () => {
