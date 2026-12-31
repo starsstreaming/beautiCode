@@ -16,6 +16,8 @@ export interface FileLockLease {
 }
 
 export interface AcquireFileLockOptions {
+  /** A complete record eligible for faster recovery, after the PID probe returns ESRCH. */
+  recoverExitedOwner?: (owner: Readonly<FileLockOwner>) => boolean;
   purpose?: string;
   staleMs?: number;
   /** Published with the nonce, never by truncating a live lease. */
@@ -70,6 +72,30 @@ function parseOwnerPid(raw: string): number | null {
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
     return null;
+  }
+}
+
+// A claimant may opt into a shorter restart grace only for an identifiable,
+// exited owner. Read one small regular file and bind the bytes to that handle.
+async function readRestartRecord(file: string) {
+  const maximum = 4096;
+  const entry = await fs.lstat(file, { bigint: true });
+  const invalid = () => new Error("Unverified restart lock.");
+  if (!entry.isFile() || entry.nlink !== 1n || entry.size > maximum || !entry.ino) throw invalid();
+  const handle = await fs.open(file, "r");
+  try {
+    const current = await handle.stat({ bigint: true });
+    if (!current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino ||
+        current.nlink !== 1n || current.size !== entry.size) throw invalid();
+    const buf = Buffer.alloc(maximum + 1);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    const latest = await fs.lstat(file, { bigint: true });
+    if (BigInt(bytesRead) !== current.size || latest.dev !== current.dev ||
+        latest.ino !== current.ino || latest.mtimeNs !== current.mtimeNs ||
+        latest.size !== current.size || latest.nlink !== 1n) throw invalid();
+    return buf.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
   }
 }
 
@@ -242,6 +268,7 @@ export async function acquireFileLock(
 
 async function openLease(resolved: string, opts: AcquireFileLockOptions): Promise<FileLockLease> {
   const staleMs = Math.max(1_000, opts.staleMs ?? 120_000);
+  let waitedForExit = false;
   const owner: FileLockOwner = {
     pid: process.pid,
     nonce: crypto.randomUUID(),
@@ -303,7 +330,9 @@ async function openLease(resolved: string, opts: AcquireFileLockOptions): Promis
     let key: string;
     let age = 0;
     try {
-      raw = await fs.readFile(resolved, "utf8");
+      raw = opts.recoverExitedOwner
+        ? await readRestartRecord(resolved)
+        : await fs.readFile(resolved, "utf8");
       key = await retirementKey(resolved, raw);
       age = Date.now() - (await fs.stat(resolved)).mtimeMs;
     } catch (error) {
@@ -317,7 +346,19 @@ async function openLease(resolved: string, opts: AcquireFileLockOptions): Promis
         `Another ${opts.purpose ?? "operation"} is running (pid ${existingPid}).`,
       );
     }
-    if (isFreshOwner(existing, age, staleMs)) {
+    let grace = staleMs;
+    if (existing && opts.recoverExitedOwner?.(existing)) {
+      // PID probing has already rejected live or unverifiable owners. Preserve
+      // the first second of startup. Never carry this decision across retries.
+      const ageMs = Math.min(age, Date.now() - Date.parse(existing.startedAt));
+      if (ageMs >= 0 && ageMs <= 1_000 && !waitedForExit) {
+        waitedForExit = true;
+        await new Promise(resolve => setTimeout(resolve, 1_005 - ageMs));
+        continue;
+      }
+      if (ageMs > 1_000) grace = 1_000;
+    }
+    if (isFreshOwner(existing, age, grace)) {
       throw new Error(
         `Another ${opts.purpose ?? "operation"} may be starting; lock owner is not readable yet.`,
       );

@@ -7,6 +7,10 @@ export async function acquireDshInjectorLock(
 ): Promise<() => Promise<void>> {
   const file = path.join(dataRoot, "injector.lock");
   const lease = await acquireFileLock(file, {
+    recoverExitedOwner: owner =>
+      "host" in owner && owner.host === "dsh" && "port" in owner && owner.port === 0 &&
+      owner.pid <= 0x7fffffff && Number.isFinite(Date.parse(owner.startedAt)) &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(owner.nonce),
     purpose: "beautiCode injector",
     metadata: { port: 0, host: "dsh" },
   });
