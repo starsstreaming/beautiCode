@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { codexAutostartPath, createCodexRunKeyAdapter, createCodexTaskAdapter, isOwnedCodexAutostart } from "./task-wiring.mjs";
+import { linuxArgv } from "./guardian-lock.mjs";
 import { isCodexGuardianCommand, parseCodexLockOwner, processCommandLine } from "./lifecycle.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -137,12 +138,14 @@ async function guardianState() {
   catch (error) { return error?.code === "ENOENT" ? "stopped" : "unknown"; }
   const owner = parseCodexLockOwner(raw);
   if (!owner) return "unknown";
-  const command = processCommandLine(owner.pid);
+  // /proc already supplies exact argument boundaries, including literal quotes.
+  const argv = process.platform === "linux" ? linuxArgv(owner.pid) : undefined;
+  const command = argv ? argv.join(" ") : processCommandLine(owner.pid);
   if (!command) return "unknown";
   return isCodexGuardianCommand(command, [
     path.join(base(), "codex-plugin"),
     path.join(base(), "runtime", "codex-plugin"),
-  ])
+  ], { argv, platform: process.platform })
     ? "running"
     : "unknown";
 }
