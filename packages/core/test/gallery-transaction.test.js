@@ -19,10 +19,10 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
   const firstStarted = new Promise(resolve => { started = resolve; });
   const firstGate = new Promise((_resolve, reject) => { rejectFirst = reject; });
   const skin = { id: 'skin-abcdefgh', sourceSkinId: 'skin-abcdefgh', type: 'video', name: 'fixture', source: 'hnnulwh', sourceVersion: '1' };
-  const source = fs.readFileSync(new URL(family === 'desktop' ? '../../../scripts/desktop-cdp-runner.mjs' : '../../../scripts/wb-cdp-runner.mjs', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL(family === 'desktop' ? '../../../scripts/desktop-cdp-runner.mjs' : '../../../scripts/wb-gallery.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const name = family === 'desktop' ? 'startGallery' : 'startGalleryServer';
   const start = source.indexOf(`function ${name}(`);
-  const end = source.indexOf(family === 'desktop' ? '\nasync function applyRuntime' : '\n// ── 完整应用序列', start);
+  const end = source.indexOf(family === 'desktop' ? '\nasync function applyRuntime' : '\n  return {\n    startGalleryServer', start);
   let applies = 0;
   async function apply() {
     applies++;
@@ -32,7 +32,7 @@ for (const family of ['desktop', 'workbuddy']) test(`${family} gallery serialize
   const context = vm.createContext({
     URL, Buffer, fs, path, process, galleryServer: null, galleryPort: null, GALLERY_PORT_BASE: 9337,
     galleryToken: 'fixture', GALLERY_TOKEN: 'fixture', dataRoot: root, DATA_DIR: root,
-    galleryConn: {}, activeConnection: {}, galleryApplyFn: null, pendingNameDiagnostic: null,
+    galleryConn: {}, activeConnection: {}, galleryApplyFn: null, diagnostics: { pending: null }, pendingNameDiagnostic: null,
     enqueueGalleryApply: core.createSerialTaskQueue(), skinRegistry: new Map([[skin.id, skin]]), spec: { displayName: 'fixture' }, args: { host: 'cursor' }, log: { warn() {}, info() {} },
     isLoopbackHost: () => true, isAllowedOrigin: () => true, requestToken: req => req.headers['x-beauticode-media-token'],
     deny(res, status, error) { res.writeHead(status).end(JSON.stringify({ ok: false, error })); },

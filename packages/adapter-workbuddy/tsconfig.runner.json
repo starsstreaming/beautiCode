@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "ES2023",
+    "module": "NodeNext",
+    "skipLibCheck": true
+  },
+  "files": ["../../scripts/wb-cdp-runner.mjs"]
+}

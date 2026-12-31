@@ -18,10 +18,36 @@ export interface WorkBuddyUiHealthSnapshot extends MediaHealthEvidence {
   entry: boolean | null;
   style: boolean | null;
   stage: boolean | null;
-  state: ReturnType<typeof mediaHealthState> | "ready" | "waiting-for-launch" | "cdp-missing" | "host-ui-updated" | "entry-missing" | "partial-injection" | "probe-failed" | "host-ambiguous";
+  state: ReturnType<typeof mediaHealthState> | "ready" | "waiting-for-launch" | "cdp-missing" | "host-starting" | "host-startup-failed" | "host-ui-updated" | "entry-missing" | "partial-injection" | "probe-failed" | "host-ambiguous";
 }
 
-type WorkBuddyUiProbe = MediaHealthEvidence & Pick<WorkBuddyUiHealthSnapshot, "anchor" | "entry" | "style" | "stage">;
+type WorkBuddyUiProbe = MediaHealthEvidence & Pick<WorkBuddyUiHealthSnapshot, "anchor" | "entry" | "style" | "stage"> & { startupFailed: boolean; starting: boolean };
+
+// WorkBuddy 5.13 can leave its startup error above a fully rendered workspace.
+// Only inspect the hit-tested full-window gate. Never return DOM text over CDP.
+const startupGateProbe = String.raw`(() => {
+  const gate = document.elementFromPoint(2, 2);
+  if (!gate) return false;
+  const style = getComputedStyle(gate);
+  if (style.position !== 'absolute' || style.zIndex !== '100000') return false;
+  const r = gate.getBoundingClientRect();
+  if (r.left > 1 || r.top > 1 || r.right < innerWidth - 1 || r.bottom < innerHeight - 1) return false;
+  const buttons = gate.querySelectorAll('button');
+  return buttons.length === 1 && buttons[0].innerText.trim() === '重启' &&
+    gate.innerText.replace(/\s+/g, '') === '启动失败重启';
+})()`;
+
+// A restored sidebar can already exist under the same full-window splash
+// that gates injection. Keep the entry evidence without reporting readiness.
+const splashProbe = `(() => {
+  if (document.readyState && document.readyState !== 'complete') return true;
+  return Array.from(document.body?.children ?? []).some(el => {
+    const style = getComputedStyle(el);
+    if (style.position !== 'fixed' || style.zIndex !== '99999') return false;
+    const r = el.getBoundingClientRect();
+    return r.left <= 1 && r.top <= 1 && r.right >= innerWidth - 1 && r.bottom >= innerHeight - 1;
+  });
+})()`;
 
 async function evaluatePage(target: WorkBuddyTarget, port: number): Promise<WorkBuddyUiProbe> {
   if (!target.webSocketDebuggerUrl) throw new Error("WorkBuddy target omitted its debugger socket.");
@@ -78,7 +104,8 @@ async function evaluatePage(target: WorkBuddyTarget, port: number): Promise<Work
           reject(new Error("Invalid runtime probe fields."));
           return;
         }
-        resolve({ selected: fields.selected === true, unverifiable: fields.unverifiable === true, media: fields.media === true, mediaVisible: fields.mediaVisible === true, occluded: fields.occluded === true, opaqueSelectors: Array.isArray(fields.opaqueSelectors) ? fields.opaqueSelectors.filter((v): v is string => typeof v === "string") : [], anchor: fields.anchor as boolean, entry: fields.entry as boolean, style: fields.style as boolean, stage: fields.stage as boolean });
+        resolve({ startupFailed: fields.startupFailed === true, starting: fields.starting === true,
+          selected: fields.selected === true, unverifiable: fields.unverifiable === true, media: fields.media === true, mediaVisible: fields.mediaVisible === true, occluded: fields.occluded === true, opaqueSelectors: Array.isArray(fields.opaqueSelectors) ? fields.opaqueSelectors.filter((v): v is string => typeof v === "string") : [], anchor: fields.anchor as boolean, entry: fields.entry as boolean, style: fields.style as boolean, stage: fields.stage as boolean });
       };
       timer = setTimeout(() => { cleanup(); reject(new Error("Runtime probe timeout.")); }, 1_200);
       ws.addEventListener("message", onMessage);
@@ -90,7 +117,7 @@ async function evaluatePage(target: WorkBuddyTarget, port: number): Promise<Work
           method: "Runtime.evaluate",
           params: {
             returnByValue: true,
-            expression: `(() => ({...${buildMediaHealthProbe(BACKDROP_SELECTORS)},anchor:!!document.querySelector('.conversation-list .conversation-list-tabs'),entry:!!document.getElementById('beauticode-workbuddy-bg-entry'),style:!!document.getElementById('beauticode-workbuddy-bg-style'),stage:!!document.getElementById('beauticode-bg-stage')}))()`,
+            expression: `(() => ({...${buildMediaHealthProbe(BACKDROP_SELECTORS)},startupFailed:${startupGateProbe},starting:${splashProbe},anchor:!!document.querySelector('.conversation-list .conversation-list-tabs'),entry:!!document.getElementById('beauticode-workbuddy-bg-entry'),style:!!document.getElementById('beauticode-workbuddy-bg-style'),stage:!!document.getElementById('beauticode-bg-stage')}))()`,
           },
         }));
       } catch {
@@ -157,8 +184,9 @@ export async function inspectWorkBuddyUiHealth(preferredPort?: number): Promise<
       ...identity, client: "ambiguous", cdp: "connected", port: endpoint.port,
       anchor: null, entry: null, style: null, stage: null, state: "host-ambiguous",
     };
-    const ui = await evaluatePage(pages[0]!, endpoint.port);
-    const state = !ui.anchor ? "host-ui-updated" : !ui.entry ? "entry-missing" : !ui.style || !ui.stage ? "partial-injection" : mediaHealthState(ui);
+    const { startupFailed, starting, ...ui } = await evaluatePage(pages[0]!, endpoint.port);
+    const state = startupFailed ? "host-startup-failed" : starting ? "host-starting" :
+      !ui.anchor ? "host-ui-updated" : !ui.entry ? "entry-missing" : !ui.style || !ui.stage ? "partial-injection" : mediaHealthState(ui);
     return { ...identity, client: client === "closed" ? "unknown" : client, cdp: "connected", port: endpoint.port, ...ui, state };
   } catch {
     return {

@@ -11,7 +11,7 @@ for (const host of ['desktop','wb']) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(),'bc-repaired-'));
     t.after(() => fs.rmSync(root,{recursive:true,force:true}));
     const file = path.join(root,'state.json');
-    const src = fs.readFileSync(new URL('../../../scripts/' + host + '-cdp-runner.mjs', import.meta.url),'utf8');
+    const src = fs.readFileSync(new URL('../../../scripts/' + (host === 'wb' ? 'wb-presentation.mjs' : 'desktop-cdp-runner.mjs'), import.meta.url),'utf8');
     const code = src.slice(src.indexOf('function parsePersistState('),src.indexOf(host === 'wb' ? 'function startWatcher(' : 'function openWs('));
     const {read,write} = vm.runInNewContext(code + '\n({read:readPersistState, write:writePersistState})',{fs,crypto,Buffer,args:{host:'cursor'}});
     const page = {};

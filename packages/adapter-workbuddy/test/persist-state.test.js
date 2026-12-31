@@ -11,7 +11,7 @@ test('watcher accepts exactly 256 KiB and preserves the previous file on rejecti
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'state.json');
   // Loading the runner as a module would start a real client connection.
-  const source = fs.readFileSync(new URL('../../../scripts/wb-cdp-runner.mjs', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../../../scripts/wb-presentation.mjs', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('function parsePersistState('), source.indexOf('function startWatcher('));
   const io = { ...fs };
   const save = vm.runInNewContext(code + '\nwritePersistState', { fs: io, crypto, Buffer });
@@ -31,7 +31,7 @@ test('a watcher cannot replace a legacy or damaged state with a smaller live sam
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-wb-legacy-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'state.json');
-  const source = fs.readFileSync(new URL('../../../scripts/wb-cdp-runner.mjs', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../../../scripts/wb-presentation.mjs', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('function parsePersistState('), source.indexOf('function startWatcher('));
   const save = vm.runInNewContext(code + '\nwritePersistState', { fs, crypto, Buffer });
   const themes = Array.from({ length: 201 }, (_, i) => ({ id: 'id-' + i, name: '主题', path: i + '.png', type: 'image' }));
