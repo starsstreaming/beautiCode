@@ -108,6 +108,7 @@ async function copyDesktopRuntime(destRoot) {
     path.join(repoRoot, "scripts", "desktop-runner-identity.mjs"),
     path.join(desktop, "scripts", "desktop-runner-identity.mjs"),
   );
+  await copyText(path.join(repoRoot, "scripts", "owned-file.mjs"), path.join(desktop, "scripts", "owned-file.mjs"));
   await copyText(path.join(repoRoot, "scripts", "guardian-process.mjs"), path.join(desktop, "scripts", "guardian-process.mjs"));
   await copyText(path.join(repoRoot, "scripts", "xdg-autostart.mjs"), path.join(desktop, "scripts", "xdg-autostart.mjs"));
   await copyText(

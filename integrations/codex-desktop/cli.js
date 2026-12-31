@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { recoverStaleCodexLock, stopInstalledCodexGuardians } from "./lifecycle.mjs";
 import { createCodexAutostartAdapter, createCodexRunKeyAdapter, createCodexTaskAdapter, uninstallCodexWiring } from "./task-wiring.mjs";
 import { probeLocalCodexHealth } from "./health.mjs";
+import { stopManagedGuardians } from "./guardian-process.mjs";
 
 function findPackageRoot(startDir) {
   let dir = startDir;
@@ -203,6 +204,58 @@ async function restoreLinuxCodexPages(home) {
   return restored;
 }
 
+async function readRuntimeRecord(file) {
+  const stat = await fsp.lstat(file);
+  if (!stat.isFile() || stat.size > 16 * 1024) return null;
+  try { return JSON.parse(await fsp.readFile(file, "utf8")); }
+  catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+// npm may invoke a different CLI version for uninstall. In that case only
+// accept a second reference from the active snapshot with its matching receipt.
+async function matchesInstalledWatchdog(home, contents) {
+  const current = await readRuntimeRecord(path.join(home, "current.json"));
+  if (current?.schema !== "beauticode.runtime/v1" || current.host !== "codex-plugin" ||
+      current.entrypoint !== "codex-watchdog.mjs" || typeof current.version !== "string" ||
+      !/^v-\d{10,16}-\d{1,10}-[0-9a-f]{8}$/.test(current.version)) return false;
+  const versions = path.join(home, "versions");
+  const active = path.join(versions, current.version);
+  if (!(await fsp.lstat(versions)).isDirectory() || !(await fsp.lstat(active)).isDirectory()) return false;
+  const owner = await readRuntimeRecord(path.join(active, ".beauticode-owned-runtime.json"));
+  if (owner?.schema !== current.schema || owner.host !== current.host || owner.version !== current.version) return false;
+  const file = path.join(active, current.entrypoint);
+  const stat = await fsp.lstat(file);
+  return stat.isFile() && stat.size === contents.length && (await fsp.readFile(file)).equals(contents);
+}
+
+// Aggregate status uses the top-level watchdog as its installation marker.
+// Leave versioned runtime copies, user state and modified launchers alone.
+export async function retireCodexWatchdogMarker(home) {
+  const filename = "codex-watchdog.mjs";
+  const marker = path.join(home, filename);
+  try {
+    if (!(await fsp.lstat(path.dirname(home))).isDirectory() ||
+        !(await fsp.lstat(home)).isDirectory() ||
+        await fsp.realpath(home) === await fsp.realpath(here)) return false;
+    const st = await fsp.lstat(marker);
+    if (!st.isFile() || st.nlink !== 1 || st.size === 0 || st.size > 1024 * 1024) return false;
+    const contents = await fsp.readFile(marker);
+    const reference = await fsp.readFile(path.join(here, filename));
+    if (!contents.equals(reference) && !await matchesInstalledWatchdog(home, contents)) return false;
+    const latest = await fsp.lstat(marker);
+    if (!latest.isFile() || latest.nlink !== 1 || latest.dev !== st.dev || latest.ino !== st.ino ||
+        latest.size !== st.size || latest.ctimeMs !== st.ctimeMs) return false;
+    await fsp.unlink(marker);
+    return true;
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 export function parseCodexCliMode(argv) {
   if (argv.length === 0) return "install";
   if (argv.length !== 1) throw new Error("Unknown Codex option");
@@ -228,13 +281,24 @@ export async function runCli(argv = process.argv.slice(2)) {
       await uninstallCodexWiring({
         task: createCodexTaskAdapter(path.join(home, "start-watch.ps1")),
         runKey: createCodexRunKeyAdapter(path.join(home, "start-watch.ps1")),
-        stopOwned: async () => { stopInstalledCodexGuardians(home, home); },
+        stopOwned: async () => {
+          const stopped = await stopManagedGuardians(home, 4_000);
+          if (stopped.status !== "stopped") {
+            throw new Error(`无法确认已停止旧 Codex 守护进程（${stopped.reason}）。`);
+          }
+        },
       });
     } else if (process.platform === "linux") {
       createCodexAutostartAdapter(path.join(home, "launcher.sh")).removeOwned();
-      await stopLinuxGuardians(home);
+      const stopped = await stopManagedGuardians(home);
+      if (stopped.status !== "stopped") {
+        throw new Error(`已移除开机自启，但无法确认旧 Codex 守护进程已退出（${stopped.reason}）。`);
+      }
       const restored = await restoreLinuxCodexPages(home).catch(() => 0);
       if (restored) console.log(`已还原 ${restored} 个打开的 Codex 页面（保存的主题保留）。`);
+    }
+    if (process.platform === "win32" || process.platform === "linux") {
+      await retireCodexWatchdogMarker(home);
     }
     console.log("已取消开机自动注入。打开 Codex 前请自行启动 beautiCode。");
     return;

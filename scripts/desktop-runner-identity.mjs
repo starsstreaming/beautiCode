@@ -1,6 +1,54 @@
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { writeTextAtomic } from "./portable-runtime.mjs";
+import { renderWindowsStartupVbs, writeTextAtomic } from "./portable-runtime.mjs";
+import { readOwnedFile, replaceOwnedFile, undoFileChange } from "./owned-file.mjs";
+
+export function createDesktopWindowsStartup({ startup, legacy, launcher, args }) {
+  const expected = renderWindowsStartupVbs({ launcher, args });
+  let published = null;
+  function assertAbsentOrOwned() {
+    const stat = fs.lstatSync(startup, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.size !== Buffer.byteLength(expected))) {
+      throw new Error("Startup file is not owned by this launcher; preserved.");
+    }
+    const current = readOwnedFile(startup);
+    if (current !== null && current !== expected) {
+      throw new Error("Startup file is not owned by this launcher; preserved.");
+    }
+    return current;
+  }
+  function removeLegacy() {
+    if (path.resolve(legacy) === path.resolve(startup)) return;
+    const stat = fs.lstatSync(legacy, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.nlink === 1 && stat.size === Buffer.byteLength(expected) &&
+        readOwnedFile(legacy) === expected) {
+      replaceOwnedFile(legacy, expected, null);
+    }
+  }
+  return {
+    assertAbsentOrOwned,
+    assertOwned() {
+      if (assertAbsentOrOwned() === null) throw new Error("Startup file is missing.");
+    },
+    install() {
+      if (assertAbsentOrOwned() !== null) return;
+      replaceOwnedFile(startup, null, expected, undefined, identity => { published = identity; });
+    },
+    restore(before) {
+      if (!published || before !== null) return;
+      const current = fs.lstatSync(startup, { bigint: true, throwIfNoEntry: false });
+      if (!current || current.dev !== published.dev || current.ino !== published.ino) return;
+      undoFileChange(startup, before, expected);
+      published = null;
+    },
+    removeOwned() {
+      if (assertAbsentOrOwned() === expected) replaceOwnedFile(startup, expected, null);
+      removeLegacy();
+    },
+    removeLegacy,
+  };
+}
 
 function normalized(value) {
   return path.win32.normalize(String(value || "")).toLowerCase();
@@ -61,13 +109,13 @@ export async function withDesktopWiringRollback({ pointerPath, startupVbs, execu
   catch (error) {
     if (beforePointer === null) await fsp.rm(pointerPath, { force: true });
     else await writeTextAtomic(pointerPath, beforePointer);
-    if (restoreStartup) await restoreStartup(beforeStartup);
-    else if (beforeStartup === null) await fsp.rm(startupVbs, { force: true });
-    else await writeTextAtomic(startupVbs, beforeStartup);
     if (executableRecord) {
       if (beforeExecutable === null) await fsp.rm(executableRecord, { force: true });
       else await writeTextAtomic(executableRecord, beforeExecutable);
     }
+    if (restoreStartup) await restoreStartup(beforeStartup);
+    else if (beforeStartup === null) await fsp.rm(startupVbs, { force: true });
+    else await writeTextAtomic(startupVbs, beforeStartup);
     throw error;
   }
 }
