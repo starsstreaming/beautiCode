@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { stageDesktopAggregate } from "../../../scripts/pack-desktop-aggregate.mjs";
 import { fileURLToPath } from "node:url";
 import { helpText } from "../src/index.mjs";
 
@@ -31,4 +32,15 @@ test("the Linux CLI keeps its own command name", () => {
   const text = helpText("beauticode-linux", "linux");
   assert.match(text, /beauticode-linux all/);
   assert.doesNotMatch(text, /beauticode-desktop all install/);
+});
+
+test("the staged desktop CLI can load the extracted help module offline", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bc-help-stage-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  await stageDesktopAggregate(root, { build: false });
+  const result = spawnSync(process.execPath, [path.join(root, "bin", "beauticode-desktop.mjs"), "--help"], {
+    cwd: root, encoding: "utf8", windowsHide: true,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /beauticode-desktop all status/);
 });
