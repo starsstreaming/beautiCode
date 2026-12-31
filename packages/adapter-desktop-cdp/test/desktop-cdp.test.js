@@ -525,6 +525,8 @@ test('desktop runner preserves oversized, >200-theme, or corrupt state.json inst
   const next = JSON.stringify({ themes: themes.slice(0, 200), activeThemeId: null });
   for (const raw of [
     JSON.stringify({ themes, activeThemeId: 'id-200' }),
+    JSON.stringify({ themes: [themes[0], { ...themes[1], type: undefined }] }),
+    JSON.stringify({ themes: [themes[0], { ...themes[1], type: 'unknown' }] }),
     JSON.stringify({ themes: [], extra: '字'.repeat(90000) }),
     '{"themes":',
     JSON.stringify({ themes: {} }),

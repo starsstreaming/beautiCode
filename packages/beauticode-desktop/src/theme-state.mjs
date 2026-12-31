@@ -83,6 +83,12 @@ export async function changeState(store, host, checkMedia, change, remember) {
     const before = JSON.stringify(initial.state);
     const result = await change(initial);
     const body = JSON.stringify(initial.state);
+    // A successful apply must remain restorable by this host, including
+    // unselected siblings. Keep inspection and repair of old data possible.
+    if (initial.state.themes?.some(item => !item.path.trim() ||
+        (item.type === "scene" && host !== "doubaowork"))) {
+      throw new Error("宿主主题记录不完整，请先修复或移除失效条目。");
+    }
     if (body === before) return remember ? remember(initial) : result;
     if (Buffer.byteLength(body) > 262144) throw new Error("配置超过宿主容量。");
     await fs.writeFile(tmp, body, { flag: "wx", mode: 0o600, flush: true });
