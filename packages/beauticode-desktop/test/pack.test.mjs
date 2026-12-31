@@ -16,12 +16,16 @@ test("packed Codex and WorkBuddy runtimes include new recovery modules", async (
     for (const relative of [
       "codex/task-wiring.mjs", "codex/health.mjs",
       "desktop/packages/beauticode-desktop/src/windows-host-install.mjs",
+      "desktop/packages/beauticode-desktop/src/cursor-bundle.mjs",
       "desktop/scripts/desktop-runner-identity.mjs",
       "workbuddy/scripts/wb-startup-media.mjs",
       "workbuddy/scripts/wb-runner-log.mjs",
       "workbuddy/scripts/wb-theme-name-diagnostic.mjs",
       "workbuddy/packages/adapter-workbuddy/dist/background-stage.js",
     ]) await fs.access(path.join(dest, "runtime", relative));
+    const guard = await fs.readFile(path.join(dest, "src", "cursor-bundle.mjs"), "utf8");
+    assert.doesNotMatch(guard, /\r/, "the shipped Cursor guard must retain LF across Windows checkouts");
+    assert.equal(await fs.readFile(path.join(dest, "runtime", "desktop", "packages", "beauticode-desktop", "src", "cursor-bundle.mjs"), "utf8"), guard);
     for (const relative of [
       "codex/vendor/adapter-codex/msix-activation.js",
       "codex/vendor/adapter-codex/msix-repair.js",

@@ -120,6 +120,10 @@ export function chooseDesktopTarget(
   return matches[best] ?? null;
 }
 
+// The same Doubao renderer moves from /chat to /chat/<id>. Other subroutes
+// (settings, search, etc.) are not injection targets.
+const DOUBAO_CONVERSATION = /^doubao:\/\/doubao-chat\/chat\/[0-9]+\/?$/;
+
 export function isDesktopTarget(
   spec: DesktopCdpHostSpec,
   target: DesktopTarget,
@@ -130,6 +134,7 @@ export function isDesktopTarget(
   if (!identity) {
     const route = spec.targetUrl.replace(/\/$/, "");
     return target.url === route || target.url === route + "/" ||
+      (spec.kind === "doubao" && DOUBAO_CONVERSATION.test(target.url)) ||
       (!!spec.targetHostnames?.length && sameChatPath(spec, target));
   }
   let parsed: URL;
@@ -203,6 +208,9 @@ export function pickDesktopTarget(
 export function safeTargetLabel(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    if (DOUBAO_CONVERSATION.test(parsed.protocol + "//" + parsed.host + parsed.pathname)) {
+      return "doubao://doubao-chat/chat/:id";
+    }
     return `${parsed.protocol}//${parsed.host}${decodeURIComponent(parsed.pathname)}`;
   } catch {
     return "(unparseable target url)";

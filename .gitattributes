@@ -1,1 +1,2 @@
 packages/*/bin/*.mjs text eol=lf
+packages/beauticode-desktop/src/cursor-bundle.mjs text eol=lf

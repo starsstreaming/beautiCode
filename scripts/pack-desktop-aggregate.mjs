@@ -91,6 +91,10 @@ function rewriteCodexWatchHost(text) {
 async function copyDesktopRuntime(destRoot) {
   const desktop = path.join(destRoot, "runtime", "desktop");
   await copyText(
+    path.join(sourceRoot, "src", "cursor-bundle.mjs"),
+    path.join(desktop, "packages", "beauticode-desktop", "src", "cursor-bundle.mjs"),
+  );
+  await copyText(
     path.join(sourceRoot, "src", "windows-host-install.mjs"),
     path.join(desktop, "packages", "beauticode-desktop", "src", "windows-host-install.mjs"),
   );

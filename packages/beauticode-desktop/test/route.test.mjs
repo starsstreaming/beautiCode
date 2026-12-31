@@ -11,14 +11,15 @@ test("per-host health commands are read-only", () => {
 });
 
 test("each host resolves install and uninstall to a package-local script", () => {
-  const runtimeRoot = path.resolve(os.tmpdir(), "bc-package", "runtime");
+  const runtimeRoot = path.resolve(os.tmpdir(), "beauticode-desktop", "runtime");
   for (const host of HOSTS) {
     for (const command of ["install", "uninstall"]) {
       const route = resolveRoute(host, command, { runtimeRoot });
       assert.equal(route.host, host);
       assert.equal(route.command, command);
       assert.equal(route.script.startsWith(runtimeRoot + path.sep), true);
-      assert.equal(route.script.includes("desktop"), host === "cursor" || host === "doubao" || host === "doubaowork");
+      const directory = path.relative(runtimeRoot, route.script).split(path.sep)[0];
+      assert.equal(directory, ["cursor", "doubao", "doubaowork"].includes(host) ? "desktop" : host);
       assert.ok(Array.isArray(route.args));
       assert.equal(path.isAbsolute(route.script), true);
     }

@@ -1,3 +1,5 @@
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,6 +71,21 @@ async function launchDesktop(host) {
   }
   const executable = shared.findDesktopExecutable(spec);
   if (!executable) throw new Error('executable-not-found');
+  if (host === 'cursor') {
+    const { inspectCursorBundle } = await load('packages/beauticode-desktop/src/cursor-bundle.mjs');
+    if (inspectCursorBundle(executable)?.blocked) {
+      // Release builds reject the switch before creating the editor window.
+      const child = spawn(executable, [], {
+        cwd: path.dirname(executable), detached: true, stdio: 'ignore',
+      });
+      await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', resolve);
+      });
+      child.unref();
+      return 'launched-without-cdp';
+    }
+  }
   const port = await shared.pickAvailableDesktopPort(spec);
   await shared.launchDesktopWithCdp(executable, port);
   const ready = await shared.waitForDesktopCdp(spec, [port], 15_000);
@@ -105,6 +122,52 @@ export async function runQuickLaunch(host, deps = {}) {
   throw new Error('unsupported-host');
 }
 
+async function workBuddyWindow(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
+    "$rows=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -State Listen -LocalPort " + port + ")",
+    "if($rows.Count -ne 1){exit 1}",
+    "$p=Get-Process -Id $rows[0].OwningProcess",
+    "@{executable=$p.Path;hidden=($p.MainWindowHandle -eq 0)} | ConvertTo-Json -Compress",
+  ].join('\n');
+  const { stdout } = await promisify(execFile)('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-Command', script,
+  ], { windowsHide: true, timeout: 5000, maxBuffer: 4096, encoding: 'utf8' });
+  return JSON.parse(stdout);
+}
+
+// Only an explicit shortcut should wake the tray. Do not put this in the
+// guardian's attach loop: a connected renderer can be intentionally hidden.
+export async function wakeWorkBuddyFromTray(adapter, inspect = workBuddyWindow) {
+  let port, launcher;
+  try {
+    const ready = await adapter.ensureWorkBuddyCdp({ launch: false, restartIfBlind: false });
+    port = ready.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return 'unverified';
+    const current = await inspect(port);
+    if (current?.hidden === false) return 'visible';
+    const local = file => typeof file === 'string' && path.isAbsolute(file) && !/^[\\/]{2}/.test(file);
+    if (current?.hidden !== true || !local(current.executable)) return 'unverified';
+    const app = adapter.findWorkBuddyExecutable();
+    if (!local(app)) return 'unverified';
+    launcher = fs.realpathSync.native(app);
+    const running = fs.realpathSync.native(current.executable);
+    if (!local(launcher) || !local(running) || path.basename(launcher).toLowerCase() !== 'workbuddy.exe' ||
+        !fs.statSync(launcher).isFile() || !fs.statSync(running).isFile()) return 'unverified';
+    const relative = path.relative(path.dirname(launcher), running).split(path.sep).join('/');
+    if (path.relative(launcher, running) !== '' &&
+        !/^(?:(?:versions\/)?(?:app-|v)?\d+(?:\.\d+)+(?:[-+][a-z0-9.-]+)?\/)?workbuddy-app\.exe$/i.test(relative)) {
+      return 'unverified';
+    }
+  } catch {
+    return 'unverified';
+  }
+  await adapter.launchWorkBuddyWithCdp(port, launcher);
+  return 'restore-requested';
+}
+
 async function main() {
   const host = String(process.argv[2] || '').toLowerCase();
   const dataHost = host === 'codex-plugin' ? 'codex' : host;
@@ -115,6 +178,9 @@ async function main() {
   let state;
   try {
     state = { at: new Date().toISOString(), result: await runQuickLaunch(host) };
+    if (host === 'workbuddy' && process.platform === 'win32' && state.result === 'already-connected') {
+      state.window = await wakeWorkBuddyFromTray(await load('packages/adapter-workbuddy/dist/index.js'));
+    }
   } catch (error) {
     // The shortcut is hidden; retain a bounded local diagnostic without URLs or command lines.
     state = { at: new Date().toISOString(), result: 'failed', reason: quickLaunchFailureCode(error) };

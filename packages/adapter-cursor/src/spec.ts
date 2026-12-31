@@ -11,31 +11,37 @@ interface CandidateOptions {
 
 export function cursorExecutableCandidates(options: CandidateOptions = {}): string[] {
   const env = options.env || process.env;
-  const recordPath = path.join(env.LOCALAPPDATA || "", "beauticode", "hosts", "cursor", "executable.json");
-  const readRecord = options.readRecord || (() => JSON.parse(fs.readFileSync(recordPath, "utf8")) as unknown);
+  const localPath = (value: unknown): value is string => typeof value === "string" && /^[a-z]:[\\/]/i.test(value);
+  const isCursor = (value: unknown): value is string =>
+    localPath(value) && path.win32.basename(value).toLowerCase() === "cursor.exe";
+  const local = env.LOCALAPPDATA;
+  const readRecord = options.readRecord || (() => {
+    if (!localPath(local)) return null;
+    const recordPath = path.win32.join(local, "beauticode", "hosts", "cursor", "executable.json");
+    return JSON.parse(fs.readFileSync(recordPath, "utf8")) as unknown;
+  });
   const exists = options.exists || fs.existsSync;
   const realpath = options.realpath || fs.realpathSync.native;
-  const values = [
-    env.LOCALAPPDATA
-      ? path.join(env.LOCALAPPDATA, "Programs", "cursor", "Cursor.exe")
-      : "",
-    env.ProgramFiles
-      ? path.join(env.ProgramFiles, "Cursor", "Cursor.exe")
-      : "",
-    env["ProgramFiles(x86)"]
-      ? path.join(env["ProgramFiles(x86)"]!, "Cursor", "Cursor.exe")
-      : "",
-  ];
+  const values = new Map<string, string>();
+  const add = (candidate: string) => {
+    const normalized = path.win32.normalize(candidate);
+    const key = normalized.toLowerCase();
+    if (!values.has(key)) values.set(key, normalized);
+  };
+  if (localPath(local)) add(path.win32.join(local, "Programs", "cursor", "Cursor.exe"));
+  for (const dir of [env.ProgramFiles, env["ProgramFiles(x86)"]]) {
+    if (localPath(dir)) add(path.win32.join(dir, "Cursor", "Cursor.exe"));
+  }
   try {
     const record = readRecord() as { schema?: unknown; host?: unknown; path?: unknown };
-    const candidate = String(record?.path || "");
+    const candidate = record?.path;
     if (record?.schema === "beauticode.host-executable/v1" && record.host === "cursor" &&
-      path.win32.isAbsolute(candidate) && path.win32.basename(candidate).toLowerCase() === "cursor.exe" && exists(candidate)) {
-      const canonical = path.win32.normalize(realpath(candidate));
-      if (path.win32.basename(canonical).toLowerCase() === "cursor.exe") values.push(canonical);
+      isCursor(candidate) && exists(candidate)) {
+      const canonical = realpath(candidate);
+      if (isCursor(canonical)) add(canonical);
     }
   } catch { /* Missing or invalid ownership record is not a process candidate. */ }
-  return [...new Set(values.filter(Boolean).map((value) => path.win32.normalize(value)))];
+  return [...values.values()];
 }
 
 /** Official .deb/.rpm installs and common manual/AppImage-extracted layouts. */

@@ -137,6 +137,64 @@ test("WorkBuddy diagnosis tracks runtime drift, clear, file moves and bad config
   assert.equal((await probe()).hosts[0].code, "CONFIG_INVALID");
 });
 
+for (const host of ["codex", "workbuddy", "cursor", "doubao", "doubaowork"]) {
+  test("Doctor does not claim a package match when only the " + host + " helpers drift", t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "bc-runtime-drift-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const env = { LOCALAPPDATA: home, APPDATA: home };
+    const runtimeRoot = path.join(home, "bundle");
+    const codex = host === "codex", wb = host === "workbuddy";
+    const name = codex ? "codex-plugin" : host;
+    const owner = path.join(home, "beautiCode", codex ? "" : "runtime", name);
+    const version = "v-1734861600123-48192-a1b2c3d4";
+    const current = path.join(owner, "versions", version);
+    const bundled = path.join(runtimeRoot, codex || wb ? host : "desktop");
+    const write = (file, body) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body);
+    };
+    const required = codex ? ["codex-watchdog.mjs", "watch-host.mjs", "vendor/adapter-codex/index.js",
+      "vendor/adapter-codex/renderer/background-runtime.js"] :
+      [wb ? "scripts/wb-cdp-runner.mjs" : "scripts/desktop-cdp-runner.mjs", "packages/core/dist/media-health.js",
+        "packages/adapter-" + host + "/dist/index.js",
+        ...(wb ? ["packages/adapter-workbuddy/dist/contract.js", "packages/adapter-workbuddy/dist/background-bar.js"]
+          : ["packages/adapter-desktop-cdp/dist/runtime.js"])];
+    const extra = codex ? ["lifecycle.mjs", "vendor/adapter-codex/renderer/console.js", "vendor/core/file-lock.js", "guardian-handoff.mjs"] :
+      ["scripts/quick-launch.mjs", "packages/core/dist/control-center-backend.js", "packages/adapter-" + host + "/dist/other.js"];
+    write(path.join(owner, "current.json"), JSON.stringify({
+      schema: "beauticode.runtime/v1", host: name, version, entrypoint: required[0],
+    }));
+    const inspect = () => inspectDoctorFiles(host, { home, env, runtimeRoot, platform: "win32" }).runtime;
+    if (host === "cursor") extra.push("packages/beauticode-desktop/src/cursor-bundle.mjs");
+    for (const rel of [...required, ...extra]) {
+      write(path.join(bundled, rel), "A");
+      write(path.join(current, rel), "A");
+    }
+    write(path.join(bundled, codex ? "cli.js" : "scripts/setup.mjs"), "installer only");
+    assert.equal(inspect(), "matched");
+    for (const rel of extra) {
+      write(path.join(current, rel), "B");
+      assert.equal(inspect(), "different", rel);
+      write(path.join(current, rel), "A");
+    }
+    fs.unlinkSync(path.join(current, extra[0]));
+    assert.notEqual(inspect(), "matched");
+    write(path.join(current, extra[0]), "A");
+    const directory = path.dirname(path.join(current, extra[1]));
+    const redirect = path.join(home, "unrelated-files");
+    fs.renameSync(directory, redirect);
+    fs.symlinkSync(redirect, directory, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(inspect(), "invalid");
+    fs.unlinkSync(directory);
+    fs.renameSync(redirect, directory);
+    const versions = path.dirname(current);
+    fs.renameSync(versions, redirect);
+    fs.symlinkSync(redirect, versions, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(inspect(), "invalid");
+    fs.unlinkSync(versions);
+  });
+}
+
 test("unsupported and unconfigured clients do not spawn setup or install commands", async () => {
   let calls = 0;
   const options = { platform: "linux", home: "/empty", env: {}, exists: () => true,

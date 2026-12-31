@@ -73,6 +73,7 @@ const DESKTOP_RUNTIME_PREFIXES = [
   'scripts/quick-launch.mjs',
   'scripts/xdg-autostart.mjs',
   'scripts/portable-runtime.mjs',
+  ...(args.host === 'cursor' ? ['packages/beauticode-desktop/src/cursor-bundle.mjs'] : []),
   'packages/core/dist/',
   'packages/adapter-desktop-cdp/dist/',
   `packages/adapter-${args.host}/dist/`,
@@ -87,6 +88,7 @@ function desktopRuntimeFilter(relative, entry) {
 // Fail the install instead of shipping a guardian that dies on its first import.
 function assertRuntimeImports(root) {
   for (const entry of [
+    ...(args.host === 'cursor' ? [path.join(root, 'packages', 'beauticode-desktop', 'src', 'cursor-bundle.mjs')] : []),
     path.join(root, 'packages', 'adapter-desktop-cdp', 'dist', 'index.js'),
     path.join(root, 'packages', `adapter-${args.host}`, 'dist', 'index.js'),
   ]) {

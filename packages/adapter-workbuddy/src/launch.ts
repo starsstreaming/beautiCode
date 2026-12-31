@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import { savedWorkBuddyPort, validPort } from "./saved-port.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -320,7 +321,8 @@ async function waitForWorkBuddyCdp(
 export async function ensureWorkBuddyCdp(
   opts: EnsureWorkBuddyCdpOptions = {},
 ): Promise<EnsuredWorkBuddyCdp> {
-  const preferred = opts.preferredPort ?? DEFAULT_WORKBUDDY_CDP_PORT;
+  const envPort = opts.preferredPort === undefined ? validPort(process.env[WORKBUDDY_CDP_ENV_KEY]) : undefined;
+  const preferred = opts.preferredPort ?? savedWorkBuddyPort() ?? envPort ?? DEFAULT_WORKBUDDY_CDP_PORT;
   const launch = opts.launch !== false;
   const launchIfMissing = opts.launchIfMissing !== false;
   const restartIfBlind = opts.restartIfBlind !== false;
@@ -343,6 +345,12 @@ export async function ensureWorkBuddyCdp(
   });
   if (existing) {
     return { ...existing, launched: false, restarted: false };
+  }
+  // A running instance may still be using the previous login environment.
+  // Probe only a valid extra port, and only if normal discovery found nothing.
+  if (envPort && envPort !== preferred && !DEFAULT_WORKBUDDY_CDP_PORTS.includes(envPort)) {
+    const alternate = await probeWorkBuddyCdp(envPort, { timeoutMs: 450 });
+    if (alternate) return { ...alternate, launched: false, restarted: false };
   }
 
   if (!launch) {

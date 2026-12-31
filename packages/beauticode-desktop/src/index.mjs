@@ -83,6 +83,7 @@ export const HOST_RUNTIME = Object.freeze({
   }),
   cursor: Object.freeze({
     required: Object.freeze([
+      "desktop/packages/beauticode-desktop/src/cursor-bundle.mjs",
       "desktop/scripts/desktop-cdp-runner.mjs",
       "desktop/scripts/quick-launch.mjs",
       "desktop/scripts/desktop-cdp-setup.mjs",

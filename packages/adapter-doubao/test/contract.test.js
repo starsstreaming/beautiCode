@@ -6,7 +6,7 @@ import {
   DOUBAO_HOST_DESCRIPTOR,
   buildDoubaoBackgroundInjection,
 } from '../dist/index.js';
-import { DesktopStartupRepairController, pickDesktopTarget, selectDesktopMainProcesses } from '@beauticode/adapter-desktop-cdp';
+import { DesktopStartupRepairController, pickDesktopTarget, safeTargetLabel, selectDesktopMainProcesses } from '@beauticode/adapter-desktop-cdp';
 
 const customPath = 'D:\\Custom Apps\\豆包\\Doubao.exe';
 const candidateOptions = {
@@ -100,6 +100,29 @@ test('Doubao recognizes both chat route spellings and ignores non-chat targets',
   assert.equal(pickDesktopTarget(DOUBAO_CDP_SPEC, [...targets, primary]), primary);
   const earlier = { ...primary, url: 'doubao://doubao-chat/chat' };
   assert.equal(pickDesktopTarget(DOUBAO_CDP_SPEC, [earlier]), earlier);
+});
+
+test('Doubao keeps the main page after navigation to a numeric conversation', () => {
+  const route = 'doubao://doubao-chat/chat';
+  const conversation = { id: 'main', type: 'page', url: route + '/12345678901234567' };
+  for (const suffix of ['', '/']) {
+    const page = { ...conversation, url: conversation.url + suffix };
+    assert.equal(pickDesktopTarget(DOUBAO_CDP_SPEC, [page]), page);
+  }
+  const invalid = [
+    route + '/settings', route + '/1/2', route + '//123', route + '/12a', route + '/-1',
+    route + '/%31', route + '/1?next=2', route + '/1#other', route + '-other/1',
+    'doubao://doubao-work/chat/1', 'https://doubao-chat/chat/1', 'doubao://user@doubao-chat/chat/1',
+  ].map(url => ({ ...conversation, url }));
+  invalid.push({ ...conversation, type: 'iframe' });
+  assert.equal(pickDesktopTarget(DOUBAO_CDP_SPEC, invalid), null);
+  assert.equal(pickDesktopTarget(DOUBAO_CDP_SPEC, [...invalid, conversation]), conversation);
+});
+
+test('Doubao diagnostic labels omit conversation identifiers', () => {
+  assert.equal(safeTargetLabel('doubao://doubao-chat/chat/12345678901234567'), 'doubao://doubao-chat/chat/:id');
+  assert.equal(safeTargetLabel('doubao://doubao-chat/chat/123/?ignored=1'), 'doubao://doubao-chat/chat/:id');
+  assert.equal(safeTargetLabel('doubao://doubao-chat/chat/'), 'doubao://doubao-chat/chat/');
 });
 
 test('a new Doubao PID and creation time remain repairable after a verified session', async () => {
