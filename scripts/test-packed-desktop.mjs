@@ -47,8 +47,12 @@ test("native npm archive installs offline and runs without workspace modules", a
     }
   }
   const hosts = ["dsh", "codex", "workbuddy", "cursor", "doubao", "doubaowork"];
-  assert.match(cli("--help").text, /doctor/);
+  const help = cli("--help").text;
+  assert.match(help, /doctor/);
   if (!linux) {
+    // This archive was installed with --ignore-scripts.
+    assert.match(help, /npm exec -- beauticode-desktop all install/);
+    assert.match(help, /beauticode-desktop all status/);
     assert.match(cli("themes", "--help").text, /relink/);
     const empty = path.join(root, "empty-store");
     assert.deepEqual(JSON.parse(cli("themes", "list", "--root", empty).text).themes, []);

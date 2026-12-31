@@ -21,9 +21,10 @@ Install the package from npm:
 npm install -g beauticode-desktop --foreground-scripts
 ```
 
-`--foreground-scripts` makes npm show the package's postinstall reminder. npm
-7 and newer hide lifecycle output by default. After installation, run the
-printed command to install the background guardians and shortcuts:
+The postinstall reminder may be hidden or skipped when npm scripts are
+disabled. Run `beauticode-desktop --help` to see the setup commands at any
+time. To connect installed clients and create startup entries and shortcuts
+for the current user, run the following command.
 
 ```sh
 beauticode-desktop all install
