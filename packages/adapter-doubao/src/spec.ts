@@ -111,6 +111,8 @@ export const DOUBAO_CDP_SPEC: DesktopCdpHostSpec = Object.freeze({
       '[role="dialog"]',
     ]),
     flattenSelectors: Object.freeze([
+      // The greeting reveal slides a solid chat-colored mask beside the title.
+      '#flow-chat-guidance-page [class*="greeting-text-"]::after',
       "#flow_chat_sidebar .bg-inherit",
       ".guidance-input-surface > *",
     ]),
