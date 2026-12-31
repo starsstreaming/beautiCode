@@ -33,12 +33,11 @@ export function createDesktopWindowsStartup({ startup, legacy, launcher, args })
     },
     install() {
       if (assertAbsentOrOwned() !== null) return;
-      replaceOwnedFile(startup, null, expected);
-      published = fs.lstatSync(startup);
+      replaceOwnedFile(startup, null, expected, undefined, identity => { published = identity; });
     },
     restore(before) {
       if (!published || before !== null) return;
-      const current = fs.lstatSync(startup, { throwIfNoEntry: false });
+      const current = fs.lstatSync(startup, { bigint: true, throwIfNoEntry: false });
       if (!current || current.dev !== published.dev || current.ino !== published.ino) return;
       undoFileChange(startup, before, expected);
       published = null;

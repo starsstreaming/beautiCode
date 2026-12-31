@@ -104,3 +104,28 @@ test("a replacement made during Windows startup cannot be launched or erased by 
   assert.equal(fs.existsSync(executableRecord), false);
   assert.equal(fs.existsSync(pointerPath), false);
 });
+
+for (const mode of ["new", "existing", "replaced"]) {
+  test("rollback after temp cleanup failure preserves startup ownership: " + mode, t => {
+    const f = fixture(t);
+    const entry = guardian.createDesktopWindowsStartup(f);
+    if (mode === "existing") fs.writeFileSync(f.startup, f.content);
+    const before = entry.assertAbsentOrOwned();
+    const original = fs.rmSync;
+    try {
+      fs.rmSync = (file, options) => {
+        if (file.startsWith(f.startup + ".tmp-")) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        original(file, options);
+      };
+      if (before === null) assert.throws(() => entry.install(), { code: "EBUSY" });
+      else entry.install();
+    } finally { fs.rmSync = original; }
+    if (mode === "replaced") {
+      fs.unlinkSync(f.startup);
+      fs.writeFileSync(f.startup, f.content);
+    }
+    entry.restore(before);
+    if (mode === "new") assert.equal(fs.existsSync(f.startup), false);
+    else assert.equal(fs.readFileSync(f.startup, "utf8"), f.content);
+  });
+}

@@ -87,7 +87,7 @@ function inspectWindowsProcessByPid(pid) {
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
     { encoding: "utf8", windowsHide: true, timeout: WINDOWS_CIM_TIMEOUT_MS, maxBuffer: 512 * 1024 },
   ).trim();
-  if (!raw || raw === "null") return { found: false };
+  if (raw === "null") return { found: false };
   if (hasUnreadableProcessText(raw)) {
     throw new Error("unreadable-process-output");
   }
