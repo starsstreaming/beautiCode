@@ -16,6 +16,7 @@ const SAFE_FAILURE_CODES = new Set([
   'multiple-main-processes',
   'already-running-without-cdp',
   'cdp-target-unavailable',
+  'host-startup-failed',
   'executable-not-found',
   'windows-only',
   'unsupported-platform',
@@ -76,6 +77,36 @@ async function launchDesktop(host) {
   return 'connected';
 }
 
+// A cold renderer can expose CDP well before the workspace is usable. Never
+// restart it here or borrow another window's successful health observation.
+async function workBuddyLaunchResult(port, deps) {
+  const inspect = deps.inspectWorkBuddyUiHealth ??
+    (await load('packages/adapter-workbuddy/dist/index.js')).inspectWorkBuddyUiHealth;
+  const pause = deps.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const deadline = performance.now() + 12_000;
+  for (let i = 0; i < 8; i++) {
+    if (i) await pause(600);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    let timer, ui;
+    try {
+      ui = await Promise.race([
+        inspect(port),
+        new Promise(resolve => { timer = setTimeout(resolve, remaining); }),
+      ]);
+    } catch {
+      continue; // The renderer can disappear while the splash is closing.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!ui || ui.port !== port || ui.cdp !== 'connected' || ui.client !== 'running') continue;
+    if (ui.state === 'host-startup-failed') throw new Error('host-startup-failed');
+    if (ui.state === 'host-starting') continue;
+    if (ui.anchor && ui.entry && ui.style && ui.stage) return 'connected';
+  }
+  return 'cdp-connected-ui-pending';
+}
+
 export async function runQuickLaunch(host, deps = {}) {
   const platform = deps.platform ?? process.platform;
   if (platform !== 'win32' && platform !== 'linux') throw new Error('unsupported-platform');
@@ -96,7 +127,7 @@ export async function runQuickLaunch(host, deps = {}) {
       : await load('packages/adapter-workbuddy/dist/index.js');
     try {
       const ready = await ensureWorkBuddyCdp({ restartIfBlind: false, timeoutMs: 20_000 });
-      return ready.launched ? 'connected' : 'already-connected';
+      return ready.launched ? await workBuddyLaunchResult(ready.port, deps) : 'already-connected';
     } catch (error) {
       throw mapWorkBuddyQuickLaunchError(error);
     }
