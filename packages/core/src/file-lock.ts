@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import net from "node:net";
 
 export interface FileLockOwner {
   pid: number;
@@ -17,6 +18,8 @@ export interface FileLockLease {
 export interface AcquireFileLockOptions {
   purpose?: string;
   staleMs?: number;
+  /** Published with the nonce, never by truncating a live lease. */
+  metadata?: Readonly<Record<string, string | number | boolean>>;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -85,19 +88,159 @@ function isFreshOwner(
   return Number.isFinite(startedAtMs) && Date.now() - startedAtMs <= staleMs;
 }
 
-/**
- * Cross-process lease acquired with O_EXCL (`wx`).
- *
- * The nonce prevents one same-pid owner from releasing another lock. Dead or
- * stale malformed owners are quarantined before retrying, so takeover never
- * uses a read-then-overwrite window.
- */
+// A pathname alone cannot protect compare-and-remove: another stale reader can
+// move a new owner's file between the comparison and unlink. Keep a kernel
+// reservation for the entire lease, including all recovery and release work.
+// No messages are accepted. A crash releases the reservation automatically.
+async function reserve(file: string, purpose: string) {
+  const parent = await fs.realpath(path.dirname(file));
+  const name = path.join(parent, path.basename(file)).normalize("NFC");
+  const key = crypto.createHash("sha256")
+    .update(process.platform === "linux" ? name : name.toLowerCase()).digest("hex");
+  if (process.platform === "darwin") {
+    // Darwin open(2) supports atomic, nonblocking flock acquisition. Keep
+    // the inode stable across close/reopen; the kernel drops locks on exit.
+    const guardDir = path.join("/tmp", "beauticode-leases-" + process.getuid!());
+    await fs.mkdir(guardDir, {recursive:true, mode:0o700});
+    const info = await fs.lstat(guardDir);
+    if (!info.isDirectory() || info.uid !== process.getuid!() || (info.mode & 0o077) !== 0) {
+      throw new Error("Invalid lease directory.");
+    }
+    const O_EXLOCK = 0x20; // Darwin xnu/bsd/sys/fcntl.h
+    const flags = fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW |
+      fs.constants.O_NONBLOCK | O_EXLOCK;
+    try {
+      const handle = await fs.open(path.join(guardDir, key), flags, 0o600);
+      return () => handle.close();
+    } catch (error) {
+      if (!["EAGAIN", "EWOULDBLOCK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      const pid = await fs.readFile(file, "utf8").then(parseOwnerPid, () => null);
+      throw new Error("Another " + purpose + " is running" + (pid ? " (pid " + pid + ")" : "") + ".");
+    }
+  }
+  const server = net.createServer(socket => socket.destroy());
+  await new Promise<void>((resolve, reject) => {
+    const failed = (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EADDRINUSE") return reject(error);
+      // Read-only diagnostics preserve the existing PID-bearing conflict
+      // contract. Never use this snapshot to decide whether to take over.
+      void fs.readFile(file, "utf8").then(parseOwnerPid, () => null).then(pid => {
+        const detail = pid != null && isPidAlive(pid) ? " (pid " + pid + ")" : "";
+        reject(new Error("Another " + purpose + " is running" + detail + "."));
+      });
+    };
+    server.once("error", failed);
+    const ready = () => {
+      server.off("error", failed);
+      server.unref();
+      resolve();
+    };
+    if (process.platform === "win32") server.listen("\\\\.\\pipe\\beauticode-lock-" + key, ready);
+    else if (process.platform === "linux") server.listen("\0beauticode-lock-" + key, ready);
+    else {
+      // Fallback for other platforms without abstract sockets.
+      const port = 20000 + Number.parseInt(key.slice(0, 8), 16) % 20000;
+      server.listen({ host: "127.0.0.1", port, exclusive: true }, ready);
+    }
+  });
+  return () => new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+// Commit the verified identity to the destination name BEFORE rename. This
+// also covers a crash before the first read of the displaced record. Keep
+// the 36-character shape recognized by earlier retired-record scanners.
+async function retirementKey(file: string, raw: string): Promise<string> {
+  const s = await fs.lstat(file, { bigint: true });
+  if (!s.isFile() || !s.ino) throw new Error("Unverified lock identity.");
+  return crypto.createHash("sha256")
+    .update([s.dev, s.ino, s.birthtimeNs, s.mtimeNs, s.size, ""].join(":"))
+    .update(raw).digest("hex").slice(0, 36);
+}
+
+// Called only while holding the kernel reservation. A pre-upgrade writer
+// still uses wx without the reservation and may have replaced our snapshot.
+// Check the displaced inode before disposal. Never restore over another file.
+async function retireObserved(file: string, observed: string, expectedKey?: string): Promise<boolean> {
+  const key = await retirementKey(file, observed);
+  if (expectedKey && key !== expectedKey) return false;
+  if (await fs.readFile(file, "utf8") !== observed) return false;
+  const moved = file + ".retired-" + key;
+  try { await fs.lstat(moved); return false; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  await fs.rename(file, moved);
+  const bytes = await fs.readFile(moved, "utf8").catch(() => null);
+  if (bytes !== observed || await retirementKey(moved, observed) !== key) {
+    // Both restoration paths are exclusive. If neither is available the
+    // retired marker must still block subsequent acquisitions.
+    try {
+      try { await fs.link(moved, file); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+        await fs.copyFile(moved, file, fs.constants.COPYFILE_EXCL);
+      }
+      await fs.unlink(moved);
+    } catch { /* Preserve the displaced owner's record for inspection. */ }
+    return false;
+  }
+  await fs.unlink(moved);
+  return true;
+}
+
+/** A host-specific PID/command check may have finished after a newer acquisition. */
+export async function removeStaleLockIfUnchanged(file: string, observed: string): Promise<boolean> {
+  const resolved = path.resolve(file);
+  const close = await reserve(resolved, "lock recovery").catch(() => null);
+  if (!close) return false;
+  try {
+    return await retireObserved(resolved, observed);
+  } catch {
+    return false;
+  } finally {
+    await close();
+  }
+}
+
 export async function acquireFileLock(
   filePath: string,
   opts: AcquireFileLockOptions = {},
 ): Promise<FileLockLease> {
   const resolved = path.resolve(filePath);
   await fs.mkdir(path.dirname(resolved), { recursive: true });
+  const close = await reserve(resolved, opts.purpose ?? "operation");
+  try {
+    const prefix = path.basename(resolved) + ".retired-";
+    for (const name of await fs.readdir(path.dirname(resolved))) {
+      if (!name.startsWith(prefix) || !/^[a-f0-9-]{36}$/i.test(name.slice(prefix.length))) continue;
+      const retired = path.join(path.dirname(resolved), name);
+      const info = await fs.lstat(retired);
+      if (!info.isFile()) throw new Error("Unverified retired lock.");
+      const key = name.slice(prefix.length);
+      if (info.size > 64 * 1024 && !/^[a-f0-9]{36}$/.test(key)) throw new Error("Unverified retired lock.");
+      const raw = await fs.readFile(retired, "utf8");
+      // Only retireObserved issues a key after a stale decision. Host probes
+      // may already have ruled out ownership despite a reused, live PID.
+      if (key === await retirementKey(retired, raw)) {
+        await fs.unlink(retired);
+        continue;
+      }
+      const pid = parseOwnerPid(raw);
+      if (!pid || isPidAlive(pid) || info.size > 64 * 1024) {
+        throw new Error("Another operation may be running (retired lock).");
+      }
+    }
+    const lease = await openLease(resolved, opts);
+    let releasing: Promise<void> | undefined;
+    return {
+      owner: lease.owner,
+      release() { return releasing ??= lease.release().finally(close); },
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function openLease(resolved: string, opts: AcquireFileLockOptions): Promise<FileLockLease> {
   const staleMs = Math.max(1_000, opts.staleMs ?? 120_000);
   const owner: FileLockOwner = {
     pid: process.pid,
@@ -110,11 +253,16 @@ export async function acquireFileLock(
     try {
       const handle = await fs.open(resolved, "wx", 0o600);
       try {
-        await handle.writeFile(`${JSON.stringify(owner, null, 2)}\n`, "utf8");
+        const record = { ...opts.metadata, ...owner };
+        await handle.writeFile(`${JSON.stringify(record, null, 2)}\n`, "utf8");
         await handle.sync();
       } catch (error) {
+        const original = await handle.stat({bigint:true}).catch(() => null);
         await handle.close().catch(() => {});
-        await fs.rm(resolved, { force: true }).catch(() => {});
+        const current = await fs.lstat(resolved, {bigint:true}).catch(() => null);
+        if (original?.ino && current?.ino === original.ino && current.dev === original.dev) {
+          await fs.rm(resolved, { force: true }).catch(() => {});
+        }
         throw error;
       }
 
@@ -151,17 +299,16 @@ export async function acquireFileLock(
       if (code !== "EEXIST") throw error;
     }
 
-    let raw = "";
+    let raw: string;
+    let key: string;
     let age = 0;
     try {
-      const [text, stat] = await Promise.all([
-        fs.readFile(resolved, "utf8"),
-        fs.stat(resolved),
-      ]);
-      raw = text;
-      age = Date.now() - stat.mtimeMs;
-    } catch {
-      continue;
+      raw = await fs.readFile(resolved, "utf8");
+      key = await retirementKey(resolved, raw);
+      age = Date.now() - (await fs.stat(resolved)).mtimeMs;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
     }
     const existing = parseOwner(raw);
     const existingPid = parseOwnerPid(raw);
@@ -176,17 +323,8 @@ export async function acquireFileLock(
       );
     }
 
-    const quarantine = `${resolved}.stale-${process.pid}-${crypto.randomUUID()}`;
-    try {
-      await fs.rename(resolved, quarantine);
-      const movedRaw = await fs.readFile(quarantine, "utf8").catch(() => "");
-      if (movedRaw !== raw) {
-        await fs.rename(quarantine, resolved).catch(() => {});
-        continue;
-      }
-      await fs.rm(quarantine, { force: true });
-    } catch {
-      await fs.rm(quarantine, { force: true }).catch(() => {});
+    if (!await retireObserved(resolved, raw, key)) {
+      throw new Error("Another " + (opts.purpose ?? "operation") + " is running.");
     }
   }
   throw new Error(`Could not acquire ${opts.purpose ?? "file"} lock.`);

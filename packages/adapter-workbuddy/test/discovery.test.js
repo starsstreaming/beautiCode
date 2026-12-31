@@ -117,6 +117,24 @@ test("Windows WorkBuddy counts its desktop process without stdio and prewarm hel
   assert.equal(isMain("--disable-warning --stdio"), false);
   assert.equal(isMain("--optimize-for-size --prewarm --prewarm-id=a"), false);
   assert.equal(isMain('"E:\\Projects\\test --stdio flag" --user-data-dir=profile'), true);
+  assert.equal(
+    isWorkBuddyMainProcess(
+      '"D:\\Users\\workbuddy\\versions\\5.13.2\\WorkBuddy-app.exe"',
+      "WorkBuddy-app.exe",
+      "D:\\Users\\workbuddy\\versions\\5.13.2\\WorkBuddy-app.exe",
+      "win32",
+    ),
+    true,
+  );
+  assert.equal(
+    isWorkBuddyMainProcess(
+      '"D:\\Users\\workbuddy\\versions\\5.13.2\\WorkBuddy-app.exe" --stdio',
+      "WorkBuddy-app.exe",
+      "D:\\Users\\workbuddy\\versions\\5.13.2\\WorkBuddy-app.exe",
+      "win32",
+    ),
+    false,
+  );
 });
 
 test("macOS ps elapsed time is parsed without Linux etimes", () => {
