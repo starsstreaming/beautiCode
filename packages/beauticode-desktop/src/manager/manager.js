@@ -1,7 +1,7 @@
 import { byId, parseTags } from './manager-format.js';
 import { stopPreviews } from './manager-preview.js';
 import { createCard, renderStorage } from './manager-list.js';
-import { clearDetailDrafts, reconcileDetailDrafts, renderDetail } from './manager-detail.js';
+import { beginDetailWrite, endDetailWrite, clearDetailDrafts, reconcileDetailDrafts, renderDetail } from './manager-detail.js';
 
 const elements = {
   host: byId('host-label'),
@@ -174,13 +174,14 @@ function lockDetailActions() {
   for (const button of document.querySelectorAll('#detail-panel .detail-actions button')) button.disabled = true;
 }
 
-function clearCommittedDrafts(action, ids, options) {
-  if (options.committedFields) clearDetailDrafts(ids, options.committedFields);
-  else if (action === 'delete') clearDetailDrafts(ids);
+function clearCommittedDrafts(action, ids, options, themes) {
+  if (options.committedFields) clearDetailDrafts(ids, options.committedFields, themes);
+  else if (action === 'delete') clearDetailDrafts(ids, undefined, [], true);
 }
 
 async function changeLibrary(action, ids, patch, options = {}) {
   if (state.loading || state.refreshRequired) return false;
+  beginDetailWrite(ids, state.themes, patch);
   setBusy(true, options.status || '正在提交修改…');
   try {
     const response = await fetch('./change', {
@@ -201,7 +202,8 @@ async function changeLibrary(action, ids, patch, options = {}) {
     }
     if (payload?.committed && payload.refreshFailed) {
       clearCommittedDrafts(action, ids, options);
-      return requireRefresh('修改已保存，但列表刷新失败。请刷新查看结果，无需重复提交。', false);
+      const cleanup = payload.cleanupPending ? '临时备份未能清理。' : '';
+      return requireRefresh('修改已保存，但列表刷新失败。' + cleanup + '请刷新查看结果，无需重复提交。', false);
     }
     if (!response.ok && payload?.error) {
       setBanner(`操作失败：${payload.error}`, 'error');
@@ -211,7 +213,7 @@ async function changeLibrary(action, ids, patch, options = {}) {
     if (!response.ok || !Array.isArray(payload?.themes)) {
       return requireRefresh('提交结果不确定，请先刷新核对。', true);
     }
-    clearCommittedDrafts(action, ids, options);
+    clearCommittedDrafts(action, ids, options, payload.themes);
     showLibrary(payload);
     setBanner(payload.cleanupPending ? '主题已启用，临时备份未能清理，无需重复启用。' : (options.success || ''),
       payload.cleanupPending ? 'warning' : (options.success ? 'success' : ''));
@@ -220,6 +222,7 @@ async function changeLibrary(action, ids, patch, options = {}) {
   } catch {
     return requireRefresh('提交结果不确定，请先刷新核对。', true);
   } finally {
+    endDetailWrite();
     setBusy(false);
   }
 }

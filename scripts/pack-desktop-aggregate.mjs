@@ -125,6 +125,10 @@ async function copyDesktopRuntime(destRoot) {
 async function copyWorkbuddyRuntime(destRoot) {
   const workbuddy = path.join(destRoot, "runtime", "workbuddy");
   await copyText(
+    path.join(sourceRoot, "src", "windows-host-install.mjs"),
+    path.join(workbuddy, "packages", "beauticode-desktop", "src", "windows-host-install.mjs"),
+  );
+  await copyText(
     path.join(repoRoot, "scripts", "wb-cdp-runner.mjs"),
     path.join(workbuddy, "scripts", "wb-cdp-runner.mjs"),
     rewriteWorkbuddyRunner,

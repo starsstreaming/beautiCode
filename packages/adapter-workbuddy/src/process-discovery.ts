@@ -36,10 +36,11 @@ export function isWorkBuddyMainProcess(
     // executable as the desktop process, without Electron's --type flag.
     const args = commandLine.match(/"[^"]*"|[^\s"]+/g)?.slice(1) ?? [];
     if (args.some(arg => /^--(?:stdio|prewarm-id)(?:=|$)/.test(arg))) return false;
-    return (
-      name.toLowerCase() === "workbuddy.exe" &&
-      path.win32.basename(executable).toLowerCase() === "workbuddy.exe"
-    );
+    const isWorkBuddyExe = (file: string) => {
+      const lower = file.toLowerCase();
+      return lower === "workbuddy.exe" || lower === "workbuddy-app.exe";
+    };
+    return isWorkBuddyExe(name) && isWorkBuddyExe(path.win32.basename(executable));
   }
   if (platform === "darwin") {
     return /\/WorkBuddy\.app\/Contents\/MacOS\/(?:Electron|WorkBuddy)$/i.test(
@@ -69,7 +70,7 @@ async function scanWindowsWorkBuddyProcesses(): Promise<WorkBuddyProcess[]> {
     "$cmd=$_.CommandLine;",
     "if(-not $cmd){return};",
     "if($cmd -match '\\s--type='){return};",
-    "if($_.Name -ine 'WorkBuddy.exe'){return};",
+    "if($_.Name -ine 'WorkBuddy.exe' -and $_.Name -ine 'WorkBuddy-app.exe'){return};",
     "$created=0;",
     "try{$created=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}catch{};",
     "$o=@{pid=$_.ProcessId;name=$_.Name;exe=$_.ExecutablePath;cmd=$cmd;created=$created};",
