@@ -360,12 +360,15 @@ export async function activateStableRuntime(runtime, options = {}) {
   if (launcher.endsWith(".sh")) {
     const node = options.nodePath ? { path: options.nodePath } : await resolveNodeExecutable({ stableRoot: runtime.hostRoot });
     await atomicWrite(launcher, renderRuntimeLauncherSh({ host, startupLogPath: options.startupLogPath, nodePath: node.path }));
+    options.onPublished?.(launcher);
     await fsp.chmod(launcher, 0o755);
   } else {
     await atomicWrite(launcher, renderRuntimeLauncherPs1({ host, startupLogPath: options.startupLogPath }));
+    options.onPublished?.(launcher);
   }
   await atomicWrite(path.join(runtime.activeRoot, '.beauticode-owned-runtime.json'), JSON.stringify({ schema: RUNTIME_SCHEMA, host, version }));
   await atomicWrite(pointerPath, `${JSON.stringify({ schema: RUNTIME_SCHEMA, host: String(host).toLowerCase(), version, entrypoint }, null, 2)}\n`);
+  options.onPublished?.(pointerPath);
   await pruneStableRuntime(runtime, { previousVersion: previous?.version, ...options }).catch(() => {});
   return runtime;
 }

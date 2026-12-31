@@ -219,3 +219,20 @@ test("Codex install and pack entries use the watchdog and atomic refresh", async
   assert.match(pack, /codex-watchdog\.mjs/);
   assert.match(pack, /lifecycle\.mjs/);
 });
+
+test("injector lock recovery preserves the live helper's Linux argv without display-string round trips", async(t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bc-argv-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const helperHome = path.join(dir, 'Design "A" Team');
+  const file = path.join(dir, "hosts", "codex", "injector.lock");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const raw = lock(530);
+  await fs.writeFile(file, raw);
+  const argv = ["/usr/bin/node", path.join(helperHome, "watch-host.mjs")];
+  const commandLine = argv.map((item) => /\s/.test(item) ? '"' + item + '"' : item).join(" ");
+  assert.equal(await recoverStaleCodexLock(file, helperHome, {
+    pidAlive: () => true, platform: "linux",
+    inspectProcess: async () => ({ found: true, executablePath: argv[0], commandLine, argv }),
+  }), false);
+  assert.equal(await fs.readFile(file, "utf8"), raw);
+});
