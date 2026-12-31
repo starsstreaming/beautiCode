@@ -27,3 +27,21 @@ test("an exited browser fails immediately without querying another process", asy
     read: async () => assert.fail("unexpected lookup"),
   }), /exit=1, waiting for DevToolsActivePort/);
 });
+
+test("malformed rows cannot hide the isolated browser's valid page", async () => {
+  const page = "ws://127.0.0.1:41234/devtools/page/good";
+  const child = { exitCode: null };
+  const result = await pageForProfile("fixture", child, {
+    read: async () => "41234\n/devtools/browser/test",
+    request: async () => {
+      child.exitCode = 0; // Only provide one target snapshot.
+      return Response.json([
+        null,
+        { type: "page", webSocketDebuggerUrl: "invalid" },
+        { type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:41234/devtools/page/" },
+        { type: "page", webSocketDebuggerUrl: page },
+      ]);
+    },
+  });
+  assert.equal(result, page);
+});
