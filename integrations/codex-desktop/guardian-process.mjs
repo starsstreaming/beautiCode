@@ -29,15 +29,15 @@ export function buildWindowsGuardianProcessRowsScript(extraNames = []) {
   const safeExtras = [...new Set(
     (Array.isArray(extraNames) ? extraNames : [])
       .map((name) => String(name || "").trim().replace(/\.exe$/i, ""))
-      .filter((name) => name && /^[A-Za-z0-9._-]+$/.test(name) && !NODE_EXE_RE.test(name) && !POWERSHELL_EXE_RE.test(name)),
-  )].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      .filter((name) => name && !NODE_EXE_RE.test(name) && !POWERSHELL_EXE_RE.test(name)),
+  )].map((name) => name.replaceAll("'", "''").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const extraAlt = safeExtras.length ? `|${safeExtras.join("|")}` : "";
   return [
     "$ErrorActionPreference='Stop'",
     "$OutputEncoding=[Text.UTF8Encoding]::new($false)",
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$p=Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node(-v[0-9.]+(-[0-9a-f]+)?)?|powershell|pwsh${extraAlt})(\\.exe)?$' }`,
-    "@($p | ForEach-Object { $c=0; try{$c=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}catch{}; @{ProcessId=[int]$_.ProcessId;Name=[string]$_.Name;ExecutablePath=[string]$_.ExecutablePath;CommandLine=[string]$_.CommandLine;CreatedAtMs=$c} }) | ConvertTo-Json -Compress",
+    "ConvertTo-Json -Compress -InputObject @($p | ForEach-Object { $c=0; try{$c=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}catch{}; @{ProcessId=[int]$_.ProcessId;Name=[string]$_.Name;ExecutablePath=[string]$_.ExecutablePath;CommandLine=[string]$_.CommandLine;CreatedAtMs=$c} })",
   ].join("; ");
 }
 
@@ -54,12 +54,15 @@ function windowsGuardianProcessRows(roots = [], env = process.env) {
       maxBuffer: 2 * 1024 * 1024,
     },
   ).trim();
-  if (!raw) return [];
   if (!raw.startsWith("[") && !raw.startsWith("{")) {
     throw new Error("invalid-process-enumeration");
   }
   const parsed = JSON.parse(raw);
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  if (rows.some(row => !Number.isInteger(row?.ProcessId) || row.ProcessId <= 0)) {
+    throw new Error("invalid-process-enumeration");
+  }
+  return rows;
 }
 
 function defaultListProcessRows(platform = process.platform, roots = [], env = process.env) {
