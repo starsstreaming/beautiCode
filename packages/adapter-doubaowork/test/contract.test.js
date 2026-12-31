@@ -151,3 +151,19 @@ test("Doubao Work keeps background controls in settings and plates native until 
   assert.match(source, /CFG\.surfaceBaseVariable\+',#1f1f1f\)/);
   assert.doesNotMatch(source, /skill-page-item-more/);
 });
+
+test("the actual Doubao Work spec leaves an already-open non-CDP client untouched", async () => {
+  const {repairDesktopProcess} = await import("@beauticode/adapter-desktop-cdp");
+  const row = {pid: 42, name: "DoubaoWork.exe", executablePath: customPath,
+    commandLine: '"' + customPath + '"', port: null, createdAtMs: 1000};
+  const actions = [];
+  const result = await repairDesktopProcess(DOUBAOWORK_CDP_SPEC, row, undefined, {
+    now: () => 1001,
+    listProcesses: async () => { actions.push("enumerate"); return []; },
+    terminate: async () => { throw new Error("unexpected stop"); },
+    forceTerminate: async () => { throw new Error("unexpected force stop"); },
+    launch: async () => { throw new Error("unexpected launch"); },
+  });
+  assert.equal(result, "deferred");
+  assert.deepEqual(actions, []);
+});

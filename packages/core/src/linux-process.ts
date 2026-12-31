@@ -89,17 +89,33 @@ export function readLinuxProcess(pid: number, procRoot = "/proc"): LinuxProcessI
 export function listLinuxProcesses(
   filter: (info: LinuxProcessInfo) => boolean = () => true,
   procRoot = "/proc",
+  strict = false,
 ): LinuxProcessInfo[] {
   let entries: string[];
   try {
     entries = fs.readdirSync(procRoot);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
   const out: LinuxProcessInfo[] = [];
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const info = readLinuxProcess(Number(entry), procRoot);
+    // An exited PID may disappear after readdir. Do not convert an
+    // unreadable live process of this user into a confirmed empty snapshot.
+    if (strict && (!info || (info.argv.length && (!info.executablePath || !info.createdAtMs)))) {
+      const dir = path.join(procRoot, entry);
+      let stat;
+      try { stat = fs.statSync(dir); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      if (!process.getuid || stat.uid === process.getuid()) {
+        throw new Error("Incomplete Linux process snapshot");
+      }
+    }
     if (info && filter(info)) out.push(info);
   }
   return out;

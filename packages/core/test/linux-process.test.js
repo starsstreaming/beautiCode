@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { joinLinuxCommandLine, parseLinuxProcStat, readLinuxProcess, selectLinuxMainProcesses } from "../dist/index.js";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { listLinuxProcesses, joinLinuxCommandLine, parseLinuxProcStat, readLinuxProcess, selectLinuxMainProcesses } from "../dist/index.js";
 
 test("parses /proc stat with spaces and parentheses in comm", () => {
   const parsed = parseLinuxProcStat(`123 (Web (Content) x) ${["S", "45", ...Array(17).fill("0"), "98765", "0"].join(" ")}`);
@@ -29,4 +32,18 @@ test("reads the current process", { skip: process.platform !== "linux" }, () => 
   assert.equal(self?.pid, process.pid);
   assert.equal(self?.executablePath, process.execPath);
   assert.ok(Math.abs((self?.createdAtMs ?? 0) - (Date.now() - process.uptime() * 1000)) < 2_000);
+});
+
+test("strict Linux snapshots distinguish access failure, incomplete rows and an empty directory", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bc-proc-snapshot-"));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const root = path.join(dir, "proc");
+  assert.deepEqual(listLinuxProcesses(undefined, root), []);
+  assert.throws(() => listLinuxProcesses(undefined, root, true), {code:"ENOENT"});
+  fs.mkdirSync(root);
+  assert.deepEqual(listLinuxProcesses(undefined, root, true), []);
+  fs.mkdirSync(path.join(root, "123"));
+  fs.writeFileSync(path.join(root, "123", "stat"), "incomplete");
+  assert.throws(() => listLinuxProcesses(undefined, root, true), /snapshot/);
+  assert.deepEqual(listLinuxProcesses(undefined, root), []);
 });

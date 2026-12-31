@@ -111,6 +111,8 @@ export interface DesktopCdpHostSpec {
   repairSuppressionMs?: number;
   /** When false, attach to existing CDP sessions or use explicit quick launch. */
   startupRepair?: boolean;
+  /** Recheck the observed installation immediately before a repair action. */
+  canRepairExecutable?: (executable: string) => boolean;
   /** Host-specific delay after the old process tree exits and before relaunch. */
   restartDelayMs?: number;
   /** Minimum distance between the popup and the host window's top chrome. */
@@ -164,6 +166,8 @@ export interface DesktopTarget {
 }
 
 export interface DesktopProcess {
+  /** Kernel argv is authoritative on Linux. */
+  argv?: readonly string[];
   pid: number;
   name: string;
   executablePath: string;
