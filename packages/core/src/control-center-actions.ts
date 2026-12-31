@@ -313,7 +313,13 @@ root.addEventListener("click", (ev) => {
   const relinkBtn = ev.target.closest("[data-bcc-relink]");
   if (relinkBtn) {
     void runBusy("请选择新的本地壁纸文件…", async () => {
-      const res = await callRpc("relink", { host: relinkBtn.dataset.bccHost, themeId: relinkBtn.dataset.bccRelink, kind: relinkBtn.dataset.bccKind }, 0);
+      let res;
+      try {
+        res = await callRpc("relink", { host: relinkBtn.dataset.bccHost, themeId: relinkBtn.dataset.bccRelink, kind: relinkBtn.dataset.bccKind }, 0);
+      } catch (error) {
+        await loadLibrary().catch(() => {});
+        throw error;
+      }
       if (res?.cancelled) {
         setToast(res.message || "已取消重新关联。");
         return;

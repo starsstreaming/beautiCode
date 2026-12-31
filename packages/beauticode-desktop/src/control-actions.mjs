@@ -332,9 +332,11 @@ export async function executeRepairAction(request, deps = {}) {
       return { ok: true, action, host, cancelled: true, message: "已取消选择壁纸文件。" };
     }
     const store = openStore(host);
-    await (deps.relinkTheme || relink)(store, host, { ids: [id], file: picked.path, confirm: true });
+    const result = await (deps.relinkTheme || relink)(store, host, { ids: [id], file: picked.path, confirm: true });
     const diagnosis = await diagnose();
-    return { ok: true, action, host, relinked: true, message: "已重新关联新壁纸文件并修复主题。", diagnosis };
+    const reapplyRequired = result?.changes?.some(item => item.id === id && item.reapplyRequired) === true;
+    return { ok: true, action, host, relinked: true, reapplyRequired, diagnosis,
+      message: reapplyRequired ? "已更新主题文件，请在对应客户端重新应用。" : "已重新关联壁纸文件。" };
   }
 
   if (action === "recover") {

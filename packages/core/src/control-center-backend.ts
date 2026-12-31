@@ -304,7 +304,7 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
         }
         const desktop = await getDesktopModules();
         if (!desktop) return { ok: false, error: "未检测到 beauticode-desktop 模块，暂无法重新关联。" };
-        return await desktop.executeRepairAction({
+        const result = await desktop.executeRepairAction({
           action: "pick-relink",
           host: targetHost,
           id: themeId,
@@ -313,6 +313,13 @@ export function createControlCenterBackend(adapter: ControlCenterHostAdapter) {
           ...profileDependencies(desktop, targetHost),
           ...(targetHost === adapter.host && pickMedia ? { pickMedia } : {}),
         });
+        if (result.ok !== true || !result.reapplyRequired || targetHost !== adapter.host) return result;
+        // The saved file has already changed. Retrying uses Apply, not another picker.
+        try {
+          const applied = await adapter.applyCurrentHostTheme({ themeId });
+          if (applied.ok) return { ...result, reapplyRequired: false, message: "已重新关联并应用当前壁纸。" };
+        } catch { /* A disconnected client can retry from its library. */ }
+        return { ...result, ok: false, error: "主题文件已更新，但当前壁纸加载失败。请在主题库中重新应用。" };
       }
 
       if (action === "snapshots") {

@@ -73,6 +73,7 @@ for (const action of ["relink", "backup"]) {
     }
     await fs.rename(src, fresh);
     const backend = createControlCenterBackend({ host, dataRoot,
+      applyCurrentHostTheme: async ({themeId}) => { assert.equal(themeId, target); return {ok:true}; },
       pickMedia: async () => ({cancelled:false,path:fresh}),
       loadDesktopModules: async () => ({
         openLibrary,
