@@ -27,7 +27,7 @@ const messages = {
 };
 
 const states = ["not-installed", "waiting-for-launch", "guardian-not-ready", "host-ambiguous",
-  "cdp-missing", "entry-missing", "partial-injection", "host-ui-updated", "host-startup-failed", "anchor-text-mismatch",
+  "cdp-missing", "entry-missing", "partial-injection", "host-ui-updated", "host-starting", "host-startup-failed", "anchor-text-mismatch",
   "ready", "no-background", "media-not-ready", "presentation-unverified", "injected-but-occluded",
   "probe-failed", "probe-invalid-response", "probe-timeout", "not-checked", "plugin-wired", "conflict"];
 const allowed = (value, values) => values.includes(value) ? value : "unknown";
@@ -67,6 +67,7 @@ export function classifyDoctor(e) {
   if (e.cdp === "wrong-host") return "UNVERIFIED";
   if (e.state === "cdp-missing" || e.cdp === "missing") return "STARTING";
   if (e.cdp !== "connected") return "UNVERIFIED";
+  if (e.state === "host-starting") return "STARTING";
   if (e.state === "host-startup-failed") return "HOST_STARTUP_FAILED";
   if (["host-ui-updated", "anchor-text-mismatch"].includes(e.state) || e.anchor === false) return "UI_CHANGED";
   if (["entry-missing", "partial-injection"].includes(e.state) || ["not-mounted", "offscreen"].includes(e.entry) ||

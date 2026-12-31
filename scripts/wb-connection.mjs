@@ -20,17 +20,26 @@ async function fetchTargets(port) {
   if (list.length > 500) throw new Error('/json/list exceeded target count safety cap');
   return list;
 }
-function openWs(wsUrl, openTimeoutMs = 0) {
+function openWs(wsUrl, openTimeoutMs = 10_000) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     let id = 0;
     const pending = new Map();
     const handlers = [];
     const send = (method, params = {}, timeoutMs = 0) => new Promise((res, rej) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rej(new Error('CDP WebSocket disconnected'));
+        return;
+      }
       const i = ++id;
       const timer = timeoutMs ? setTimeout(() => { pending.delete(i); rej(new Error('CDP command timed out')); }, timeoutMs) : null;
       pending.set(i, { res, rej, timer });
-      ws.send(JSON.stringify({ id: i, method, params }));
+      try { ws.send(JSON.stringify({ id: i, method, params })); }
+      catch (error) {
+        pending.delete(i);
+        if (timer) clearTimeout(timer);
+        rej(error);
+      }
     });
     ws.addEventListener('message', (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
@@ -55,6 +64,8 @@ function openWs(wsUrl, openTimeoutMs = 0) {
       reject(new Error(`WS error: ${detail || 'connection failed'}`));
     }, { once: true });
     ws.addEventListener('close', () => {
+      if (openTimer) clearTimeout(openTimer);
+      reject(new Error('CDP WebSocket closed before open'));
       for (const p of pending.values()) { if (p.timer) clearTimeout(p.timer); p.rej(new Error('CDP WebSocket disconnected')); }
       pending.clear();
     });
@@ -77,6 +88,7 @@ export async function withWorkBuddyConnection({
   const c = await open(assertLoopbackDebuggerUrl(page.webSocketDebuggerUrl, port));
   try {
     if (!clean) await probe(expression => evaluate(c, expression, 2_000));
+    if (c.ws && c.ws.readyState !== WebSocket.OPEN) throw new Error('CDP WebSocket disconnected');
     return await run(c);
   } finally {
     c.close();

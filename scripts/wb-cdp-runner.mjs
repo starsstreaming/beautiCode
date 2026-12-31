@@ -336,7 +336,9 @@ async function runConnected(c) {
   log.info('守护运行中（1.5s 轮询 + 150ms 取件轮询 + 断线重连）；Ctrl+C 清理并退出');
 
   await new Promise((resolve, reject) => {
-    c.ws.addEventListener('close', () => reject(Object.assign(new Error('ws-closed'), { code: 'WS_CLOSED' })));
+    const closed = () => reject(Object.assign(new Error('ws-closed'), { code: 'WS_CLOSED' }));
+    if (c.ws.readyState !== WebSocket.OPEN) closed();
+    else c.ws.addEventListener('close', closed, { once: true });
   });
 }
 

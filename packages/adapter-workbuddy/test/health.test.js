@@ -118,3 +118,25 @@ test("a visible 5.13 startup failure takes precedence over an injected, loaded i
   renderer.document.elementFromPoint = () => null;
   assert.equal((await probeHealth({}, 1, renderer)).state, "presentation-unverified");
 });
+
+test("the full-screen startup splash vetoes a stale injected entry", async () => {
+  const bounds = { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 };
+  const image = { tagName: "IMG", complete: true, naturalWidth: 800, getBoundingClientRect: () => bounds };
+  const splash = { getBoundingClientRect: () => bounds };
+  const renderer = {
+    innerWidth: 800, innerHeight: 600,
+    document: {
+      body: { children: [splash] }, readyState: "complete",
+      getElementById: () => ({ querySelector: () => image }), querySelector: () => ({}),
+      querySelectorAll: () => [], elementFromPoint: () => splash,
+    },
+    getComputedStyle: el => el === splash ? { position: "fixed", zIndex: "99999" }
+      : { visibility: "visible", opacity: "1" },
+  };
+  const blocked = await probeHealth({}, 1, renderer);
+  assert.equal(blocked.state, "host-starting");
+  assert.equal(blocked.entry, true);
+  renderer.document.body.children = [];
+  renderer.document.elementFromPoint = () => null;
+  assert.equal((await probeHealth({}, 1, renderer)).state, "presentation-unverified");
+});

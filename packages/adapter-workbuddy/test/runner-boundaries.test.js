@@ -76,3 +76,33 @@ test("the media allowlist preserves uppercase image and video paths and rejects 
   await assert.rejects(gallery.validateLocalMedia(path.join(root, "fixture.png.tmp")), /不支持的媒体格式/);
   assert.deepEqual(calls, ["image", "video"]);
 });
+
+test("closing the websocket before open rejects the pending connection", async t => {
+  const original = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = original; });
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event("close")));
+    }
+  };
+  const pending = withWorkBuddyConnection({
+    port: 9335, targets: async () => [{}], pickWorkBuddyTarget: rows => rows[0],
+    assertLoopbackDebuggerUrl: () => "fixture", run: () => assert.fail("unexpected session"),
+  });
+  await assert.rejects(Promise.race([pending, new Promise(resolve => setImmediate(resolve))]), /closed before open/);
+});
+
+test("a page closed during the workspace probe cannot enter the injection callback", async () => {
+  let runs = 0;
+  const socket = { readyState: WebSocket.OPEN };
+  const pending = withWorkBuddyConnection({
+    port: 9335, targets: async () => [{}], pickWorkBuddyTarget: rows => rows[0],
+    assertLoopbackDebuggerUrl: () => "fixture",
+    open: async () => ({ ws: socket, close() {} }),
+    probe: async () => { socket.readyState = WebSocket.CLOSED; },
+    run: async () => { runs++; },
+  });
+  await assert.rejects(pending, /disconnected/);
+  assert.equal(runs, 0);
+});

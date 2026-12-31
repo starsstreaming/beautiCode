@@ -8,5 +8,6 @@ test("Doctor reports a blocked WorkBuddy host even when the background is visibl
     runtime: "matched", theme: "present", anchor: true, entry: true, style: true, stage: true,
     selected: true, media: true, mediaVisible: true, occluded: false, unverifiable: false };
   assert.equal(classifyDoctor(evidence), "HOST_STARTUP_FAILED");
+  assert.equal(classifyDoctor({ ...evidence, state: "host-starting" }), "STARTING");
   assert.equal(classifyDoctor({ ...evidence, state: "presentation-unverified" }), "OK");
 });
