@@ -210,6 +210,14 @@ html[data-bc-bg-blur="true"] #beauticode-bg-stage .beauticode-media-slot video{
 }
 @media (prefers-reduced-motion:reduce){#beauticode-bg-stage .beauticode-media-slot,#beauticode-bg-stage .beauticode-media-slot img,#beauticode-bg-stage .beauticode-media-slot video{transition:none!important}}
 html[data-bc-active="true"] #root{position:relative;z-index:1;background:transparent!important}
+/* On Windows Desktop, DSH paints the outer grid shell, its titlebar
+   pseudo-element, and the column wrappers on top of the inner sidebar and
+   conversation roots. Stacked semi-transparent layers compound to >96% opacity
+   in active sessions and erase the wallpaper; flatten the redundant outer
+   shells so only the inner surfaces paint once (matching macOS). */
+html[data-bc-active="true"][data-windows-titlebar] #root > div:not([data-global-panel]):not([data-bc-material-root]):not([data-bc-material-layer]):not([data-shell-overlay]):not([role]):not([aria-modal="true"]):not([id^="beauticode-"]),
+html[data-bc-active="true"][data-windows-titlebar] #root > div:not([data-global-panel]):not([data-bc-material-root]):not([data-bc-material-layer]):not([data-shell-overlay]):not([role]):not([aria-modal="true"]):not([id^="beauticode-"])::before,
+html[data-bc-active="true"][data-windows-titlebar] #root > div:not([data-global-panel]):not([data-bc-material-root]):not([data-bc-material-layer]):not([data-shell-overlay]):not([role]):not([aria-modal="true"]):not([id^="beauticode-"]) > div:not([data-global-panel]):not([data-bc-material-root]):not([data-bc-material-layer]):not([data-shell-overlay]):not([role]):not([aria-modal="true"]):not([id^="beauticode-"]){background:transparent!important}
 /* Preserve DSH's native fading scroll bodies; hiding them causes the
    ResizeObserver to alternate content between visible and zero height (#87). */
 html[data-bc-fish="true"] #root{opacity:0!important;visibility:hidden!important;pointer-events:none!important}

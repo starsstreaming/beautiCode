@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 /** Files + installer wiring are installation evidence, never a live UI handshake. */
 export function inspectDshInstallation({ home, env, exists = fs.existsSync, readFile = fs.readFileSync }) {
   const root = env.DSH_HOME || path.join(home, '.dsh');
-  const profiles = [root, path.join(root, 'profiles', 'web')];
+  const profiles = [root, path.join(root, 'profiles', 'web'), path.join(root, 'profiles', 'desktop')];
   for (const profile of profiles) {
     let profilePatch = '';
     try { profilePatch = readFile(path.join(profile, 'cordis.patch.yml'), 'utf8'); }
@@ -30,7 +30,7 @@ export function inspectDshInstallation({ home, env, exists = fs.existsSync, read
     }
     for (const patch of patches) try {
       // Only recognize the installer's active insert record. Unknown wiring is not proof.
-      const lines = patch.split(/\r?\n/);
+      const lines = patch.replace(/^\uFEFF/, '').split(/\r?\n/);
       const rootLine = lines.find(line => line.trim() && !line.trimStart().startsWith('#') && !/^(?:---(?:\s|$)|%)/.test(line));
       const indent = rootLine?.match(/^([ \t]*)-[ \t]+/)?.[1];
       if (indent === undefined) continue;
@@ -44,7 +44,8 @@ export function inspectDshInstallation({ home, env, exists = fs.existsSync, read
         if (!/^[ \t]*-[ \t]*id:[ \t]*beauticode-bridge[ \t]*(?:#[^\n]*)?(?:\n|$)/.test(record)) continue;
         const block = record.split(/^\S/m)[0];
         if (/^\s*(?:disabled:\s*true|enabled:\s*false)/m.test(block)) continue;
-        if (!/^\s*inject:\s*\[webServer\]\s*$/m.test(block)) continue;
+        // DSH's settings writer normalizes flow sequences to [ webServer ].
+        if (!/^[ \t]*inject:[ \t]*\[[ \t]*webServer[ \t]*\][ \t]*\r?$/m.test(block)) continue;
         const name = /^\s*name:\s*['"]?([^'"\r\n]+?)['"]?\s*$/m.exec(block)?.[1];
         let entry;
         if (name === 'beauticode-dsh') entry = path.join(profile, 'node_modules', name, 'index.mjs');

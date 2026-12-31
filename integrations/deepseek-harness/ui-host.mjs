@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { createBeauticodeActions } from "./agent.mjs";
 import { callDshControl } from "./control-client.mjs";
 import { createGalleryHandlers, resolveConfiguredSkinCenterUrl } from "./gallery-host.mjs";
@@ -319,22 +320,20 @@ export function safeLoopbackHttpOrigin(value) {
   }
 }
 
-async function canReachBridge(baseUrl) {
+async function canReachBridge(baseUrl, signal) {
   const origin = safeLoopbackHttpOrigin(
     typeof baseUrl === "string" && baseUrl ? baseUrl : "http://127.0.0.1:3080",
   );
   if (!origin) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 800);
   try {
     const response = await fetch(new URL("__beauticode/version", origin), {
-      signal: controller.signal,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(800)]),
+      redirect: "error",
     });
+    await response.body?.cancel().catch(() => {});
     return response.ok;
   } catch {
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -350,8 +349,10 @@ export function createBeauticodeUi({
   now: injectedNow,
   selectionTtlMs = SELECTION_TTL_MS,
 }) {
+  const lifetime = new AbortController();
   const options = {
     dataRoot,
+    signal: lifetime.signal,
     get baseUrl() {
       if (typeof getBaseUrl === "function") return getBaseUrl();
       return baseUrl;
@@ -367,6 +368,7 @@ export function createBeauticodeUi({
   const now = typeof injectedNow === "function" ? injectedNow : Date.now;
   const pendingSelections = new Map();
   let restoreStarted = false;
+  let restoreTask = Promise.resolve();
   let pickerBusy = false;
   let activePickerAbort = null;
   let activePickerResponse = null;
@@ -406,8 +408,12 @@ export function createBeauticodeUi({
     };
   }
 
+  const restoreController = new AbortController();
   async function restoreOnce() {
-    if (await hasLiveTray(dataRoot)) {
+    if (disposed) return;
+    const tray = await hasLiveTray(dataRoot);
+    if (disposed) return;
+    if (tray) {
       return callDshControl(dataRoot, {
         method: "POST",
         path: "/reapply",
@@ -415,8 +421,23 @@ export function createBeauticodeUi({
         timeoutMs: REAPPLY_TIMEOUT_MS,
       });
     }
-    if (!(await canReachBridge(options.baseUrl))) return;
+    // The first event stream can arrive before the bridge is responsive.
+    // Retry only readiness probes, never a user action or an apply transaction.
+    const { signal } = restoreController;
+    let ready = false;
+    for (const pause of [0, 200, 600]) {
+      if (pause) await delay(pause, undefined, { signal });
+      if (disposed) return;
+      ready = await canReachBridge(options.baseUrl, signal);
+      if (ready) break;
+    }
+    if (disposed) return;
+    if (!ready) {
+      restoreStarted = false;
+      return;
+    }
     const resolved = await resolveApplyBackend(options);
+    if (disposed) return;
     if (resolved.kind === "tray") {
       return callDshControl(dataRoot, {
         method: "POST",
@@ -431,21 +452,24 @@ export function createBeauticodeUi({
   return {
     dispose() {
       disposed = true;
+      restoreController.abort();
       activePickerAbort?.abort();
       activePickerResponse?.destroy();
+      lifetime.abort();
       activePickerAbort = null;
       activePickerResponse = null;
       pickerBusy = false;
       pendingSelections.clear();
-      return stopInProcessSession(dataRoot);
+      // The restore can still be acquiring its session when the stream closes.
+      return restoreTask.then(() => stopInProcessSession(dataRoot));
     },
     scheduleRestore() {
-      if (restoreStarted) return;
+      if (disposed || restoreStarted) return;
       restoreStarted = true;
-      queueMicrotask(() => {
-        void restoreOnce().catch(() => {
-          restoreStarted = false;
-        });
+      restoreTask = Promise.resolve().then(() => {
+        if (!disposed) return restoreOnce();
+      }).catch(() => {
+        restoreStarted = false;
       });
     },
 
