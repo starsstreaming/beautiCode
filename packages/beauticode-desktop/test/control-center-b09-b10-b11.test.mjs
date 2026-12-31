@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
-import net from "node:net";
+import { controlCenterPage } from "../../core/test/control-center-page.js";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -22,82 +20,10 @@ const TINY_PNG = Buffer.from(
   "hex",
 );
 
-function findHeadlessBrowser() {
-  const candidates = [
-    process.env.BEAUTICODE_TEST_BROWSER,
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "/usr/bin/chromium",
-    "/usr/bin/google-chrome",
-  ];
-  return candidates.find((p) => p && fs.existsSync(p)) || null;
-}
 
 async function runInHeadlessBrowser(t, fnSource) {
-  const browser = findHeadlessBrowser();
-  if (!browser) {
-    t.skip("No headless Edge/Chromium binary found");
-    return null;
-  }
-  const profile = await fsp.mkdtemp(path.join(os.tmpdir(), "bc-b09-edge-"));
-  const port = await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      server.close(() => resolve(addr.port));
-    });
-  });
-  const child = spawn(
-    browser,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      ...(process.platform === "linux"
-        ? [
-            // Only isolated Linux CI fixtures need the runner-specific Chrome flags.
-            ...(process.env.GITHUB_ACTIONS === "true"
-              ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
-            "--disable-dev-shm-usage",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--disable-sync",
-            "--disable-crash-reporter",
-            "--no-pings",
-            "--mute-audio",
-          ]
-        : []),
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--window-size=1280,800",
-      "--remote-debugging-address=127.0.0.1",
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${profile}`,
-      "about:blank",
-    ],
-    { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
-  );
-  let stderr = "";
-  child.stderr?.setEncoding("utf8").on("data", (chunk) => {
-    if (stderr.length < 4096) stderr += chunk;
-  });
-  t.after(async () => {
-    try { child.kill(); } catch {}
-    await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});
-  });
-  let wsUrl = null;
-  const deadline = Date.now() + 25_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) break;
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const page = list.find((item) => item.type === "page");
-      if (page?.webSocketDebuggerUrl) { wsUrl = page.webSocketDebuggerUrl; break; }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert.ok(wsUrl, `Headless browser CDP endpoint must become ready (exit=${child.exitCode}, stderr=${stderr.trim().slice(0, 300)})`);
+  const wsUrl = await controlCenterPage(t, ["--window-size=1280,800"]);
+  if (!wsUrl) return null;
   const ws = new WebSocket(wsUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   t.after(() => { try { ws.close(); } catch {} });
