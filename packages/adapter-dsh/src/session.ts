@@ -1,3 +1,7 @@
+import { prepareSave } from "./session-save.js";
+import { needsBackgroundRestore } from "./watch-probe.js";
+import { SessionDisplay } from "./session-display.js";
+import { restoreBackground } from "./session-restore.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -5,13 +9,10 @@ import {
   BackgroundStore,
   MediaServerController,
   createSerialTaskQueue,
-  buildHostApplyPayload,
   defaultDataRoot,
   hostDataRoot,
   migrateLegacyDataRoot,
-  isLocalBackgroundSource,
   resolveSessionBundledThemes,
-  resolveBackgroundImagePath,
   type ApplyInput,
   type ApplyResult,
   type BackgroundTone,
@@ -73,9 +74,7 @@ export class DshSession implements HostSession {
   private onError: ((err: Error) => void) | null;
   private onStatus: ((msg: string) => void) | null;
   private lastWatchError = "";
-  private fishMode = false;
-  private videoMuted = true;
-  private backgroundTone: BackgroundTone = "auto";
+  private readonly display: SessionDisplay;
   private activeTheme: (Pick<SavedThemeInfo, "id" | "type"> & { generation: number }) | null = null;
   private readonly enqueueSwitch = createSerialTaskQueue();
   private lastProgressWriteAt = 0;
@@ -101,6 +100,7 @@ export class DshSession implements HostSession {
         ],
       }),
     });
+    this.display = new SessionDisplay(this.store, () => this.releaseLock && !this.closed ? this.host : null);
     this.media = new MediaServerController({
       enabled: true,
       trustedOrigins: dshTrustedOrigins(this.baseUrl),
@@ -233,68 +233,25 @@ export class DshSession implements HostSession {
         offline: false,
         reportBackgroundSwitch: true,
       });
-      const saved = { theme: null as SavedThemeInfo | null };
-      const result = await this.runTransaction((snapshotThemeId) => tx.run(
-        input,
-        themeName
-          ? {
-              snapshotThemeId,
-              beforeFinalize: async () => {
-                // Persist the initial seek so a restore before the periodic
-                // progress writer runs still resumes at the requested position.
-                let videoPositionSec: number | null = null;
-                if (input.type === "video") {
-                  if (this.host) {
-                    try {
-                      const position = await this.host.getPlaybackPosition();
-                      if (
-                        position.ok &&
-                        position.hasVideo &&
-                        Number.isFinite(position.currentTime)
-                      ) {
-                        videoPositionSec = position.currentTime;
-                      }
-                    } catch {
-                      /* fall back to input.startAt below */
-                    }
-                  }
-                  const startAt =
-                    typeof input.startAt === "number" && Number.isFinite(input.startAt)
-                      ? input.startAt
-                      : null;
-                  if (videoPositionSec == null && startAt != null) {
-                    videoPositionSec = Math.max(0, startAt);
-                  }
-                }
-                saved.theme = await this.store.saveCurrentTheme(themeName, {
-                  ...(videoPositionSec != null ? { videoPositionSec } : {}),
-                });
-              },
-              onRollback: async () => {
-                if (saved.theme) {
-                  await this.store.deleteSavedTheme(saved.theme.id);
-                }
-              },
-            }
-          : { snapshotThemeId },
-      ));
+      const { saved, run } = prepareSave(tx, input, this.store, this.host, themeName);
+      const result = await this.runTransaction(run);
       if (result.ok) {
         const id = saved.theme?.id ?? restoredId;
         this.bindTheme(id && input.type !== "clear" ? { id, type: input.type, generation: result.generation } : null);
         if (input.type === "clear") {
-          this.fishMode = false;
-        } else if (this.fishMode) {
+          this.display.fishMode = false;
+        } else if (this.display.fishMode) {
           await this.host.setFishMode(true).catch(() => null);
         }
-        if (!this.videoMuted || input.type === "video") {
-          await this.host.setMuted(this.videoMuted).catch(() => null);
+        if (!this.display.videoMuted || input.type === "video") {
+          await this.host.setMuted(this.display.videoMuted).catch(() => null);
         }
         if (input.type === "image" && input.effects?.preset === "infernal") {
-          this.backgroundTone = "dark";
+          this.display.backgroundTone = "dark";
         } else if (input.type === "image" && input.effects?.preset === "internal") {
-          this.backgroundTone = "light";
+          this.display.backgroundTone = "light";
         }
-        await this.host.setBackgroundTone(this.backgroundTone).catch(() => null);
+        await this.host.setBackgroundTone(this.display.backgroundTone).catch(() => null);
         if (result.backgroundChanged) {
           await this.host.signalStarInvitation(result.generation).catch((error: Error) => {
             this.onError?.(error);
@@ -323,99 +280,12 @@ export class DshSession implements HostSession {
       };
     }
     this.userBusy = true;
-    let stagedImage = null;
-    let stagedVideo = null;
     try {
-      const manifest = await this.store.readActiveManifest();
-      let resumeAt: number | null = null;
-      if (manifest.background?.type === "video") {
-        try {
-          const position = await this.host.getPlaybackPosition();
-          if (position.ok && position.hasVideo && Number.isFinite(position.currentTime)) {
-            resumeAt = Math.max(0, position.currentTime);
-          }
-        } catch {
-          /* Fall back to the bound saved theme below. */
-        }
-        if (resumeAt == null && this.activeTheme?.generation === manifest.generation) {
-          resumeAt = await this.store.getSavedThemeVideoPosition(this.activeTheme.id);
-        }
-      }
-      if (manifest.background) {
-        const imagePath = resolveBackgroundImagePath(
-          this.store.paths.activeDir,
-          manifest.background,
-        );
-        if (!imagePath) throw new Error("Background has no image source.");
-        stagedImage = await this.media.stage(imagePath, {
-          validation:
-            manifest.background.type === "image" && isLocalBackgroundSource(manifest.background)
-              ? "fast"
-              : "full",
-        });
-        if (manifest.background.type === "video") {
-          const runtimeVideoPath = await this.store.prepareRuntimeVideo(manifest);
-          if (!runtimeVideoPath) {
-            throw new Error("DSH video reapply requires a detached runtime copy.");
-          }
-          stagedVideo = await this.media.stage(runtimeVideoPath, {
-            validation: isLocalBackgroundSource(manifest.background) ? "fast" : "full",
-          });
-        }
-      }
-      const staged = { image: stagedImage, video: stagedVideo };
-      const payload = await buildHostApplyPayload(
-        this.store,
-        manifest,
-        staged,
-        "",
-        undefined,
-        { includeImageDataUrl: false },
-      );
-      if (payload.video && resumeAt != null) payload.video.startAt = resumeAt;
-      await this.host.apply(payload);
-      const verify = await this.host.verify(
-        {
-          generation: manifest.generation,
-          media: manifest.background?.type ?? "clear",
-        },
-        { deadlineMs: this.verifyDeadlineMs },
-      );
-      if (verify.status !== "pass") {
-        await this.media.abort(stagedVideo);
-        await this.media.abort(stagedImage);
-        stagedVideo = null;
-        stagedImage = null;
-        return {
-          ok: false,
-          error: `Live verify did not pass (${verify.status}): ${verify.reason}`,
-          rolledBack: false,
-        };
-      }
-      await this.media.commit(staged);
-      stagedVideo = null;
-      stagedImage = null;
-      if (!manifest.background) {
-        this.fishMode = false;
-        this.bindTheme(null);
-      } else if (this.fishMode) {
-        await this.host.setFishMode(true).catch(() => null);
-      }
-      await this.host.setMuted(this.videoMuted).catch(() => null);
-      await this.host.setBackgroundTone(this.backgroundTone).catch(() => null);
-      return {
-        ok: true,
-        generation: manifest.generation,
-        mode: manifest.background?.type ?? "clear",
-      };
-    } catch (error) {
-      await this.media.abort(stagedVideo);
-      await this.media.abort(stagedImage);
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-        rolledBack: false,
-      };
+      return await restoreBackground({
+        store: this.store, host: this.host, media: this.media, display: this.display,
+        activeTheme: this.activeTheme, verifyDeadlineMs: this.verifyDeadlineMs,
+        unbind: () => this.bindTheme(null),
+      });
     } finally {
       this.userBusy = false;
     }
@@ -430,9 +300,9 @@ export class DshSession implements HostSession {
       sessions: this.host?.activeSessionCount ?? 0,
       manifest,
       mediaServer: this.media.activeImage?.url ?? this.media.activeVideo?.url ?? null,
-      fish: this.fishMode,
-      muted: this.videoMuted,
-      tone: this.backgroundTone,
+      fish: this.display.fishMode,
+      muted: this.display.videoMuted,
+      tone: this.display.backgroundTone,
       themeId: this.activeTheme?.id ?? null,
     };
   }
@@ -500,99 +370,9 @@ export class DshSession implements HostSession {
     }
   }
 
-  async setFishMode(enabled: boolean): Promise<{
-    ok: boolean;
-    fish: boolean;
-    sessions: number;
-    error?: string;
-  }> {
-    if (!this.releaseLock || this.closed || !this.host) {
-      return { ok: false, fish: this.fishMode, sessions: 0, error: "Session is not started" };
-    }
-    const want = Boolean(enabled);
-    if (want) {
-      const manifest = await this.store.readActiveManifest();
-      if (!manifest.background) {
-        this.fishMode = false;
-        return {
-          ok: false,
-          fish: false,
-          sessions: 0,
-          error: "No active background. Apply an image or video first.",
-        };
-      }
-    }
-    this.fishMode = want;
-    try {
-      const result = await this.host.setFishMode(want);
-      if (result.ok) this.fishMode = result.fish;
-      else if (!want) this.fishMode = false;
-      return result;
-    } catch (error) {
-      return {
-        ok: false,
-        fish: this.fishMode,
-        sessions: 0,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-
-  async setMuted(muted: boolean): Promise<{
-    ok: boolean;
-    muted: boolean;
-    blocked: boolean;
-    sessions: number;
-    error?: string;
-  }> {
-    if (!this.releaseLock || this.closed || !this.host) {
-      return {
-        ok: false,
-        muted: this.videoMuted,
-        blocked: false,
-        sessions: 0,
-        error: "Session is not started",
-      };
-    }
-    this.videoMuted = Boolean(muted);
-    try {
-      const result = await this.host.setMuted(this.videoMuted);
-      if (result.ok) this.videoMuted = result.muted;
-      return result;
-    } catch (error) {
-      return {
-        ok: false,
-        muted: this.videoMuted,
-        blocked: false,
-        sessions: 0,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-
-  async setBackgroundTone(tone: BackgroundTone): Promise<{
-    ok: boolean;
-    tone: BackgroundTone;
-    sessions: number;
-    error?: string;
-  }> {
-    if (!this.releaseLock || this.closed || !this.host) {
-      return { ok: false, tone: this.backgroundTone, sessions: 0, error: "Session is not started" };
-    }
-    this.backgroundTone = tone === "light" || tone === "auto" ? tone : "dark";
-    try {
-      const result = await this.host.setBackgroundTone(this.backgroundTone);
-      if (result.ok) this.backgroundTone = result.tone;
-      return result;
-    } catch (error) {
-      return {
-        ok: false,
-        tone: this.backgroundTone,
-        sessions: 0,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
+  setFishMode(enabled: boolean) { return this.display.setFishMode(enabled); }
+  setMuted(muted: boolean) { return this.display.setMuted(muted); }
+  setBackgroundTone(tone: BackgroundTone) { return this.display.setBackgroundTone(tone); }
 
   async stop(): Promise<void> {
     if (this.stopTask) return this.stopTask;
@@ -611,9 +391,9 @@ export class DshSession implements HostSession {
         (value): value is Promise<unknown> => Boolean(value),
       ),
     );
-    if (this.fishMode && this.host) {
+    if (this.display.fishMode && this.host) {
       await this.host.setFishMode(false).catch(() => null);
-      this.fishMode = false;
+      this.display.fishMode = false;
     }
     await this.media.close().catch(() => {});
     if (this.releaseLock) await this.releaseLock().catch(() => {});
@@ -654,34 +434,8 @@ export class DshSession implements HostSession {
     if (this.closed || !this.host || this.watchTask || this.userBusy) return;
     const task = (async () => {
       try {
-        // Reading an absent manifest can initialize active/background.json.
-        // Keep both operations inside watchTask even if one rejects, so stop
-        // and user transactions cannot release the lock ahead of a late write.
-        const [statusResult, manifestResult] = await Promise.allSettled([
-          this.host!.status(),
-          this.store.readActiveManifest(),
-        ]);
-        if (statusResult.status === "rejected") throw statusResult.reason;
-        if (manifestResult.status === "rejected") throw manifestResult.reason;
-        const status = statusResult.value;
-        const manifest = manifestResult.value;
+        const stale = await needsBackgroundRestore(this.host!, this.store, this.media);
         this.lastWatchError = "";
-        const media = manifest.background?.type ?? "clear";
-        // Media URLs are process-local. After the tray/session host restarts,
-        // the DSH page may still report the same generation while pointing at
-        // a dead loopback server, so force one reapply when local handles are
-        // absent.
-        const localMediaMissing =
-          media === "image"
-            ? this.media.activeImage == null
-            : media === "video"
-              ? this.media.activeImage == null || this.media.activeVideo == null
-              : false;
-        const stale =
-          status.connectedClients > 0 &&
-          (status.current?.generation !== manifest.generation ||
-            status.current.media !== media ||
-            localMediaMissing);
         if (stale && !this.userBusy) {
           this.onStatus?.("DeepSeek Harness 已连接，正在恢复当前背景。");
           const result = await this.reapply();
