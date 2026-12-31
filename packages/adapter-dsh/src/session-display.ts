@@ -21,6 +21,9 @@ export class SessionDisplay {
     const want = Boolean(enabled);
     if (want) {
       const manifest = await this.store.readActiveManifest();
+      if (this.current() !== host) {
+        return { ok: false, fish: this.fishMode, sessions: 0, error: "Session already stopped" };
+      }
       if (!manifest.background) {
         this.fishMode = false;
         return {

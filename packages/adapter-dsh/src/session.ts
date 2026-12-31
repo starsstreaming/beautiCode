@@ -121,16 +121,21 @@ export class DshSession implements HostSession {
     return (this.host?.activeSessionCount ?? 0) > 0;
   }
 
-  async start(): Promise<{ port: number | null }> {
+  start(): Promise<{ port: number | null }> {
+    return this.trackOperation(this.startSession());
+  }
+
+  private async startSession(): Promise<{ port: number | null }> {
     if (this.closed) throw new Error("Session already stopped");
     if (this.releaseLock) throw new Error("Session already started");
-    if (this.legacyDataRoot) {
-      await migrateLegacyDataRoot(this.legacyDataRoot, this.dataRoot);
-    }
+    if (this.legacyDataRoot) await migrateLegacyDataRoot(this.legacyDataRoot, this.dataRoot);
     await this.store.init();
+    if (this.closed) throw new Error("Session already stopped");
     this.releaseLock = await acquireDshInjectorLock(this.dataRoot);
     try {
+      if (this.closed) throw new Error("Session already stopped");
       const token = await ensureBridgeToken(this.dataRoot);
+      if (this.closed) throw new Error("Session already stopped");
       this.host = new DshHostApplier({
         baseUrl: this.baseUrl.href,
         token,
@@ -217,11 +222,8 @@ export class DshSession implements HostSession {
     }
     this.userBusy = true;
     try {
-      // The startup/watch probe may already have opened active/background.json
-      // before userBusy became true. On Windows that read can overlap the
-      // transaction's atomic active-directory rename and cause EPERM. Drain
-      // that one read before beginning any apply mutation; later watch ticks
-      // observe userBusy and do not reapply.
+      // Drain the active manifest read before the Windows directory rename.
+      // userBusy prevents later ticks from opening the directory again.
       const inFlightWatch = this.watchTask;
       if (inFlightWatch) await inFlightWatch;
       const tx = new ApplyTransaction({
@@ -370,9 +372,9 @@ export class DshSession implements HostSession {
     }
   }
 
-  setFishMode(enabled: boolean) { return this.display.setFishMode(enabled); }
-  setMuted(muted: boolean) { return this.display.setMuted(muted); }
-  setBackgroundTone(tone: BackgroundTone) { return this.display.setBackgroundTone(tone); }
+  setFishMode(enabled: boolean) { return this.trackOperation(this.display.setFishMode(enabled)); }
+  setMuted(muted: boolean) { return this.trackOperation(this.display.setMuted(muted)); }
+  setBackgroundTone(tone: BackgroundTone) { return this.trackOperation(this.display.setBackgroundTone(tone)); }
 
   async stop(): Promise<void> {
     if (this.stopTask) return this.stopTask;
@@ -407,10 +409,7 @@ export class DshSession implements HostSession {
     return operation;
   }
 
-  private bridgePort(): number {
-    if (this.baseUrl.port) return Number(this.baseUrl.port);
-    return 80;
-  }
+  private bridgePort(): number { return Number(this.baseUrl.port || 80); }
 
   private startWatchLoop(): void {
     this.watchTimer = setInterval(() => void this.watchOnce(), this.pollMs);
@@ -435,6 +434,7 @@ export class DshSession implements HostSession {
     const task = (async () => {
       try {
         const stale = await needsBackgroundRestore(this.host!, this.store, this.media);
+        if (this.closed) return;
         this.lastWatchError = "";
         if (stale && !this.userBusy) {
           this.onStatus?.("DeepSeek Harness 已连接，正在恢复当前背景。");
@@ -458,7 +458,7 @@ export class DshSession implements HostSession {
 
   private async persistBoundThemeProgress(): Promise<void> {
     const theme = this.activeTheme;
-    if (theme?.type !== "video" || !this.host || this.progressWriteInFlight || this.userBusy) {
+    if (this.closed || theme?.type !== "video" || !this.host || this.progressWriteInFlight || this.userBusy) {
       return;
     }
     const now = Date.now();
@@ -466,7 +466,7 @@ export class DshSession implements HostSession {
     this.progressWriteInFlight = true;
     try {
       const position = await this.host.getPlaybackPosition();
-      if (this.activeTheme !== theme || this.userBusy || !position.ok || !position.hasVideo) return;
+      if (this.closed || this.activeTheme !== theme || this.userBusy || !position.ok || !position.hasVideo) return;
       let seconds = Number(position.currentTime);
       if (!Number.isFinite(seconds) || seconds < 0) return;
       if (position.duration > 0 && seconds >= position.duration - 0.25) seconds = 0;
