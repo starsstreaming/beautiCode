@@ -44,3 +44,61 @@ test("Windows shortcut launcher executes the active quick entry", { skip: proces
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "cursor");
 });
+
+test("A09: WorkBuddy quick launch maps stable error codes for all reachable branches and never restarts running processes", async () => {
+  const { runQuickLaunch, quickLaunchFailureCode, mapWorkBuddyQuickLaunchError } = await import("../../../scripts/quick-launch.mjs");
+  const { ensureWorkBuddyCdp } = await import("../../adapter-workbuddy/dist/index.js");
+
+  let stops = 0;
+  let launches = 0;
+  const baseDeps = {
+    discover: async () => null,
+    pickPort: async () => 9335,
+    launchWithCdp: async () => { launches += 1; },
+    stopFreshProcess: async () => { stops += 1; return true; },
+  };
+  const runWbQuick = (deps) => runQuickLaunch("workbuddy", {
+    platform: "win32",
+    ensureWorkBuddyCdp: (opts) => ensureWorkBuddyCdp({ ...opts, deps: { ...baseDeps, ...deps } }),
+  });
+
+  // 1. Not installed -> executable-not-found
+  await assert.rejects(
+    () => runWbQuick({ listProcesses: async () => [], findExecutable: () => null, waitForCdp: async () => null }),
+    (err) => quickLaunchFailureCode(err) === "executable-not-found",
+  );
+
+  // 2. Already running without CDP -> already-running-without-cdp (NO restart!)
+  const blindProc = { pid: 101, name: "WorkBuddy-app.exe", executablePath: "E:\\WB\\WorkBuddy-app.exe", commandLine: '"E:\\WB\\WorkBuddy-app.exe"', port: null, createdAtMs: Date.now() - 1_000 };
+  await assert.rejects(
+    () => runWbQuick({ listProcesses: async () => [blindProc], findExecutable: () => "E:\\WB\\WorkBuddy.exe", waitForCdp: async () => null }),
+    (err) => quickLaunchFailureCode(err) === "already-running-without-cdp",
+  );
+
+  // 3. Multiple main processes -> multiple-main-processes (NO restart!)
+  const blindProc2 = { ...blindProc, pid: 102 };
+  await assert.rejects(
+    () => runWbQuick({ listProcesses: async () => [blindProc, blindProc2], findExecutable: () => "E:\\WB\\WorkBuddy.exe", waitForCdp: async () => null }),
+    (err) => quickLaunchFailureCode(err) === "multiple-main-processes",
+  );
+
+  // 4. Running with CDP port declared but CDP wait times out -> cdp-target-unavailable
+  const cdpProc = { ...blindProc, pid: 103, port: 9335 };
+  await assert.rejects(
+    () => runWbQuick({ listProcesses: async () => [cdpProc], findExecutable: () => "E:\\WB\\WorkBuddy.exe", waitForCdp: async () => null }),
+    (err) => quickLaunchFailureCode(err) === "cdp-target-unavailable",
+  );
+
+  // 5. Closed host launches cleanly and times out waiting for CDP -> cdp-target-unavailable
+  await assert.rejects(
+    () => runWbQuick({ listProcesses: async () => [], findExecutable: () => "E:\\WB\\WorkBuddy.exe", waitForCdp: async () => null }),
+    (err) => quickLaunchFailureCode(err) === "cdp-target-unavailable",
+  );
+
+  assert.equal(stops, 0, "quick-launch must never kill or restart existing WorkBuddy processes");
+  assert.equal(launches, 1, "only closed WorkBuddy may be launched");
+
+  // Backward-compatible message fallback accepts both 未开启 CDP and 没有开启 CDP.
+  assert.equal(mapWorkBuddyQuickLaunchError(new Error("WorkBuddy 已在运行但未开启 CDP。")).message, "already-running-without-cdp");
+  assert.equal(mapWorkBuddyQuickLaunchError(new Error("WorkBuddy 已在运行但没有开启 CDP。")).message, "already-running-without-cdp");
+});

@@ -310,3 +310,24 @@ test("DSH all-status reports plugin readiness without inventing a guardian", () 
   assert.equal(dsh.guardian, "not-applicable");
   assert.equal(dsh.readiness, "plugin-wired");
 });
+
+test("ambiguous direct/nested Doubao registrations preserve the existing record and report conflict", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bc-doubao-conflict-"));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const file = path.join(dir, "executable.json");
+  const previous = JSON.stringify({schema:"beauticode.host-executable/v1",host:"doubao",path:"D:\\Existing\\Doubao.exe"});
+  await fs.writeFile(file, previous);
+  const files = ["D:\\Existing\\Doubao.exe","E:\\New\\app\\Doubao.exe"];
+  const query = () => [{DisplayName:"Doubao",InstallLocation:"D:\\Existing"},{DisplayName:"豆包", InstallLocation:"E:\\New"}];
+  const realpath = p => p;
+  const opts = {query, realpath, exists: file => files.includes(file)};
+  assert.equal(desktop.resolveRegisteredExecutable("doubao", opts), null);
+  await assert.rejects(desktop.writeVerifiedExecutableRecord("doubao", dir, opts), {code:"AMBIGUOUS_HOST_INSTALL"});
+  assert.equal(await fs.readFile(file, "utf8"), previous);
+  const launches = [];
+  const result = runAllInstall({...fakeOptions(files, (_cmd,args) => { launches.push(args); return {status:0}; }),
+    queryRegistered: query, realpath});
+  assert.deepEqual(result.results.find(row=>row.host==="doubao"),
+    {host:"doubao", outcome:"conflict", reason:"ambiguous-host-install"});
+  assert.deepEqual(launches, []);
+});

@@ -19,6 +19,9 @@ export function doubaoExecutableCandidates(options: CandidateOptions = {}): stri
   const realpath = options.realpath || fs.realpathSync.native;
   const values = [
     local
+      ? path.win32.join(local, "Doubao", "Application", "app", "Doubao.exe")
+      : "",
+    local
       ? path.win32.join(local, "Doubao", "Application", "Doubao.exe")
       : "",
     local

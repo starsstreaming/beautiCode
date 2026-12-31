@@ -97,3 +97,14 @@ test("rejects a registered path whose canonical executable has a different name"
 
   assert.equal(result, null);
 });
+
+test("discovers a custom-drive WorkBuddy installation from a versioned DisplayName record", () => {
+  const exe = "D:\\Users\\workbuddy\\WorkBuddy.exe";
+  const result = resolveRegisteredExecutable("workbuddy", {
+    query: () => [{ DisplayName: "WorkBuddy 5.12.3", InstallLocation: "", DisplayIcon: `${exe},0` }],
+    exists: (candidate) => candidate === exe,
+    realpath: (candidate) => candidate,
+  });
+
+  assert.equal(result, exe);
+});
