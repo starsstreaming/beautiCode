@@ -338,8 +338,10 @@ async function fetchJson(
   }
 }
 
+export type SkinCatalogQuery = { q?: string; type?: ApprovedSkin["type"] };
+
 export async function listApprovedSkins(options: {
-  query?: { q?: string; type?: "image" | "video" };
+  query?: SkinCatalogQuery;
   fetchImpl?: FetchImpl;
   signal?: AbortSignal;
 } = {}): Promise<ApprovedSkin[]> {

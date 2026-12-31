@@ -177,6 +177,22 @@ test("B04 v5n realistic callbacks: extracted desktop-cdp-runner (with real defau
     "skinRegistry", "enqueueGalleryApply", "evaluate", "readPersistState", "log",
     "let pendingNameDiagnostic = null;\n" + wbCode + "\nreturn installOnlineSkinWorkBuddy;",
   );
+  // A caller may omit cancellation. A supplied signal must survive the queue unchanged.
+  const signals = [];
+  const install = makeWbInstaller(fs, path, {
+    async installApprovedSkinToStateHost({ signal, skinId }) {
+      signals.push(signal);
+      signal?.throwIfAborted();
+      return { skin: { id: skinId }, message: "ok" };
+    },
+  }, dir, null, {}, async () => {}, new Map(), createSerialTaskQueue());
+  const cancel = new AbortController();
+  await install("skin-12345678");
+  cancel.abort();
+  await assert.rejects(install("skin-12345678", { signal: cancel.signal }), { name: "AbortError" });
+  assert.equal(signals[0], undefined);
+  assert.equal(signals[1], cancel.signal);
+
   for (const mode of ["normal", "ack-lost", "stale-selection", "live-cancel"]) {
     const wbDataDir = path.join(dir, "wb-" + mode);
     const wbThemesDir = path.join(wbDataDir, "themes");

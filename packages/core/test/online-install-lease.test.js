@@ -83,6 +83,11 @@ test('legacy gallery POST handlers dispatch exactly once through the shared inst
       assert.equal(calls[0].got,id);
       assert.equal(calls[0].args.connection,conn);
       assert.ok(calls[0].args.signal instanceof AbortSignal);
+      if (wb) {
+        assert.equal(calls[0].args.signal.aborted, false);
+        res.emit('close');
+        assert.equal(calls[0].args.signal.aborted, true);
+      }
       if(wb) {assert.equal(calls[0].args.applyFn,apply); if(expectedSuccess) assert.equal(body.name,'test');}
       assert.equal(body.ok, expectedSuccess);
       assert.equal(res.statusCode, expectedSuccess?200:409);

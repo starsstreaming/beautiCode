@@ -174,7 +174,11 @@ function openWs(wsUrl, openTimeoutMs = 0) {
       if (openTimer) clearTimeout(openTimer);
       resolve({ ws, send, onEvent, close: () => ws.close() });
     }, { once: true });
-    ws.addEventListener('error', (e) => { if (openTimer) clearTimeout(openTimer); reject(new Error(`WS error: ${e.message || e}`)); }, { once: true });
+    ws.addEventListener('error', (event) => {
+      if (openTimer) clearTimeout(openTimer);
+      const detail = 'message' in event && typeof event.message === 'string' && event.message;
+      reject(new Error(`WS error: ${detail || 'connection failed'}`));
+    }, { once: true });
     ws.addEventListener('close', () => {
       for (const p of pending.values()) { if (p.timer) clearTimeout(p.timer); p.rej(new Error('CDP WebSocket disconnected')); }
       pending.clear();
@@ -465,6 +469,10 @@ let galleryApplyFn = null;
 const skinRegistry = new Map();
 const enqueueGalleryApply = core.createSerialTaskQueue();
 
+/**
+ * @param {string} skinId
+ * @param {{ connection?: typeof galleryConn, applyFn?: typeof galleryApplyFn, signal?: AbortSignal }} [options]
+ */
 function installOnlineSkinWorkBuddy(skinId, { connection = galleryConn, applyFn = galleryApplyFn, signal } = {}) {
   const isCurrent = () => Boolean(
     connection &&
@@ -561,9 +569,12 @@ function assertStableMedia(file, expectedIdentity) {
 async function validateLocalMedia(file) {
   const logical = path.resolve(String(file || ''));
   const ext = path.extname(logical).toLowerCase();
-  if (![...core.IMAGE_EXTENSIONS, ...core.VIDEO_EXTENSIONS].includes(ext)) throw new Error('不支持的媒体格式。');
+  const video = core.isVideoExtension(ext);
+  if (!video && !core.IMAGE_EXTENSIONS.some(allowed => allowed === ext)) {
+    throw new Error('不支持的媒体格式。');
+  }
   const first = assertStableMedia(logical);
-  const checked = core.isVideoExtension(ext)
+  const checked = video
     ? await core.validateVideoFile(first.path, { mode: 'fast' })
     : await core.validateImageFile(first.path, { mode: 'fast' });
   const stable = assertStableMedia(checked.filePath, first.identity);
@@ -743,7 +754,7 @@ function startGalleryServer(applyFn) {
       const port = p++;
       const server = createServer(core.guardHttpHandler(galleryHandler));
       server.once('error', (e) => {
-        if (e.code === 'EADDRINUSE') { log.info(`皮肤商城端口 ${port} 被占，换下一个…`); tryNext(); }
+        if ('code' in e && e.code === 'EADDRINUSE') { log.info(`皮肤商城端口 ${port} 被占，换下一个…`); tryNext(); }
         else { log.warn('skin-center-service-error', safeErrorCode(e)); resolve(null); }
       });
       server.listen(port, '127.0.0.1', () => {

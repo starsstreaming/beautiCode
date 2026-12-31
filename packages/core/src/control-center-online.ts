@@ -1,4 +1,5 @@
 import { isSafeSkinId } from "./skin-catalog.js";
+import type { SkinCatalogQuery } from "./skin-source.js";
 import { ONLINE_TIMEOUT_MS, ONLINE_INSTALL_TIMEOUT_MS, sanitizeControlCenterError, type ControlCenterHostAdapter } from "./control-center-contract.js";
 
 export async function runOnlineAction(adapter: ControlCenterHostAdapter, action: string,
@@ -10,7 +11,7 @@ export async function runOnlineAction(adapter: ControlCenterHostAdapter, action:
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ONLINE_TIMEOUT_MS);
     try {
-      const query: { q?: string; type?: string } = {};
+      const query: SkinCatalogQuery = {};
       if (typeof payload.q === "string" && payload.q.trim()) query.q = payload.q.trim();
       if (payload.type === "image" || payload.type === "video") query.type = payload.type;
       const res = await adapter.onlineCatalog(query, controller.signal);

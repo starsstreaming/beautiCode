@@ -44,6 +44,13 @@ test("B05: online-catalog forwards q & type inside options.query across all host
   assert.equal(u3.searchParams.has("q"), false);
   assert.equal(u3.searchParams.has("type"), false);
 
+  // Invalid input must not expand the image/video filter contract.
+  const invalid = await backend.handle({ action: "online-catalog", payload: { q: " sky ", type: "scene" } });
+  assert.equal(invalid.ok, true);
+  const filtered = new URL(urls[3]);
+  assert.equal(filtered.searchParams.get("q"), "sky");
+  assert.equal(filtered.searchParams.has("type"), false);
+
   // 4) Cancelled signal rejects cleanly
   const ac = new AbortController();
   ac.abort();

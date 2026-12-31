@@ -5,6 +5,7 @@ import { BackgroundStore } from "./background-store.js";
 import { toChineseErrorMessage } from "./error-message.js";
 import { hostDataRoot } from "./paths.js";
 import type { ControlCenterHostId } from "./control-center-modal.js";
+import type { SkinCatalogQuery } from "./skin-source.js";
 
 export const ALL_HOSTS: readonly ControlCenterHostId[] = [
   "codex",
@@ -166,7 +167,7 @@ export interface ControlCenterHostAdapter {
   listCurrentHostThemes?: () => Promise<ControlCenterLiveTheme[] | null>;
   attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean>;
   onlineCatalog?: (
-    query: { q?: string; type?: string },
+    query: SkinCatalogQuery,
     signal: AbortSignal,
   ) => Promise<{ ok?: boolean; skins?: unknown[]; url?: string; error?: string }>;
   onlineInstall?: (
