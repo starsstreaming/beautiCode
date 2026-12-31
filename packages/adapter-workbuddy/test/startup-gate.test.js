@@ -50,3 +50,21 @@ test("an unrelated floating tool or an existing ready window can attach immediat
   await startup.waitForWorkBuddyWorkspace(expression => runInNewContext(expression, page),
     () => assert.fail("unexpected wait"));
 });
+
+for (const failure of ["timeout", "probe", "mount"]) {
+  test("connection closes once on workspace failure: " + failure, async () => {
+    const { withWorkBuddyConnection } = await import("../../../scripts/wb-connection.mjs");
+    const events = [];
+    await assert.rejects(withWorkBuddyConnection({
+      port: 9335, targets: async () => [{}], pickWorkBuddyTarget: rows => rows[0],
+      assertLoopbackDebuggerUrl: () => "fixture",
+      open: async () => ({ close: () => events.push("close") }),
+      probe: async () => {
+        if (failure === "probe") throw Error("probe");
+        if (failure === "timeout") await startup.waitForWorkBuddyWorkspace(async () => false, async () => {}, 1);
+      },
+      run: async () => { events.push("mount"); throw Error("mount"); },
+    }), /workspace|probe|mount/);
+    assert.deepEqual(events, failure === "mount" ? ["mount", "close"] : ["close"]);
+  });
+}

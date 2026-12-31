@@ -143,7 +143,7 @@ const WB_RUNTIME_PREFIXES = [
   'scripts/wb-cdp-runner.mjs',
   'scripts/guardian-process.mjs',
   'scripts/quick-launch.mjs',
-  'scripts/wb-startup-media.mjs',
+  'scripts/wb-connection.mjs', 'scripts/wb-gallery.mjs', 'scripts/wb-presentation.mjs', 'scripts/wb-switch-receipt.mjs', 'scripts/wb-startup-media.mjs',
   'scripts/wb-runner-log.mjs',
   'scripts/wb-theme-name-diagnostic.mjs',
   'packages/beauticode-desktop/src/windows-host-install.mjs',

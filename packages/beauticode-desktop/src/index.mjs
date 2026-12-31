@@ -68,7 +68,7 @@ export const HOST_RUNTIME = Object.freeze({
     required: Object.freeze([
       "workbuddy/scripts/wb-cdp-runner.mjs",
       "workbuddy/scripts/quick-launch.mjs",
-      "workbuddy/scripts/wb-startup-media.mjs",
+      "workbuddy/scripts/wb-connection.mjs", "workbuddy/scripts/wb-gallery.mjs", "workbuddy/scripts/wb-presentation.mjs", "workbuddy/scripts/wb-switch-receipt.mjs", "workbuddy/scripts/wb-startup-media.mjs",
       "workbuddy/scripts/wb-runner-log.mjs",
       "workbuddy/scripts/wb-theme-name-diagnostic.mjs",
       "workbuddy/scripts/wb-setup.mjs",
