@@ -130,7 +130,7 @@ export function inspectCursorBundle(exe, existsFn = fs.existsSync, realpathFn = 
 // Startup repair may observe any of the configured installations. An explicit
 // quick launch checks only the executable selected for that invocation.
 export function canMonitorCursorStartup(executables) {
-  return !executables.some(exe => inspectCursorBundle(exe)?.blocked);
+  return executables.some(canRepairCursorExecutable);
 }
 
 // An auto-update can replace the bundle without restarting the guardian.

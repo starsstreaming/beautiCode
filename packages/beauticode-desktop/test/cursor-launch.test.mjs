@@ -103,3 +103,29 @@ test("a running startup monitor rechecks the observed Cursor bundle before each 
     assert.deepEqual(actions, mode === "supported" ? ["close", "launch"] : mode === "during-close" ? ["close"] : [], mode);
   }
 });
+
+test("two Cursor installations share a monitor but only the supported executable is repaired", async t => {
+  const normal = await fixture(t);
+  const restricted = await fixture(t);
+  await fs.writeFile(normal.metadata, '{"version":"2.0.0"}');
+  const { canMonitorCursorStartup, canRepairCursorExecutable } = await import("../src/cursor-bundle.mjs");
+  const { repairDesktopProcess } = await import("../../adapter-desktop-cdp/dist/startup-repair.js");
+  const candidates = [restricted.exe, normal.exe];
+  assert.equal(canMonitorCursorStartup(candidates), true);
+  assert.equal(canMonitorCursorStartup([...candidates].reverse()), true);
+  const spec = { kind: "cursor", processName: "Cursor.exe", displayName: "Cursor", defaultPort: 9341,
+    executableCandidates: candidates, canRepairExecutable: canRepairCursorExecutable };
+  for (const exe of candidates) {
+    const row = { pid: 40, createdAtMs: 999, executablePath: exe, commandLine: '"' + exe + '"', port: null };
+    const actions = [];
+    let now = 1000;
+    await repairDesktopProcess(spec, row, undefined, {
+      exists: () => true, now: () => now, sleep: async ms => { now += ms; },
+      pickPort: async () => 9341, listProcesses: async () => actions.length ? [] : [row],
+      terminate: async p => { actions.push(["close", p.executablePath]); return true; },
+      forceTerminate: async () => assert.fail("unexpected force"),
+      launch: async target => { actions.push(["launch", target]); }, waitForCdp: async () => null,
+    });
+    assert.deepEqual(actions, exe === normal.exe ? [["close", exe], ["launch", exe]] : []);
+  }
+});
