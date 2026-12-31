@@ -22,3 +22,34 @@ test("watch ticks never open active state while a user transaction owns it", asy
   assert.equal(statusReads, 1);
   assert.equal(manifestReads, 1);
 });
+
+for (const failed of ["status", "manifest"]) {
+  test(`stop drains the other watch operation after ${failed} fails`, async () => {
+    const errors = [];
+    const session = new DshSession({
+      dataRoot: path.join(os.tmpdir(), "unused-dsh-watch-test"), bundledGallery: false,
+      onError: error => errors.push(error.message),
+    });
+    const gate = Promise.withResolvers();
+    const events = [];
+    const read = async key => {
+      if (failed === key) throw new Error(key);
+      await gate.promise;
+      events.push(key);
+    };
+    session.host = { status: () => read("status") };
+    session.store.readActiveManifest = () => read("manifest");
+    session.releaseLock = async () => { events.push("unlock"); };
+    const tick = session.watchOnce();
+    const stop = session.stop().then(() => events.push("stopped"));
+    try {
+      await new Promise(setImmediate);
+      assert.deepEqual(events, [], "late work must not recreate files after teardown");
+    } finally {
+      gate.resolve();
+      await Promise.all([tick, stop]);
+    }
+    assert.deepEqual(events, [failed === "status" ? "manifest" : "status", "unlock", "stopped"]);
+    assert.deepEqual(errors, [failed]);
+  });
+}
