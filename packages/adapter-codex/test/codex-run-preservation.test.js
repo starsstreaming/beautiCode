@@ -47,7 +47,18 @@ test('install, reinstall and remove preserve sibling Windows startup values', { 
   await adapter.remove();
   assert.equal(await adapter.read(), null);
   assert.equal(sibling(), '73:DWord');
-  ps('Set-ItemProperty -LiteralPath $k -Name BeautiCodeCodex -Value unrelated');
+  await adapter.restore(command);
+  const read = adapter.read.bind(adapter);
+  adapter.read = async () => {
+    const observed = await read();
+    // Simulate another installer taking the name while Node returns from PowerShell.
+    ps('Set-ItemProperty -LiteralPath $k -Name BeautiCodeCodex -Value unrelated');
+    return observed;
+  };
+  await assert.rejects(adapter.remove());
+  adapter.read = read;
+  assert.equal(ps('(Get-ItemProperty -LiteralPath $k).BeautiCodeCodex'), 'unrelated');
+  assert.equal(sibling(), '73:DWord');
   await assert.rejects(adapter.restore(command));
   await assert.rejects(adapter.remove());
   assert.equal(ps('(Get-ItemProperty -LiteralPath $k).BeautiCodeCodex'), 'unrelated');

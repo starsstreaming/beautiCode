@@ -105,8 +105,22 @@ export function createCodexRunKeyAdapter(starter, { valueName = RUN_VALUE } = {}
       return command;
     },
     async remove() {
-      if (await this.read() === null) return;
-      powershell(`Remove-ItemProperty -Path ${quote(RUN_PATH)} -Name ${quote(valueName)}`);
+      const observed = await this.read();
+      if (observed === null) return;
+      const subkey = RUN_PATH.slice("HKCU:\\".length);
+      // Re-read through the same handle used for deletion. A previous
+      // PowerShell invocation cannot authorize deleting a replacement.
+      powershell([
+        `$key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(${quote(subkey)},$true)`,
+        "if($null -eq $key){return}",
+        "try {",
+        `  $name=${quote(valueName)}; $observed=${quote(observed)}`,
+        "  $current=$key.GetValue($name,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)",
+        "  if($null -eq $current){return}",
+        "  if($key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::String -or $current -cne $observed){throw 'Run entry changed'}",
+        "  $key.DeleteValue($name,$false)",
+        "} finally { $key.Dispose() }",
+      ].join("\n"));
     },
     async restore(previous) {
       if (previous == null) return this.remove();
