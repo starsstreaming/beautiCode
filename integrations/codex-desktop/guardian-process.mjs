@@ -1,5 +1,5 @@
-import { NODE_EXE_RE, POWERSHELL_EXE_RE, CREATED_AT_MATCH_TOLERANCE_MS, WINDOWS_CIM_TIMEOUT_MS, WINDOWS_KILL_TIMEOUT_MS, MANAGED_SCRIPT_BASENAMES, basenameAny, configuredNodeExecutables, extractExecutedEntrypoint, hasUnverifiedCodexInterpreter, isCodexManagedProcess } from "./guardian-command.mjs";
-import { linuxArgv, hasUnreadableProcessText, linuxProcessCreatedAtMs, defaultInspectProcess } from "./guardian-lock.mjs";
+import { NODE_EXE_RE, POWERSHELL_EXE_RE, CREATED_AT_MATCH_TOLERANCE_MS, WINDOWS_CIM_TIMEOUT_MS, WINDOWS_KILL_TIMEOUT_MS, MANAGED_SCRIPT_BASENAMES, basenameAny, classifyInterpreterName, configuredNodeExecutables, extractExecutedEntrypoint, hasUnverifiedCodexInterpreter, isCodexManagedProcess } from "./guardian-command.mjs";
+import { inspectCodexGuardianLock, linuxArgv, hasUnreadableProcessText, linuxProcessCreatedAtMs, defaultInspectProcess } from "./guardian-lock.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -102,6 +102,11 @@ function isUnreadableAmbiguousRow(row, extraNodes, platform) {
   if (!hasUnreadableProcessText(row.commandLine) && !hasUnreadableProcessText(row.executablePath)) {
     return false;
   }
+  // /proc includes every interpreter. Bad data arguments on a known
+  // unrelated executable do not make it a possible guardian.
+  if (platform === "linux" && path.posix.isAbsolute(row.executablePath) &&
+      row.argv?.[0] === row.executablePath && !hasUnreadableProcessText(row.executablePath) &&
+      !classifyInterpreterName(row.executablePath, extraNodes, platform)) return false;
   // If we can unambiguously identify a clean non-Codex script path (only data
   // arguments contain U+FFFD), do not let an unrelated process block Codex.
   if (!hasUnreadableProcessText(row.executablePath)) {
@@ -443,6 +448,14 @@ export async function stopInstalledCodexGuardiansVerified(helperHome, stableHost
   };
 }
 
-export function stopManagedGuardians(home, timeoutMs = 6_000) {
-  return stopInstalledCodexGuardiansVerified(home, home, { timeoutMs });
+export async function stopManagedGuardians(home, timeoutMs = 6_000) {
+  const result = await stopInstalledCodexGuardiansVerified(home, home, { timeoutMs });
+  if (result.status !== "stopped") return result;
+  // A blank row can be an unrelated process, or the live owner of this
+  // installation. Check the lease after stopping, before removing wiring.
+  const lock = path.join(home, "..", "hosts", "codex", "guardian.lock");
+  const lease = await inspectCodexGuardianLock(lock, managedRootsFor(home, home));
+  if (lease.status === "absent" || lease.status === "stale") return result;
+  return { ...result, status: lease.status === "owned" ? "still-running" : "uncertain",
+    reason: lease.reason || "guardian-lock-unverified" };
 }

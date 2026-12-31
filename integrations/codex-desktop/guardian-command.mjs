@@ -167,7 +167,7 @@ export function configuredNodeExecutables(roots = [], env = process.env, platfor
   return { paths, names };
 }
 
-function classifyInterpreterName(exe, extraNodes = null, platform = process.platform) {
+export function classifyInterpreterName(exe, extraNodes = null, platform = process.platform) {
   const base = basenameAny(exe);
   if (NODE_EXE_RE.test(base)) return "node";
   if (POWERSHELL_EXE_RE.test(base)) return "powershell";
