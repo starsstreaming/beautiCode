@@ -54,3 +54,13 @@ test('an already running tray instance can return immediately without a readines
   assert.equal(await result, 'already-connected');
   assert.deepEqual(calls, { launch: 1, probe: 0, delay: 0 });
 });
+
+test("a full-screen startup splash wins over already injected UI until it disappears", async () => {
+  const splash = { ...attached, state: 'host-starting' };
+  const waiting = launch([splash]);
+  assert.equal(await waiting.result, 'cdp-connected-ui-pending');
+  assert.equal(waiting.calls.launch, 1);
+  const ready = launch([splash, attached]);
+  assert.equal(await ready.result, 'connected');
+  assert.equal(ready.calls.probe, 2);
+});

@@ -101,6 +101,7 @@ async function workBuddyLaunchResult(port, deps) {
     }
     if (!ui || ui.port !== port || ui.cdp !== 'connected' || ui.client !== 'running') continue;
     if (ui.state === 'host-startup-failed') throw new Error('host-startup-failed');
+    if (ui.state === 'host-starting') continue;
     if (ui.anchor && ui.entry && ui.style && ui.stage) return 'connected';
   }
   return 'cdp-connected-ui-pending';
