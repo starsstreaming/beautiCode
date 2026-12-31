@@ -82,7 +82,7 @@ export function inspectCursorBundle(exe, existsFn = fs.existsSync, realpathFn = 
       break;
     }
   }
-  if (!dir || !head) return { exe, blocked: false, clientVersion: null };
+  if (!dir || !head) return { exe, blocked: false, clientVersion: null, identified: false };
   const pkg = readObject(path.join(dir, "resources", "app", "package.json"));
   const product = readObject(path.join(dir, "resources", "app", "product.json"));
   // Missing metadata may fall back to product.json. An invalid primary
@@ -124,6 +124,7 @@ export function inspectCursorBundle(exe, existsFn = fs.existsSync, realpathFn = 
     exe,
     blocked,
     clientVersion: parsed ? parsed.version : null,
+    identified: Boolean(parsed && !hasConflictingMetadata),
   };
 }
 
@@ -136,5 +137,11 @@ export function canMonitorCursorStartup(executables) {
 // An auto-update can replace the bundle without restarting the guardian.
 // Consult only the installation that owns the observed process.
 export function canRepairCursorExecutable(executable) {
-  return inspectCursorBundle(executable)?.blocked === false;
+  // Read-only diagnosis may be inconclusive. Stopping a client needs
+  // positive evidence that this exact installation is still supported.
+  try {
+    if (!fs.statSync(executable).isFile()) return false;
+    const bundle = inspectCursorBundle(executable);
+    return bundle?.identified === true && !bundle.blocked;
+  } catch { return false; }
 }

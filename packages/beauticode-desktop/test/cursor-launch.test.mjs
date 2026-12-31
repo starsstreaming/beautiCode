@@ -104,6 +104,22 @@ test("a running startup monitor rechecks the observed Cursor bundle before each 
   }
 });
 
+for (const mode of ["missing bundle", "invalid metadata", "conflict", "unreadable executable"]) {
+  test("Cursor startup repair leaves an unverified installation alone: " + mode, async t => {
+    const { exe, metadata } = await fixture(t);
+    const { canRepairCursorExecutable } = await import("../src/cursor-bundle.mjs");
+    if (mode === "missing bundle") await fs.unlink(path.join(path.dirname(metadata), "out", "main.js"));
+    if (mode === "invalid metadata") await fs.writeFile(metadata, "{bad");
+    if (mode === "conflict") await fs.writeFile(path.join(path.dirname(metadata), "product.json"), '{"version":"2.0.0"}');
+    if (mode === "unreadable executable") {
+      await fs.writeFile(metadata, '{"version":"2.0.0"}');
+      await fs.unlink(exe);
+      await fs.mkdir(exe);
+    }
+    assert.equal(canRepairCursorExecutable(exe), false);
+  });
+}
+
 test("two Cursor installations share a monitor but only the supported executable is repaired", async t => {
   const normal = await fixture(t);
   const restricted = await fixture(t);
