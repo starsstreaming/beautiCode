@@ -218,6 +218,44 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.waitForFunction(() => document.querySelectorAll('[data-id="theme-b"] .badge.favorite').length === 1);
   assert.deepEqual(server.getLibrary().themes.find(theme => theme.id === 'theme-b').tags, ['夜色', '精选']);
 
+  // A response to the first save must not consume a later, blurred draft.
+  const pending = Promise.withResolvers(), resume = Promise.withResolvers();
+  await page.route('**/change', async route => {
+    pending.resolve();
+    await resume.promise;
+    await route.continue();
+  }, { times: 1 });
+  await page.locator('#detail-name').fill('saved-A');
+  await page.getByRole('button', { name: '保存信息' }).click();
+  await pending.promise;
+  await page.locator('#detail-name').fill('new-B');
+  await page.locator('#detail-tags').focus();
+  resume.resolve();
+  await page.waitForFunction(() => document.querySelector('#detail-title').textContent === 'saved-A');
+  assert.equal(await page.locator('#detail-name').inputValue(), 'new-B');
+  await page.locator('#detail-name').fill('夜色码头');
+  await page.getByRole('button', { name: '保存信息' }).click();
+  await page.waitForFunction(() => document.querySelector('#detail-title').textContent === '夜色码头');
+
+  const committed = Promise.withResolvers(), respond = Promise.withResolvers();
+  await page.route('**/change', async route => {
+    const saved = await route.fetch();
+    assert.equal(saved.ok(), true);
+    committed.resolve();
+    await respond.promise;
+    await route.fulfill({json: {committed: true, refreshFailed: true}});
+  }, {times: 1});
+  await page.locator('#detail-name').fill('server-A');
+  await page.getByRole('button', {name: '保存信息'}).click();
+  await committed.promise;
+  await page.locator('#detail-name').fill('pending-B');
+  await page.locator('#detail-tags').focus();
+  respond.resolve();
+  await page.waitForFunction(() => document.querySelector('#banner').textContent.includes('刷新失败'));
+  await page.locator('#refresh-button').click();
+  await page.waitForFunction(() => document.querySelector('#detail-title').textContent === 'server-A');
+  assert.equal(await page.locator('#detail-name').inputValue(), 'pending-B');
+
   // Batch favorite, unfavorite, tags, rename and delete with confirmation
   await page.locator('[data-id="theme-a"] .card-select').check();
   await page.locator('[data-id="theme-b"] .card-select').check();
@@ -230,6 +268,9 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.locator('#batch-unfavorite').click();
   await page.waitForFunction(() => document.querySelector('#banner')?.textContent.includes('已批量取消收藏'));
   await page.waitForFunction(() => document.querySelectorAll('.badge.favorite').length === 0);
+  await page.locator('[data-id="theme-b"] .card-title').click();
+  await page.locator('#detail-tags').fill('not sent, draft');
+  await page.locator('#detail-name').fill('not sent');
   await page.locator('#batch-tag').click();
   await page.locator('#batch-tags-input').fill('共享, 收藏夹');
   server.failNextChange({ status: 503, error: '暂时无法写入' });
@@ -243,6 +284,7 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.waitForFunction(() => document.querySelector('#banner').textContent.includes('批量标签已更新'));
   assert.deepEqual(server.getLibrary().themes.find(theme => theme.id === 'theme-a').tags, ['共享', '收藏夹']);
 
+  assert.equal(await page.locator('#detail-tags').inputValue(), 'not sent, draft');
   await page.locator('#batch-rename').click();
   await page.locator('#batch-name-input').fill('工作台');
   server.failNextChange({ status: 503, error: '暂时无法写入' });
@@ -256,6 +298,8 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.waitForFunction(() => document.body.innerText.includes('工作台 01'));
   const renamed = server.getLibrary().themes.filter(theme => theme.id === 'theme-a' || theme.id === 'theme-b');
   assert.deepEqual(renamed.map(theme => theme.name), ['工作台 01', '工作台 02']);
+
+  assert.equal(await page.locator('#detail-name').inputValue(), 'not sent');
 
   // Error state from POST ./change
   server.failNextChange({ status: 409, error: '主题库已更新，请刷新后重试' });
@@ -313,6 +357,13 @@ browserTest('Theme Manager 2.0 browser acceptance', async t => {
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.querySelector('#confirm-dialog').open), false);
   assert.equal(await page.evaluate(() => document.querySelectorAll('[aria-live="polite"]').length >= 2), true);
+  await page.route('**/change', route => route.fulfill({
+    json: { committed: true, refreshFailed: true, cleanupPending: true },
+  }), { times: 1 });
+  await page.locator('.theme-card .card-title').first().click();
+  await page.getByRole('button', { name: '启用主题' }).click();
+  await page.waitForFunction(() => document.querySelector('#banner').textContent.includes('刷新失败'));
+  assert.match(await page.locator('#banner').innerText(), /临时备份未能清理.*无需重复提交/);
   assert.equal(pageErrors.length, 0, `页面异常：${pageErrors.join('; ')}`);
   assert.equal(failedRequests.filter(url => !url.includes('/media/b.mp4')).length, 0,
     `资源请求失败：${failedRequests.join('; ')}`);
@@ -325,4 +376,11 @@ test("manager browser scripts stay within the 500-line module limit", async () =
     const lines = (await fs.readFile(path.join(root, name), 'utf8')).trimEnd().split('\n').length;
     assert.ok(lines <= 500, `${name} has ${lines} lines`);
   }
+});
+
+test('quoted tags must end at a separator, not inside a bare label', async () => {
+  const {parseTags, formatTags} = await import('../src/manager/manager-format.js');
+  assert.deepEqual(parseTags('"a"b'), ['"a"b']);
+  const valid = ['night shift', 'added', 'A"B', '中文，内容'];
+  assert.deepEqual(parseTags(formatTags(valid)), valid);
 });

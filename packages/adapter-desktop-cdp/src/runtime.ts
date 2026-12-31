@@ -2,7 +2,7 @@ import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "@beauticode/core";
 import type { DesktopCdpHostKind, DesktopCdpHostSpec } from "./types.js";
 
 export const DESKTOP_BACKGROUND_SCHEMA = "beauticode.desktop-background.v1";
-export const DESKTOP_BACKGROUND_VERSION = "v1.24";
+export const DESKTOP_BACKGROUND_VERSION = "v1.25";
 
 /**
  * Host-parameterized renderer payload. Media bytes never cross Runtime.evaluate:
@@ -719,6 +719,14 @@ window.__bcDesktopRestoreState=function(raw){
       window.__bcDesktopStateReadOnly();
       return false;
     }
+    if(s.themes&&s.themes.some(function(t){
+      return !t||typeof t.id!=='string'||!t.id||typeof t.name!=='string'||
+        typeof t.path!=='string'||!t.path.trim()||
+        (t.type!=='image'&&t.type!=='video'&&!(settingsMode&&t.type==='scene'));
+    })){
+      window.__bcDesktopStateReadOnly();
+      return false;
+    }
     PERSIST.schema=CFG.schema;
     PERSIST.wallpaper=typeof s.wallpaper==='string'?s.wallpaper:null;
     PERSIST.cleared=!!s.cleared;
@@ -727,9 +735,7 @@ window.__bcDesktopRestoreState=function(raw){
     PERSIST.alpha=alpha.setValue(Number.isFinite(+s.alpha)?+s.alpha:100);
     PERSIST.muted=s.muted!==false;
     PERSIST.readable=s.readable!==false;
-    PERSIST.themes=Array.isArray(s.themes)?s.themes.filter(function(t){
-      return t&&typeof t.id==='string'&&typeof t.name==='string'&&typeof t.path==='string'&&(t.type==='image'||t.type==='video'||(settingsMode&&t.type==='scene'));
-    }):[];
+    PERSIST.themes=Array.isArray(s.themes)?s.themes:[];
     PERSIST.activeThemeId=typeof s.activeThemeId==='string'?s.activeThemeId:null;
     syncSound();syncReadability();setVars();syncThemes();
     if(PERSIST.cleared)clearMedia();

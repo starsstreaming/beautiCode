@@ -5,7 +5,7 @@ import { codexPluginHome, linuxExecutableCandidates, windowsExecutableCandidates
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { queryWindowsInstallRecords, resolveRegisteredExecutable } from "./windows-host-install.mjs";
+import { queryWindowsInstallRecords, registeredExecutables, resolveRegisteredExecutable } from "./windows-host-install.mjs";
 import { createHealthRunner } from "./health.mjs";
 import { createDoctor } from "./doctor.mjs";
 export { formatDoctor, doctorExitCode } from "./doctor.mjs";
@@ -73,6 +73,7 @@ export const HOST_RUNTIME = Object.freeze({
       "workbuddy/scripts/wb-theme-name-diagnostic.mjs",
       "workbuddy/scripts/wb-setup.mjs",
       "workbuddy/scripts/portable-runtime.mjs",
+      "workbuddy/packages/beauticode-desktop/src/windows-host-install.mjs",
       "workbuddy/packages/core/dist/index.js",
       "workbuddy/packages/core/dist/skin-catalog.js",
       "workbuddy/packages/adapter-workbuddy/dist/index.js",
@@ -295,7 +296,7 @@ export function detectHostAvailability(host, options = {}) {
   } else {
     const installed = getHostStatus(host, resolved).installed;
     if (installed || windowsExecutableCandidates(host, resolved.env, resolved.home).some(resolved.exists) ||
-      ((host === "cursor" || host === "doubao" || host === "doubaowork") && resolveRegisteredExecutable(host, {
+      ((host === "workbuddy" || host === "cursor" || host === "doubao" || host === "doubaowork") && resolveRegisteredExecutable(host, {
         query: resolved.queryRegistered, exists: resolved.exists, realpath: resolved.realpath,
       })) ||
       (host === "codex" && resolved.probeAppxCodex(resolved))) {
@@ -311,7 +312,19 @@ export function runAllInstall(options = {}) {
   const results = [];
   for (const host of HOSTS) {
     try {
-      const detection = detectHostAvailability(host, resolved);
+      // "No record" and "more than one verified installation" require
+      // different handling. Do not silently skip or rewire ambiguous clients.
+      let discovery = resolved;
+      if (resolved.platform === "win32" && ["cursor", "doubao", "doubaowork"].includes(host)) {
+        const rows = resolved.queryRegistered();
+        const query = () => rows;
+        if (registeredExecutables(host, {query, exists: resolved.exists, realpath: resolved.realpath}).length > 1) {
+          results.push({ host, outcome: "conflict", reason: "ambiguous-host-install" });
+          continue;
+        }
+        discovery = { ...resolved, queryRegistered: query };
+      }
+      const detection = detectHostAvailability(host, discovery);
       if (!detection.available) {
         results.push({ host, outcome: "skipped", reason: detection.reason });
         continue;
