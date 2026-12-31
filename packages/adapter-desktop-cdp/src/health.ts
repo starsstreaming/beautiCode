@@ -1,5 +1,6 @@
 import { buildMediaHealthProbe, mediaHealthState, type MediaHealthEvidence } from "@beauticode/core";
 import { assertLoopbackDebuggerUrl, discoverDesktopCdp } from "./cdp.js";
+import { buildDesktopAnchorExpression } from "./anchor.js";
 import type { DesktopCdpHostSpec } from "./types.js";
 
 export interface DesktopUiHealthSnapshot extends MediaHealthEvidence {
@@ -70,7 +71,14 @@ export async function inspectDesktopUiHealth(
     connection = await connectPage(endpoint.target.webSocketDebuggerUrl, endpoint.port, timeoutMs);
     const entryId = `beauticode-${spec.kind}-background-entry`;
     const styleId = `beauticode-${spec.kind}-background-style`;
-    const expression = `(() => { const a=document.querySelector(${JSON.stringify(spec.anchorSelector)}); const text=a?String(a.textContent||'').replace(/\\s+/g,' ').trim().toLowerCase():''; return {...${buildMediaHealthProbe(spec.contract.backdropSelectors)},anchor:!!a,anchorTextMatches:!!a&&${JSON.stringify((spec.anchorTexts || [spec.anchorText]).map(t => t.toLowerCase()))}.some(label=>text.includes(label)),entry:!!document.getElementById(${JSON.stringify(entryId)}),style:!!document.getElementById(${JSON.stringify(styleId)}),stage:!!document.getElementById('beauticode-bg-stage')}; })()`;
+    const expression = `(() => {
+      const anchor = ${buildDesktopAnchorExpression(spec)};
+      return { ...${buildMediaHealthProbe(spec.contract.backdropSelectors)},
+        anchor: !!anchor.node, anchorTextMatches: anchor.matches,
+        entry: !!document.getElementById(${JSON.stringify(entryId)}),
+        style: !!document.getElementById(${JSON.stringify(styleId)}),
+        stage: !!document.getElementById('beauticode-bg-stage') };
+    })()`;
     const response = await connection.send("Runtime.evaluate", { expression, returnByValue: true });
     const result = response?.result?.value as MediaHealthEvidence & Partial<Pick<DesktopUiHealthSnapshot, "anchor" | "anchorTextMatches" | "entry" | "style" | "stage">> | undefined;
     if (!result || [result.anchor, result.anchorTextMatches, result.entry, result.style, result.stage, result.selected, result.media, result.mediaVisible, result.occluded].some(value => typeof value !== 'boolean')) return empty("probe-failed", "connected", endpoint.port);

@@ -1,1 +1,2 @@
+packages/adapter-desktop-cdp/src/anchor.ts text eol=lf
 packages/*/bin/*.mjs text eol=lf

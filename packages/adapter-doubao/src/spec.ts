@@ -67,6 +67,7 @@ export const DOUBAO_CDP_SPEC: DesktopCdpHostSpec = Object.freeze({
   mount: "doubao",
   anchorSelector: '[data-testid="skill-page-item-more"]',
   anchorText: "更多",
+  footerAnchorSelector: '#chat-route-layout [data-testid="flow_chat_sidebar"] [data-testid="sidebar_bottom"] button[data-testid="sidebar_footer_setting_entry"]:is([aria-label="设置"],[aria-label="Settings"])',
   strings: Object.freeze({
     entry: "自定义背景",
     title: "自定义背景",
