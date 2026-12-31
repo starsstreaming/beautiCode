@@ -1430,6 +1430,15 @@ export class BackgroundStore {
    * Check whether a saved theme is still bound to the given (or current) active
    * manifest without being fenced by replacement or relink.
    */
+  /** Resolve the same unique playback owner without scanning the library per row. */
+  async boundSavedThemeId(active: BackgroundManifest): Promise<string | null> {
+    if (!active.background) return null;
+    const latest = await this.#latestSave(active);
+    if (latest === null) return null;
+    const id = latest?.id ?? active.savedThemeId;
+    return id && await this.isSavedThemeBoundToActive(id, active) ? id : null;
+  }
+
   async isSavedThemeBoundToActive(
     themeId: string,
     activeManifest?: BackgroundManifest,

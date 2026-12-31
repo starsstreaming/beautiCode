@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { BeautiSession } from "./session.js";
-import { createGalleryOperations, isSafeSkinId, recordConfirmedBackgroundSwitch, toChineseErrorMessage } from "@beauticode/core";
+import {
+  createControlCenterBackend,
+  createGalleryOperations,
+  isSafeSkinId,
+  recordConfirmedBackgroundSwitch,
+  toChineseErrorMessage,
+} from "@beauticode/core";
 import { pickLocalMedia } from "./native-picker.js";
 import {
   installSkinFromCenter,
@@ -196,5 +202,87 @@ export function createConsoleHost(session: BeautiSession) {
     return fail("未知的背景操作。");
   }
 
-  return { handle };
+  const controlCenter = createControlCenterBackend({
+    host: "codex",
+    ...(typeof session.dataRoot === "string" && session.dataRoot ? { dataRoot: session.dataRoot } : {}),
+    listCurrentHostThemes: async () => {
+      const current = await session.status();
+      const list = await session.listSavedThemes();
+      return list.map((theme) => ({
+        id: theme.id,
+        name: theme.name,
+        type: theme.type === "video" ? "video" : "image",
+        current: current.themeId === theme.id,
+        builtin: Boolean(theme.bundled),
+        local: theme.sourceMode === "local",
+      }));
+    },
+    applyCurrentHostTheme: async (input) => {
+      if (input.themeId && !input.filePath) {
+        const result = await session.useSavedTheme(input.themeId);
+        return result.ok
+          ? { ok: true, message: "已切换背景主题。", ...await starInvitation(result) }
+          : applyFailure(result);
+      }
+      if (!input.filePath) return fail("缺少可用的本地壁纸文件。");
+      const mediaInput = input.mediaType === "video"
+        ? { type: "video" as const, videoPath: input.filePath, source: "local" as const }
+        : { type: "image" as const, imagePath: input.filePath, source: "local" as const };
+      const result = await session.applyAndSaveTheme(mediaInput, input.name || "跨宿主主题");
+      if (!result.ok || !("theme" in result) || !result.theme) {
+        return result.ok ? fail("主题保存失败。") : applyFailure(result);
+      }
+      return {
+        ok: true,
+        message: `已将「${result.theme.name}」应用到 Codex。`,
+        ...await starInvitation(result),
+      };
+    },
+    clearBackground: async () => {
+      const result = await session.apply({ type: "clear" });
+      return result.ok ? { ok: true, message: "已清除背景。" } : applyFailure(result);
+    },
+    pickMedia: async (kind) => {
+      if (pickerBusy) throw new Error("文件选择器已经打开。");
+      pickerBusy = true;
+      try {
+        return await pickLocalMedia(kind);
+      } finally {
+        pickerBusy = false;
+      }
+    },
+    importLocalMedia: async ({ kind, filePath, themeName }) => {
+      const mediaInput = kind === "video"
+        ? { type: "video" as const, videoPath: filePath, source: "local" as const }
+        : { type: "image" as const, imagePath: filePath, source: "local" as const };
+      const result = await session.applyAndSaveTheme(mediaInput, themeName);
+      if (!result.ok || !("theme" in result) || !result.theme) {
+        return result.ok ? fail("主题保存失败。") : applyFailure(result);
+      }
+      return {
+        ok: true,
+        message: `已将「${result.theme.name}」设为背景。`,
+        ...await starInvitation(result),
+      };
+    },
+    deleteCurrentHostTheme: async (themeId) => {
+      const deleted = await session.deleteSavedTheme(themeId);
+      return deleted ? { ok: true, message: "已删除主题。" } : fail("主题不存在。");
+    },
+    onlineCatalog: async (query, signal) => {
+      return await skinCenterCatalog(query, signal);
+    },
+    onlineInstall: async (skinId, signal) => {
+      return await installSkin(skinId, signal ? { signal, progress: () => {}, beginApply: () => signal.throwIfAborted() } : undefined);
+    },
+  });
+
+  async function handleControlCenter(
+    request: Record<string, unknown>,
+    ctx?: { attachPreviewFile?: (filePath: string, inputId: string) => Promise<boolean> },
+  ) {
+    return await controlCenter.handle(request, ctx);
+  }
+
+  return { handle, handleControlCenter };
 }

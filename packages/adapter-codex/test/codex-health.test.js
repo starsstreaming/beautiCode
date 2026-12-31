@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
-import net from "node:net";
+import { pageForProfile } from "./headless-page.js";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -137,21 +137,13 @@ function findHeadlessBrowser() {
         "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
         "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
       ]
-    : ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/microsoft-edge"];
+    : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"];
   return candidates.find((file) => fsSync.existsSync(file)) ?? null;
 }
 
 const HEADLESS_BROWSER = findHeadlessBrowser();
 
 test("A05: real layout engine verifies scrolled sidebar offsets, overflow modes, occlusion, collapse, horizontal shift and non-mutating scroll", { skip: !HEADLESS_BROWSER }, async (t) => {
-  const port = await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      server.close(() => resolve(addr.port));
-    });
-  });
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "bc-a05-edge-"));
   const child = spawn(HEADLESS_BROWSER, [
     "--headless=new",
@@ -173,14 +165,11 @@ test("A05: real layout engine verifies scrolled sidebar offsets, overflow modes,
     "--no-default-browser-check",
     "--window-size=1200,800",
     "--remote-debugging-address=127.0.0.1",
-    `--remote-debugging-port=${port}`,
+    "--remote-debugging-port=0",
     `--user-data-dir=${profile}`,
     "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-  let stderr = "";
-  child.stderr?.setEncoding("utf8").on("data", (chunk) => {
-    if (stderr.length < 4096) stderr += chunk;
-  });
+  child.stderr?.resume();
 
   let ws = null;
   t.after(async () => {
@@ -190,19 +179,7 @@ test("A05: real layout engine verifies scrolled sidebar offsets, overflow modes,
     await fs.rm(profile, { recursive: true, force: true }).catch(() => {});
   });
 
-  let wsUrl = null;
-  const deadline = Date.now() + 25_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) break;
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const target = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
-      if (target) { wsUrl = target.webSocketDebuggerUrl; break; }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert.ok(wsUrl, `headless browser CDP page target must be reachable (exit=${child.exitCode}, stderr=${stderr.trim().slice(0, 300)})`);
-
+  const wsUrl = await pageForProfile(profile, child);
   ws = new WebSocket(wsUrl);
   await new Promise((resolve, reject) => {
     ws.addEventListener("open", resolve, { once: true });

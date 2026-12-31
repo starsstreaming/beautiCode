@@ -1778,9 +1778,10 @@ test("console page follows the settings row recipe", async () => {
   );
   // Display preferences (fullscreen, page material, panel material, shadow,
   // blur, sound) plus the three advanced material rows, the page blur, import,
-  // gallery and clear. The direction row was removed with the preference (t21).
-  assert.equal(page.querySelectorAll(".bc-row-title").length, 13);
-  assert.equal(page.querySelectorAll(".bc-row-desc").length, 13);
+  // control-center, gallery and clear. The direction row was removed with the preference (t21).
+  assert.equal(page.querySelectorAll(".bc-row-title").length, 14);
+  assert.equal(page.querySelectorAll(".bc-row-desc").length, 14);
+  assert.ok(page.querySelector('[data-act="control-center"]'));
   assert.ok(page.querySelector('[data-act="sound"]'));
   assert.ok(page.querySelector('[data-act="clear"]'));
   assert.ok(page.querySelector('[data-act="gallery"]'));
@@ -2235,4 +2236,38 @@ test("console toggles sound even while another action is busy", async () => {
 
   release();
   await flushAsync();
+});
+
+test("console puts Control Center first in settings and mounts a sidebar shortcut beside sidebar.settings", async () => {
+  const document = createConsoleDocument();
+  const footArea = document.createElement("div");
+  const settingsSlot = document.createElement("div");
+  settingsSlot.setAttribute("data-slot", "sidebar.settings");
+  footArea.append(settingsSlot);
+  document.body.append(footArea);
+  mountSettingsDialog(document);
+
+  const opened = [];
+  await loadConsole(document, {
+    fetch: routedFetch({ "/__beauticode/ui/status": () => okJson(statusBody()) }),
+    prepare(ctx) {
+      ctx.BeauticodeControlCenter = {
+        open(opts) {
+          opened.push(opts);
+        },
+      };
+    },
+  });
+
+  const page = pageEl(document);
+  const firstRow = page.querySelector(".bc-row");
+  assert.equal(firstRow?.getAttribute("data-row"), "control-center");
+
+  const sidebarBtn = document.querySelectorAll("#beauticode-dsh-sidebar-entry")[0];
+  assert.ok(sidebarBtn, "sidebar shortcut button should mount beside sidebar.settings");
+  assert.equal(sidebarBtn.parentElement, footArea);
+  assert.equal(sidebarBtn.nextElementSibling, settingsSlot);
+
+  sidebarBtn.click();
+  assert.deepEqual(opened.map((entry) => entry?.tab), ["library"]);
 });

@@ -37,7 +37,7 @@ export const BACKGROUND_BAR_STYLE_ID = 'beauticode-workbuddy-bg';
  * payload 世代戳：每次改 payload 内容时递增。守卫用它判断页面上的注入
  * 是否为「当前代」——旧代按钮的闭包攥着已分离的节点引用，必须全拆重建。
  */
-export const BACKGROUND_BAR_VERSION = 'v10.13';
+export const BACKGROUND_BAR_VERSION = 'v10.17';
 
 /** 注入 IIFE 字符串；幂等（守卫同时校验 entry 是否仍在 DOM，侧栏收起/重挂后可重建）。 */
 export const BACKGROUND_BAR_INJECTION: string = (function () {
@@ -287,6 +287,7 @@ capacityWarning.setAttribute('role', 'alert');
 capacityWarning.hidden = true;
 pop.appendChild(capacityWarning);
 pop.appendChild(menuItem(ICONS.store, '皮肤中心', pill('打开', 'store'), true));
+pop.appendChild(menuItem(ICONS.store, '主题库与诊断', pill('打开', 'control-center'), true));
 pop.appendChild(menuItem(ICONS.clear, '清除背景', pill('清除', 'clear'), true));
 
 // 隐藏文件输入框（离屏定位；原生选择 → DOM.setFileInputFiles → change → blob）
@@ -754,16 +755,25 @@ function readThemeProvenance(value) {
 }
 function rememberImportedTheme(name, path, kind, source) {
   var rows = themeRows();
-  var index = rows.findIndex(function (t) { return t.path === path; });
+  var provenance = readThemeProvenance(source);
+  // Each download owns a new file. Keep older files valid for other windows,
+  // and update the saved row (including user edits) by catalog identity.
+  var index = provenance ? rows.findIndex(function (t) {
+    var prior = readThemeProvenance(t.provenance);
+    return prior && prior.source === provenance.source && prior.sourceSkinId === provenance.sourceSkinId;
+  }) : -1;
+  var sameSkin = index >= 0;
+  if (!sameSkin) index = rows.findIndex(function (t) { return t.path === path; });
   var theme;
   if (index >= 0) {
-    theme = rows[index] = Object.assign({}, rows[index], { name: name, type: kind });
+    theme = rows[index] = Object.assign({}, rows[index], {
+      name: sameSkin ? rows[index].name : name, path: path, type: kind,
+    });
   } else {
     if (rows.length >= 200) return null;
     theme = { id: newThemeId(), name: name, path: path, type: kind, savedAt: new Date().toISOString() };
     rows.push(theme);
   }
-  var provenance = readThemeProvenance(source);
   if (provenance) theme.provenance = provenance;
   return rows;
 }
@@ -956,6 +966,15 @@ pop.addEventListener('click', function (ev) {
   else if (act === 'store') {
     galOpen();
   }
+  else if (act === 'control-center') {
+    closePop();
+    if (window.BeauticodeControlCenter) {
+      window.BeauticodeControlCenter.open({ tab: 'library' });
+    } else {
+      window.__bcControlCenterRequest = Date.now();
+      msg('控制中心组件加载中…');
+    }
+  }
   else if (act === 'themes') {
     openSavedThemes();
   }
@@ -969,19 +988,50 @@ pop.addEventListener('click', function (ev) {
 });
 
 // 守护回填入口：原生选择器选中的路径 / 守护侧主动应用
+var activeApplyRequestId = null;
+var committedApplyRequests = new Set();
+var failedApplyRequests = new Set();
+function rememberApplyRequest(set, id) {
+  if (!id) return;
+  set.add(id);
+  if (set.size > 32) {
+    var first = set.values().next().value;
+    if (first) set.delete(first);
+  }
+}
+function __bcMarkApplyStart(reqId) {
+  activeApplyRequestId = reqId;
+}
+function __bcMarkApplyCommitted(reqId) {
+  rememberApplyRequest(committedApplyRequests, reqId);
+  if (activeApplyRequestId === reqId) activeApplyRequestId = null;
+}
+function __bcMarkApplyFailed(reqId) {
+  if (activeApplyRequestId === reqId) activeApplyRequestId = null;
+  rememberApplyRequest(failedApplyRequests, reqId);
+}
 function applyGalleryPath(p, meta) {
   var kind = isVideo(p) ? 'video' : isImage(p) ? 'image' : null;
-  if (!kind) return Promise.reject(new Error('不认识的皮肤媒体格式。'));
+  var reqId = meta && typeof meta.requestId === 'string' ? meta.requestId : null;
+  if (!kind) {
+    if (typeof __bcMarkApplyFailed === 'function') __bcMarkApplyFailed(reqId);
+    return Promise.reject(Object.assign(new Error('不认识的皮肤媒体格式。'), { notCommitted: true }));
+  }
+  if (typeof __bcMarkApplyStart === 'function') __bcMarkApplyStart(reqId);
   return applyUserMedia(p, filePathToUrl(p), kind, function () {
     var name = String(meta && meta.themeName || '皮肤主题').trim().slice(0, 80);
     persistMark(p, null, true, rememberImportedTheme(name, p, kind, meta && meta.provenance));
+    if (typeof __bcMarkApplyCommitted === 'function') __bcMarkApplyCommitted(reqId);
+  }).catch(function (error) {
+    if (typeof __bcMarkApplyFailed === 'function') __bcMarkApplyFailed(reqId);
+    throw error;
   });
 }
 
-function applyUserMedia(p, url, kind, commit) {
-  cancelPendingMedia();
+function applyUserMedia(p, url, kind, commit, validateOnly) {
+  if (!validateOnly) cancelPendingMedia();
   var generation = mediaGeneration;
-  var st = stageEl();
+  var st = validateOnly ? null : stageEl();
   var el = document.createElement(kind === 'video' ? 'video' : 'img');
   el.className = 'bc-media'; el.setAttribute('data-bc-injected', BC);
   el.__bcWallpaper = p;
@@ -996,10 +1046,16 @@ function applyUserMedia(p, url, kind, commit) {
     pendingMedia.add(cancel);
     var ok = function () {
       if (done) return;
-      if (generation !== mediaGeneration || !st.isConnected) { cancel(); return; }
+      if (generation !== mediaGeneration || (st && !st.isConnected)) { cancel(); return; }
       done = true;
       detach();
       try {
+        if (validateOnly) {
+          commit();
+          releaseMedia(el);
+          resolve(true);
+          return;
+        }
         var old = Array.from(st.querySelectorAll('img.bc-media,video.bc-media'));
         var ready = old.find(function (item) {
           return item.tagName === 'VIDEO' ? item.readyState >= 2 : item.complete && item.naturalWidth > 0;
@@ -1030,7 +1086,84 @@ function applyUserMedia(p, url, kind, commit) {
     el.src = url;
   });
 }
-window.__bcApplyBackgroundPath = function (p, meta) { try { return meta && meta.themeName ? applyGalleryPath(String(p), meta) : (applyPath(String(p)), Promise.resolve(true)); } catch (e) { return Promise.reject(e); } };
+window.__bcApplyBackgroundPath = function (p, meta) {
+  try {
+    if (meta && meta.themeId) {
+      var row = themeRows().find(function (t) { return t.id === meta.themeId && t.path === p; });
+      if (!row) return Promise.resolve(false);
+      return applyUserMedia(p, filePathToUrl(p), row.type, function () { persistMark(p, row.id, true); });
+    }
+    return meta && meta.themeName ? applyGalleryPath(String(p), meta) : (applyPath(String(p)), Promise.resolve(true));
+  } catch (e) { return Promise.reject(e); }
+};
+window.__bcCancelBackgroundApply = function (requestId, filePath) {
+  if (requestId && committedApplyRequests.has(requestId)) return { status: 'committed' };
+  if (requestId && failedApplyRequests.has(requestId)) return { status: 'failed-not-committed' };
+  if (requestId && activeApplyRequestId === requestId) {
+    activeApplyRequestId = null;
+    cancelPendingMedia();
+    return { status: 'cancelled-not-committed' };
+  }
+  if (filePath && PERSIST.wallpaper === filePath) return { status: 'committed' };
+  return { status: 'unknown' };
+};
+window.__bcControlEditTheme = function (id, patch) {
+  var rows = themeRows();
+  var idx = rows.findIndex(function (t) { return t.id === id; });
+  if (idx < 0) return { ok: false, error: '未找到主题。' };
+  var next = Object.assign({}, rows[idx]);
+  if (patch && typeof patch.name === 'string') next.name = patch.name;
+  if (patch && typeof patch.favorite === 'boolean') next.favorite = patch.favorite;
+  if (patch && Array.isArray(patch.tags)) next.tags = patch.tags;
+  rows[idx] = next;
+  if (!fitsState(Object.assign({}, PERSIST, {themes: rows}))) return {ok:false, error:'配置容量不足，主题信息未保存。'};
+  PERSIST.themes = rows;
+  syncThemesButton();
+  return { ok: true, message: '已更新主题信息。' };
+};
+window.__bcControlDeleteTheme = function (id) {
+  var rows = themeRows().filter(function (t) { return t.id !== id; });
+  if (rows.length === themeRows().length) return { ok: false, error: '未找到主题。' };
+  var nextActive = PERSIST.activeThemeId === id ? null : PERSIST.activeThemeId;
+  persistMark(PERSIST.wallpaper, nextActive, false, rows);
+  return { ok: true, message: '已删除主题。' };
+};
+window.__bcControlRelinkTheme = function (id, nextPath) {
+  var rows = themeRows();
+  var idx = rows.findIndex(function (t) { return t.id === id; });
+  if (idx < 0) return { ok: false, error: '未找到主题。' };
+  if ((isVideo(nextPath) ? 'video' : isImage(nextPath) ? 'image' : null) !== rows[idx].type)
+    return {ok:false, error:'媒体类型与原主题不一致。'};
+  var prevPath = rows[idx].path;
+  var kind = rows[idx].type;
+  function isCurrent() {
+    return !PERSIST.cleared && (PERSIST.activeThemeId ? PERSIST.activeThemeId === id : PERSIST.wallpaper === prevPath);
+  }
+  var active = isCurrent();
+  function candidate() {
+    var latest = themeRows();
+    var pos = latest.findIndex(function (t) { return t.id === id && t.path === prevPath && t.type === kind; });
+    if (pos < 0 || isCurrent() !== active) throw new Error('主题已变化，请重新选择。');
+    latest[pos] = Object.assign({}, latest[pos], { path: String(nextPath) });
+    var next = Object.assign({}, PERSIST, { themes: latest });
+    if (active) next.wallpaper = String(nextPath);
+    if (!fitsState(next)) throw new Error('配置容量不足，未重新关联。');
+    return next;
+  }
+  try { candidate(); } catch (error) { return { ok: false, error: error.message }; }
+  return applyUserMedia(nextPath, filePathToUrl(nextPath), kind, function () {
+    Object.assign(PERSIST, candidate());
+    syncThemesButton();
+  }, !active).then(function () {
+    return { ok: true, message: '已重新关联壁纸文件。' };
+  }, function (error) { return { ok: false, error: error.message }; });
+};
+window.__bcControlClear = function () {
+  clearMedia();
+  persistMark(null);
+  PERSIST.blob = false;
+  return { ok: true, message: '已清除背景。' };
+};
 // 安装完成即自愈：WorkBuddy 重挂侧栏会重建弹窗/舞台（回默认），这里主动从
 // store 恢复一次——重装即恢复，不依赖守护轮询的时机（时机盲区实测卡死在默认）
 try { if (PERSIST.wallpaper) window.__bcRestoreState(JSON.parse(JSON.stringify(PERSIST))); } catch (e) {}
@@ -1055,6 +1188,7 @@ return 'ok';
  */
 export const BACKGROUND_BAR_CLEANUP: string =
   `(() => {
+if (window.__beauticodeControlCenterDispose) window.__beauticodeControlCenterDispose();
 if (window.__bcDisposeBar) window.__bcDisposeBar(false);
 else if (window.__bcCancelPendingMedia) window.__bcCancelPendingMedia();
 document.querySelectorAll('#beauticode-bg-stage img.bc-media,#beauticode-bg-stage video.bc-media').forEach(function(n){if(n.tagName==='VIDEO'){n.pause();n.removeAttribute('src');n.load()}if(n.dataset.blobUrl)URL.revokeObjectURL(n.dataset.blobUrl);n.remove()});
@@ -1068,10 +1202,16 @@ const root = document.querySelectorAll('[data-bc-injected="${BACKGROUND_BAR_STYL
 root.forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
 delete window.__bcBackgroundDemoInstalled;
 delete window.__bcApplyBackgroundPath;
+delete window.__bcCancelBackgroundApply;
 delete window.__bcBackgroundMsg;
 delete window.__bcPickRequest;
 delete window.__bcPendingPickPath;
 delete window.__bcUpdateGalleryConfig;
+delete window.__bcControlEditTheme;
+delete window.__bcControlDeleteTheme;
+delete window.__bcControlRelinkTheme;
+delete window.__bcControlClear;
+delete window.__bcControlCenterRequest;
 document.documentElement.removeAttribute('data-bc-workbuddy-bg');
 document.documentElement.removeAttribute('data-bc-active');
 document.documentElement.removeAttribute('data-bc-media');

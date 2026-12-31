@@ -6,15 +6,33 @@ import { acquireFileLock, hostDataRoot } from "./theme-core.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
-export function desktopState(host, root) {
+export function desktopState(host, root, options = {}) {
   if (!["cursor", "doubao", "doubaowork", "workbuddy"].includes(host)) throw new Error("未知的客户端。");
-  const config = process.platform === "win32"
-    ? process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming")
-    : (process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME)
-      ? process.env.XDG_CONFIG_HOME : path.join(os.homedir(), ".config"));
-  const dir = path.resolve(root || (host === "workbuddy" ? path.join(config, "beauticode") : hostDataRoot(host)));
-  return { stateFile: path.join(dir, "state.json"), paths: { root: dir },
-    runner: path.join(dir, host === "workbuddy" ? "wb-runner.pid" : "runner.pid") };
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const home = options.home || os.homedir();
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  let workbuddyDir;
+  if (platform === "win32") {
+    const appData = env.APPDATA || pathMod.join(home, "AppData", "Roaming");
+    workbuddyDir = pathMod.join(appData, "beauticode");
+  } else if (platform === "darwin") {
+    workbuddyDir = pathMod.join(home, "Library", "Application Support", "beauticode");
+  } else {
+    const xdgConfig = env.XDG_CONFIG_HOME && pathMod.isAbsolute(env.XDG_CONFIG_HOME)
+      ? env.XDG_CONFIG_HOME
+      : pathMod.join(home, ".config");
+    workbuddyDir = pathMod.join(xdgConfig, "beauticode");
+  }
+  const resolvedRoot = root
+    ? path.resolve(root)
+    : (host === "workbuddy" ? workbuddyDir : hostDataRoot(host));
+  const joiner = root ? path.join : pathMod.join;
+  return {
+    stateFile: joiner(resolvedRoot, "state.json"),
+    paths: { root: resolvedRoot },
+    runner: joiner(resolvedRoot, host === "workbuddy" ? "wb-runner.pid" : "runner.pid"),
+  };
 }
 
 async function existing(file) {

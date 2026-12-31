@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerAgentSurfaces } from "./agent.mjs";
-import { resolvePluginBaseUrl } from "./host-apply.mjs";
+import { loadAdapter, resolvePluginBaseUrl } from "./host-apply.mjs";
 import { createBeauticodeUi } from "./ui-host.mjs";
 import { canvasImagePath, iceFrostImagePath, normalizeAtmosphere } from "./presets.mjs";
 import { createBrowserInjection, isAllowedLoopbackHost, starInvitationRoutes } from "./browser-injection.mjs";
@@ -409,7 +409,26 @@ export function apply(ctx, config = {}) {
             res.writeHead(405).end();
             return;
           }
-          const source = await fs.readFile(path.join(here, "console.js"));
+          const base = await fs.readFile(path.join(here, "console.js"));
+          let modal = Buffer.alloc(0);
+          try {
+            const core = await loadAdapter();
+            if (typeof core.buildControlCenterModalScript === "function") {
+              modal = Buffer.from(
+                "\n" +
+                  core.buildControlCenterModalScript({
+                    host: "dsh",
+                    transport: "fetch",
+                    fetchUrl: "/__beauticode/ui/cc",
+                    previewBaseUrl: "/__beauticode/ui/cc-preview",
+                  }),
+                "utf8",
+              );
+            }
+          } catch {
+            /* graceful fallback if adapter not yet built */
+          }
+          const source = modal.length ? Buffer.concat([base, modal]) : base;
           res.writeHead(200, {
             "content-type": "text/javascript; charset=utf-8",
             "cache-control": "no-store",
@@ -482,6 +501,16 @@ export function apply(ctx, config = {}) {
         kind: "exact",
         path: "/__beauticode/ui/gallery/install",
         handler: (req, res) => ui.galleryInstall(req, res),
+      }),
+      registerBridgeRoute(ctx.webServer, {
+        kind: "exact",
+        path: "/__beauticode/ui/cc",
+        handler: (req, res) => ui.controlCenter(req, res),
+      }),
+      registerBridgeRoute(ctx.webServer, {
+        kind: "exact",
+        path: "/__beauticode/ui/cc-preview",
+        handler: (req, res) => ui.controlCenterPreview(req, res),
       }),
       registerBridgeRoute(ctx.webServer, {
         kind: "exact",

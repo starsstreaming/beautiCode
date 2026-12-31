@@ -16,6 +16,7 @@ export interface DesktopHostStrings {
   savedThemes: string;
   choose: string;
   skinCenter: string;
+  controlCenter?: string;
   open: string;
   clearBackground: string;
   clear: string;

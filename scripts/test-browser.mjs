@@ -6,6 +6,11 @@ if (!process.env.BEAUTICODE_PLAYWRIGHT_MODULE) {
 }
 process.env.BEAUTICODE_BROWSER_CHANNEL ||= 'msedge';
 const tests = [
+  'packages/core/test/control-center-b01-binding.test.js',
+  'packages/core/test/control-center-b06-b07-b08.test.js',
+  'packages/beauticode-desktop/test/control-center-b09-b10-b11.test.mjs',
+  'packages/beauticode-desktop/test/control-center-hardening.test.mjs',
+  'packages/beauticode-desktop/test/diagnosis-summary.browser.test.mjs',
   'packages/beauticode-desktop/test/manager-service.browser.test.mjs',
   'packages/beauticode-desktop/test/manager-ui.browser.test.mjs',
   'packages/beauticode-desktop/test/manager-tags-scene.browser.test.mjs',
@@ -13,6 +18,7 @@ const tests = [
   'packages/adapter-codex/test/codex-health.test.js',
   'packages/adapter-codex/test/appearance.browser.test.js',
   'packages/adapter-codex/test/wallpaper.browser.test.js',
+  'integrations/deepseek-harness/test/sidebar-settings.browser.test.mjs',
   'integrations/deepseek-harness/test/background-rendering.browser.test.mjs',
   'integrations/deepseek-harness/test/plugin-readability.browser.test.mjs',
 ];

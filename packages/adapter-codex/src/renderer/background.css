@@ -363,6 +363,7 @@ html[data-bc-active="true"] :is([role="dialog"], [role="alertdialog"],
     #beauticode-console, #beauticode-console *,
     #beauticode-console-pop, #beauticode-console-pop *,
     #beauticode-gallery, #beauticode-gallery *,
+    #beauticode-control-center, #beauticode-control-center *,
     #beauticode-name-dialog, #beauticode-name-dialog *) {
   background-color: var(--bc-readable-fill) !important;
 }
@@ -381,6 +382,7 @@ html[data-bc-active="true"]
       [data-bc-ui], [data-bc-ui] *, #beauticode-console, #beauticode-console *,
       #beauticode-console-pop, #beauticode-console-pop *,
       #beauticode-gallery, #beauticode-gallery *,
+    #beauticode-control-center, #beauticode-control-center *,
       #beauticode-name-dialog, #beauticode-name-dialog *) {
   background-color: var(--bc-readable-fill) !important;
   background-image: none !important;
@@ -391,6 +393,7 @@ html[data-bc-active="true"] [data-overlay-owner]:is(
     [data-bc-ui], [data-bc-ui] *, #beauticode-console, #beauticode-console *,
     #beauticode-console-pop, #beauticode-console-pop *,
     #beauticode-gallery, #beauticode-gallery *,
+    #beauticode-control-center, #beauticode-control-center *,
     #beauticode-name-dialog, #beauticode-name-dialog *) {
   background-color: var(--bc-readable-fill) !important;
 }
@@ -401,6 +404,7 @@ html[data-bc-active="true"] [role="tooltip"][data-overlay-owner="slate-sidebar"]
     [data-bc-ui], [data-bc-ui] *, #beauticode-console, #beauticode-console *,
     #beauticode-console-pop, #beauticode-console-pop *,
     #beauticode-gallery, #beauticode-gallery *,
+    #beauticode-control-center, #beauticode-control-center *,
     #beauticode-name-dialog, #beauticode-name-dialog *) {
   background-color: var(--bc-readable-fill) !important;
   overflow: hidden !important;
@@ -411,6 +415,7 @@ html[data-bc-active="true"] [role="tooltip"][data-overlay-owner="slate-sidebar"]
     [data-bc-ui], [data-bc-ui] *, #beauticode-console, #beauticode-console *,
     #beauticode-console-pop, #beauticode-console-pop *,
     #beauticode-gallery, #beauticode-gallery *,
+    #beauticode-control-center, #beauticode-control-center *,
     #beauticode-name-dialog, #beauticode-name-dialog *) >
   :is(.bg-surface, .bg-surface-secondary, .bg-surface-elevated, .bg-surface-elevated-secondary) {
   border-radius: inherit !important;

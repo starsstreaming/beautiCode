@@ -10,6 +10,7 @@ import { createHealthRunner } from "./health.mjs";
 import { createDoctor } from "./doctor.mjs";
 export { formatDoctor, doctorExitCode } from "./doctor.mjs";
 import { installHostQuickShortcut, removeLinuxQuickShortcut, removeWindowsQuickShortcut } from "./quick-shortcuts.mjs";
+import { preparePointerRemoval, writeControlCenterPackagePointer } from "./control-center-pointer.mjs";
 
 export { resolveRegisteredExecutable, writeVerifiedExecutableRecord } from "./windows-host-install.mjs";
 
@@ -356,7 +357,11 @@ export function runAllInstall(options = {}) {
       results.push({ host, outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { command: "install", results, ok: results.some((entry) => entry.outcome === "installed") && !results.some((entry) => entry.outcome === "failed" || entry.outcome === "conflict") };
+  const ok = results.some((entry) => entry.outcome === "installed") && !results.some((entry) => entry.outcome === "failed" || entry.outcome === "conflict");
+  if ((!options.spawnSync || options.writeControlCenterPointer === true) && results.some((entry) => entry.outcome === "installed")) {
+    writeControlCenterPackagePointer({ ...resolved, srcDir: here });
+  }
+  return { command: "install", results, ok };
 }
 
 function inspectDshLinkConflict(options) {
@@ -489,15 +494,27 @@ export function runHostCommand(host, command, options = {}) {
   const route = resolveRoute(host, command, options);
   if (command === "health") throw new Error("Use the asynchronous runHostHealth API for health checks.");
   if (route.readOnly) return getHostStatus(host, options);
+  const updatePointer = !options.spawnSync || options.writeControlCenterPointer === true;
+  const retirePointer = command === "uninstall" && updatePointer &&
+    preparePointerRemoval({ ...defaultOptions(options), srcDir: here, host });
   const runtimeRoot = options.runtimeRoot || path.resolve(here, "..", "runtime");
+  const env = { ...process.env, ...(options.env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" };
+  const deadline = Number(env.BEAUTICODE_REPAIR_DEADLINE_MS);
+  delete env.BEAUTICODE_REPAIR_DEADLINE_MS;
+  const remaining = command === "install" && Number.isSafeInteger(deadline) ? deadline - Date.now() : null;
+  if (remaining !== null && remaining <= 0) throw new Error("安装或修复操作超时。");
   const result = (options.spawnSync || spawnSync)(process.execPath, [route.script, ...route.args], {
     cwd: runtimeRoot,
-    env: { ...process.env, ...(options.env || {}), BEAUTICODE_PACKAGED_RUNTIME: "1" },
+    env,
+    ...(remaining !== null ? { timeout: remaining, killSignal: "SIGKILL" } : {}),
     stdio: "inherit",
     windowsHide: true,
   });
   if (result.status !== 0) {
     throw new Error(`${host} ${command} failed with exit code ${result.status ?? "unknown"}`);
+  }
+  if (command === "install" && updatePointer) {
+    writeControlCenterPackagePointer({ ...defaultOptions(options), srcDir: here, host });
   }
   if (command === "uninstall" && host !== "dsh" && (options.platform || process.platform) === "linux") {
     // Linux clean uninstall also drops our own "(背景)" application entry.
@@ -505,6 +522,18 @@ export function runHostCommand(host, command, options = {}) {
   }
   if (command === "uninstall" && host !== "dsh" && (options.platform || process.platform) === "win32") {
     (options.removeShortcut || removeWindowsQuickShortcut)(host, { home: options.home, localAppData: options.env?.LOCALAPPDATA, appData: options.env?.APPDATA });
+  }
+  if (retirePointer) {
+    const resolved = defaultOptions(options);
+    // A dormant or broken host still needs the shared helpers for repair.
+    // A DSH profile alone is not installation evidence.
+    const defaultHome = path.join(resolved.home, ".dsh");
+    const dshHome = resolved.env.DSH_HOME || defaultHome;
+    const hasDsh = dir => resolved.exists(path.join(dir, "plugins", "beauticode-dsh", "index.mjs")) ||
+      inspectDshInstallation({ ...resolved, env: { ...resolved.env, DSH_HOME: dir } }).installed;
+    const stillUsed = (dshHome !== defaultHome && hasDsh(defaultHome)) ||
+      HOSTS.some(other => other !== "dsh" && installationMarkers(other, resolved).some(file => resolved.exists(file)));
+    retirePointer({ dshStillUsed: hasDsh(dshHome), stillUsed });
   }
   return { host, command, ok: true };
 }

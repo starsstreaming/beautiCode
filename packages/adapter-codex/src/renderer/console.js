@@ -15,7 +15,8 @@
     } catch {
       /* ignore */
     }
-    return;
+    // Remount the click handlers when the in-app controls have changed.
+    if (existingConsoleHost.dataset.bcCenterRev === String(window.__beauticodeControlCenterRev ?? 0)) return;
   }
   // Release the superseded instance before mounting this one: its observer, its
   // 500ms place() and its document listeners otherwise survive, and two consoles
@@ -23,7 +24,7 @@
   // through their childList observers that wedges the Codex renderer (field: a hot
   // upgrade hung the window twice before this hook existed).
   try {
-    window.__beauticodeConsoleDispose?.();
+    window.__beauticodeConsoleDispose?.({ keepControlCenter: true });
   } catch {
     /* ignore */
   }
@@ -109,6 +110,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   // cannot re-insert a second console underneath this one.
   const host = document.getElementById("beauticode-console") ?? document.createElement("div");
   host.id = "beauticode-console";
+  host.dataset.bcCenterRev = String(window.__beauticodeControlCenterRev ?? 0);
   host.innerHTML =
     '<button type="button" class="bc-trigger" aria-expanded="false" aria-controls="beauticode-console-pop">' +
     '<svg class="bc-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
@@ -127,6 +129,8 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     '<button type="button" class="bc-btn bc-import" data-act="image"><span class="bc-index">01</span><span class="bc-import-copy"><strong>导入图片</strong><small>直接引用本地文件</small></span><span class="bc-arrow">→</span></button>' +
     '<button type="button" class="bc-btn bc-import" data-act="video"><span class="bc-index">02</span><span class="bc-import-copy"><strong>导入视频</strong><small>MP4 / MOV · 零复制播放</small></span><span class="bc-arrow">→</span></button>' +
     '<div class="bc-controls">' +
+    '<button type="button" class="bc-btn bc-link" data-act="control-center">控制中心</button>' +
+    '<button type="button" class="bc-btn bc-link" data-act="doctor">诊断修复</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="sound">声音已关</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="clear">清除背景</button>' +
     '<button type="button" class="bc-btn bc-link" data-act="gallery">打开皮肤中心</button>' +
@@ -811,6 +815,24 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
     }
     showMessage("皮肤中心脚本尚未加载。");
   });
+  pop.querySelector('[data-act="control-center"]').addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (window.BeauticodeControlCenter) {
+      setOpen(false);
+      window.BeauticodeControlCenter.open({ tab: "library" });
+      return;
+    }
+    showMessage("控制中心组件尚未加载，请稍后重试。");
+  });
+  pop.querySelector('[data-act="doctor"]').addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (window.BeauticodeControlCenter) {
+      setOpen(false);
+      window.BeauticodeControlCenter.open({ tab: "doctor" });
+      return;
+    }
+    showMessage("诊断组件尚未加载，请稍后重试。");
+  });
   pop.querySelector('[data-act="clear"]').addEventListener("click", () => {
     void run(async () => {
       const result = await request("/__beauticode/ui/clear", { method: "POST" });
@@ -944,7 +966,7 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
   // A superseded instance must stop observing, re-placing and swallowing events.
   // Instances from an older build have no disposer; adopting their DOM above
   // keeps their place() a no-op so they cannot fight this one for the slot.
-  window.__beauticodeConsoleDispose = () => {
+  window.__beauticodeConsoleDispose = (opts) => {
     disposed = true;
     try {
       observer.disconnect();
@@ -957,7 +979,12 @@ body:not([data-ds-dark-theme]) #beauticode-console-pop{background:#f3f0e9;color:
       pop.remove();
       style.remove();
       if (window.__beauticodeConsolePlace === place) delete window.__beauticodeConsolePlace;
+      delete window.__beauticodeConsoleLoaded;
+      delete window.__beauticodeConsoleRev;
       delete window.__beauticodeConsoleDispose;
+      if (!opts?.keepControlCenter) {
+        try { window.__beauticodeControlCenterDispose?.(); } catch {}
+      }
     } catch {
       /* ignore */
     }
