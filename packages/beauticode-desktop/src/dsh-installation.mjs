@@ -42,10 +42,16 @@ export function inspectDshInstallation({ home, env, exists = fs.existsSync, read
       });
       for (const record of records) {
         if (!/^[ \t]*-[ \t]*id:[ \t]*beauticode-bridge[ \t]*(?:#[^\n]*)?(?:\n|$)/.test(record)) continue;
-        const block = record.split(/^\S/m)[0];
+        // Only sibling keys of the bridge ID describe the entry. The config
+        // object may have its own name, enabled or inject fields.
+        const fieldIndent = record.match(/^[ \t]*-[ \t]+/)?.[0].length;
+        const block = record.split('\n').slice(1)
+          .filter(line => line.match(/^[ \t]*/)[0].length === fieldIndent).join('\n');
         if (/^\s*(?:disabled:\s*true|enabled:\s*false)/m.test(block)) continue;
         if (!/^\s*inject:\s*\[webServer\]\s*$/m.test(block)) continue;
-        const name = /^\s*name:\s*['"]?([^'"\r\n]+?)['"]?\s*$/m.exec(block)?.[1];
+        const scalar = /^[ \t]*name:[ \t]*('(?:[^'\r\n]|'')*'|"[^"\r\n]*"|[^'"\r\n]+?)(?:[ \t]+#[^\r\n]*)?[ \t]*$/m.exec(block)?.[1];
+        const name = scalar?.startsWith("'") ? scalar.slice(1, -1).replaceAll("''", "'")
+          : scalar?.startsWith('"') ? scalar.slice(1, -1) : scalar;
         let entry;
         if (name === 'beauticode-dsh') entry = path.join(profile, 'node_modules', name, 'index.mjs');
         else if (name?.startsWith('file:')) entry = fileURLToPath(name);
