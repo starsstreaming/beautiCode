@@ -350,8 +350,10 @@ export function createBeauticodeUi({
   now: injectedNow,
   selectionTtlMs = SELECTION_TTL_MS,
 }) {
+  const lifetime = new AbortController();
   const options = {
     dataRoot,
+    signal: lifetime.signal,
     get baseUrl() {
       if (typeof getBaseUrl === "function") return getBaseUrl();
       return baseUrl;
@@ -367,6 +369,7 @@ export function createBeauticodeUi({
   const now = typeof injectedNow === "function" ? injectedNow : Date.now;
   const pendingSelections = new Map();
   let restoreStarted = false;
+  let restoreTask = Promise.resolve();
   let pickerBusy = false;
   let activePickerAbort = null;
   let activePickerResponse = null;
@@ -417,6 +420,7 @@ export function createBeauticodeUi({
     }
     if (!(await canReachBridge(options.baseUrl))) return;
     const resolved = await resolveApplyBackend(options);
+    if (disposed) return;
     if (resolved.kind === "tray") {
       return callDshControl(dataRoot, {
         method: "POST",
@@ -433,19 +437,21 @@ export function createBeauticodeUi({
       disposed = true;
       activePickerAbort?.abort();
       activePickerResponse?.destroy();
+      lifetime.abort();
       activePickerAbort = null;
       activePickerResponse = null;
       pickerBusy = false;
       pendingSelections.clear();
-      return stopInProcessSession(dataRoot);
+      // The restore can still be acquiring its session when the stream closes.
+      return restoreTask.then(() => stopInProcessSession(dataRoot));
     },
     scheduleRestore() {
       if (restoreStarted) return;
       restoreStarted = true;
-      queueMicrotask(() => {
-        void restoreOnce().catch(() => {
-          restoreStarted = false;
-        });
+      restoreTask = Promise.resolve().then(() => {
+        if (!disposed) return restoreOnce();
+      }).catch(() => {
+        restoreStarted = false;
       });
     },
 
