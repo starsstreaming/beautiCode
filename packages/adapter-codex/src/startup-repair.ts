@@ -38,7 +38,7 @@ export interface CodexStartupRepairMonitor {
  * PowerShell emits one compact JSON record for each new Codex main process.
  * Win32_ProcessStartTrace requires privileges that are unavailable on some
  * desktop installs, so PID discovery uses cheap Get-Process snapshots and only
- * performs a targeted CIM command-line read once per new PID.
+ * caches successful CIM reads for each PID and creation time.
  */
 export function buildWindowsCodexProcessStartScript(parentPid: number): string {
   const safeParentPid = Math.max(0, Math.trunc(parentPid));
@@ -52,19 +52,23 @@ export function buildWindowsCodexProcessStartScript(parentPid: number): string {
     "foreach($match in @($matches)){",
     "$pidValue=[int]$match.Id;",
     "$current[$pidValue]=$true;",
-    "if($seen.ContainsKey($pidValue)){continue};",
-    "$p=Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $pidValue);",
+    "$stamp=0;",
+    "try{$stamp=([DateTimeOffset]$match.StartTime).ToUnixTimeMilliseconds()}catch{};",
+    "if($stamp -gt 0 -and $seen[$pidValue] -eq $stamp){continue};",
+    "try{$p=Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $pidValue) -ErrorAction Stop}catch{continue};",
     "if($null -eq $p){continue};",
     "$name=[string]$p.Name;",
     "$cmd=[string]$p.CommandLine;",
     "$path=[string]$p.ExecutablePath;",
-    "if(-not $cmd){continue};",
-    "if($cmd -match '\\s--type='){continue};",
-    "if($cmd -match '\\bapp-server\\b'){continue};",
+    "if([string]::IsNullOrWhiteSpace($cmd) -or [string]::IsNullOrWhiteSpace($path)){continue};",
     "$created=0;",
     "try{$created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}catch{};",
-    "if($created -le 0){$created=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()};",
-    "$seen[$pidValue]=$true;",
+    "if($created -le 0 -or ($stamp -gt 0 -and $stamp -ne $created)){continue};",
+    // Helper rows are stable for a process generation too. Cache them before
+    // filtering, but never cache a failed read or manufacture a creation time.
+    "$seen[$pidValue]=$created;",
+    "if($cmd -match '\\s--type='){continue};",
+    "if($cmd -match '\\bapp-server\\b'){continue};",
     "$o=@{pid=$pidValue;name=$name;exe=$path;cmd=$cmd;created=$created};",
     "($o | ConvertTo-Json -Compress -Depth 3);",
     "}",

@@ -355,10 +355,10 @@ test("Codex startup monitor detects new PIDs without privileged WMI events", () 
   assert.match(source, /Start-Sleep -Milliseconds 200/);
   assert.doesNotMatch(source, /Win32_ProcessStartTrace|Register-WmiEvent/);
   assert.match(source, /CreationDate/);
-  assert.ok(
-    source.indexOf("$seen[$pidValue]=$true") >
-      source.indexOf("if(-not $cmd){continue}"),
-  );
+  for (const field of ["$cmd", "$path"]) {
+    const check = source.indexOf("IsNullOrWhiteSpace(" + field + ")");
+    assert.ok(check >= 0 && check < source.indexOf("$seen[$pidValue]=$created"));
+  }
 });
 
 test("BeautiSession defaults to preserving a user-closed Codex host", () => {
