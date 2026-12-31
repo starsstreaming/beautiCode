@@ -333,9 +333,10 @@ try {
     executableRecord: path.join(dataDir, 'executable.json'),
     restoreStartup: linuxAutostart ? (previous) => linuxAutostart.restore(previous) : undefined,
     run: async () => {
+      // Resolve ambiguity inside the rollback boundary, before stopping a live runner.
+      if (!IS_LINUX) await writeVerifiedExecutableRecord(args.host, dataDir);
       stopRunner();
       await activateStableRuntime(stableRuntime, { startupLogPath: logFile });
-      if (!IS_LINUX) await writeVerifiedExecutableRecord(args.host, dataDir);
       fs.mkdirSync(path.dirname(startupVbs), { recursive: true });
       if (linuxAutostart) {
         linuxAutostart.write(renderXdgDesktopEntry({

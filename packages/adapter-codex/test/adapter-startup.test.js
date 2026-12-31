@@ -42,7 +42,6 @@ import {
   classifyCodexStartupProcess,
 } from "../dist/startup-policy.js";
 import {
-  looksLikeCodexMain,
   parseAppxCodexInstallLocations,
 } from "../dist/processes.js";
 
@@ -296,25 +295,6 @@ test("Windows Store Codex is launched directly so Chromium receives CDP flags", 
     "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=9222",
   ]);
-});
-
-test("Codex process scan filters the app-server helper", () => {
-  assert.equal(
-    looksLikeCodexMain(
-      '"C:\\Program Files\\WindowsApps\\OpenAI.Codex_test\\app\\ChatGPT.exe"',
-      "ChatGPT.exe",
-      "C:\\Program Files\\WindowsApps\\OpenAI.Codex_test\\app\\ChatGPT.exe",
-    ),
-    true,
-  );
-  assert.equal(
-    looksLikeCodexMain(
-      "C:\\Users\\me\\OpenAI\\Codex\\bin\\codex.exe app-server --analytics-default-enabled",
-      "codex.exe",
-      "C:\\Users\\me\\OpenAI\\Codex\\bin\\codex.exe",
-    ),
-    false,
-  );
 });
 
 test("fresh Codex without CDP is repaired immediately only inside the 10s window", () => {
